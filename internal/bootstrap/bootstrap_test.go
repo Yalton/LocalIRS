@@ -233,6 +233,47 @@ func TestEnsureFiltersTheSubscriptionToTheCreatedSource(t *testing.T) {
 	}
 }
 
+// TestEnsureCreatesASubscriptionWhenTheURLMatchesButTheEventDoesNot proves
+// matchSubscription requires the event, not just the URL. Matching on URL
+// alone would treat a subscription to some other event at LocalIRS's own
+// address as already-registered, and Ensure would never create the
+// dataset.discovered subscription LocalIRS actually needs.
+func TestEnsureCreatesASubscriptionWhenTheURLMatchesButTheEventDoesNot(t *testing.T) {
+	fake := &fakeClient{
+		subscriptions: []paimon.Subscription{
+			{ID: uuid.New(), URL: testWebhookURL, Events: []string{"dataset.other"}},
+		},
+	}
+
+	if _, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL}); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if len(fake.createSubscriptionCalls) != 1 {
+		t.Fatalf("CreateSubscription called %d times, want 1 -- a same-URL, different-event row must not suppress creation", len(fake.createSubscriptionCalls))
+	}
+}
+
+// TestEnsureCreatesASubscriptionWhenTheEventMatchesButTheURLDoesNot proves
+// matchSubscription requires the URL, not just the event. This is the case
+// that matters most: matching on event alone would let LocalIRS adopt a
+// stale subscription pointing at an old, unreachable address, decide
+// registration was already done, create nothing, and then sit there
+// healthy-looking while Paimon delivers into the void.
+func TestEnsureCreatesASubscriptionWhenTheEventMatchesButTheURLDoesNot(t *testing.T) {
+	fake := &fakeClient{
+		subscriptions: []paimon.Subscription{
+			{ID: uuid.New(), URL: "http://old-localirs-host:8090/webhooks/paimon", Events: []string{"dataset.discovered"}},
+		},
+	}
+
+	if _, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL}); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if len(fake.createSubscriptionCalls) != 1 {
+		t.Fatalf("CreateSubscription called %d times, want 1 -- a same-event, stale-URL row must not suppress creation", len(fake.createSubscriptionCalls))
+	}
+}
+
 func TestEnsureSendsSecretEnvWhenConfigured(t *testing.T) {
 	fake := &fakeClient{}
 

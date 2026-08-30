@@ -159,6 +159,18 @@ func (s *Service) configuredSourceID() uuid.UUID {
 // resolution is not something that can be truthfully recorded as any of the
 // three outcomes above.
 func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, error) {
+	return s.ingest(ctx, datasetID, nil)
+}
+
+// IngestWithReceivedAt is the recovery-aware form of Ingest. Paimon's list
+// response already carries the dataset collection timestamp; using it as the
+// metadata-failure fallback preserves checkpoint ordering when the individual
+// metadata endpoint is temporarily unavailable.
+func (s *Service) IngestWithReceivedAt(ctx context.Context, datasetID uuid.UUID, receivedAt time.Time) (Record, error) {
+	return s.ingest(ctx, datasetID, &receivedAt)
+}
+
+func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, receivedAtHint *time.Time) (Record, error) {
 	raw, err := s.fetcher.DatasetRaw(ctx, datasetID)
 	if err != nil {
 		return Record{}, fmt.Errorf("fetch dataset %s: %w", datasetID, err)
@@ -184,6 +196,9 @@ func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, erro
 			"error_class", "dataset_metadata_fetch_failed", "dataset_id", datasetID, "error", metaErr)
 		record.SourceID = s.configuredSourceID()
 		fallback := record.ReceivedAt
+		if receivedAtHint != nil && !receivedAtHint.IsZero() {
+			fallback = receivedAtHint.UTC()
+		}
 		record.CollectedAt = &fallback
 	} else {
 		record.SourceID = metadata.SourceID

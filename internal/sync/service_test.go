@@ -43,8 +43,9 @@ type fakeIngestor struct {
 }
 
 type sourceBoundIngestor struct {
-	delegate *fakeIngestor
-	sourceID uuid.UUID
+	delegate   *fakeIngestor
+	sourceID   uuid.UUID
+	receivedAt []time.Time
 }
 
 func (f *sourceBoundIngestor) Ingest(ctx context.Context, datasetID uuid.UUID) (sweep.Record, error) {
@@ -53,6 +54,11 @@ func (f *sourceBoundIngestor) Ingest(ctx context.Context, datasetID uuid.UUID) (
 
 func (f *sourceBoundIngestor) SetSourceID(sourceID uuid.UUID) {
 	f.sourceID = sourceID
+}
+
+func (f *sourceBoundIngestor) IngestWithReceivedAt(ctx context.Context, datasetID uuid.UUID, receivedAt time.Time) (sweep.Record, error) {
+	f.receivedAt = append(f.receivedAt, receivedAt)
+	return f.delegate.Ingest(ctx, datasetID)
 }
 
 func (f *fakeIngestor) Ingest(_ context.Context, datasetID uuid.UUID) (sweep.Record, error) {
@@ -283,5 +289,25 @@ func TestSetSourceIDBindsTheIngestorSourceFallback(t *testing.T) {
 	service.SetSourceID(sourceID)
 	if binder.sourceID != sourceID {
 		t.Fatalf("ingestor source ID = %v, want %v", binder.sourceID, sourceID)
+	}
+}
+
+func TestCatchUpPassesPaimonTimestampToMetadataAwareIngestor(t *testing.T) {
+	sourceID := uuid.New()
+	datasetID := uuid.New()
+	collectedAt := time.Date(2026, 8, 30, 8, 15, 0, 0, time.UTC)
+	lister := &fakeLister{sourceID: sourceID, pages: map[string]paimon.DatasetPage{
+		"": {Items: []paimon.DatasetMetadata{dataset(datasetID, collectedAt)}},
+	}}
+	processed := &fakeProcessedRepository{processed: make(map[uuid.UUID]bool)}
+	binder := &sourceBoundIngestor{delegate: &fakeIngestor{marks: processed.processed, returnRecord: make(map[uuid.UUID]sweep.Record)}}
+	service := NewService(lister, binder, processed, nil)
+	service.SetSourceID(sourceID)
+
+	if err := service.CatchUp(context.Background()); err != nil {
+		t.Fatalf("catch up: %v", err)
+	}
+	if len(binder.receivedAt) != 1 || !binder.receivedAt[0].Equal(collectedAt) {
+		t.Fatalf("listing timestamps = %v, want [%v]", binder.receivedAt, collectedAt)
 	}
 }

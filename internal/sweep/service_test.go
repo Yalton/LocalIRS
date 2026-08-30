@@ -391,3 +391,22 @@ func TestIngestUsesTheConfiguredSourceWhenMetadataFetchFails(t *testing.T) {
 		t.Fatalf("source ID = %v, want configured source %v", record.SourceID, sourceID)
 	}
 }
+
+func TestIngestWithReceivedAtUsesTheListingTimestampWhenMetadataFetchFails(t *testing.T) {
+	repo := &fakeSweeps{}
+	fixedIngestAt := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	listedAt := fixedIngestAt.Add(-45 * time.Minute)
+	service := NewService(fakeFetcher{
+		raw:     []byte(fastPayload),
+		metaErr: errors.New("metadata endpoint unavailable"),
+	}, registry("serviceStore", "botbox"), repo, func() time.Time { return fixedIngestAt }, uuid.New, nil)
+	service.SetSourceID(uuid.New())
+
+	record, err := service.IngestWithReceivedAt(context.Background(), uuid.New(), listedAt)
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if record.CollectedAt == nil || !record.CollectedAt.Equal(listedAt) {
+		t.Fatalf("CollectedAt = %v, want listing timestamp %v", record.CollectedAt, listedAt)
+	}
+}

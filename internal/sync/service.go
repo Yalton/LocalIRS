@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	stdsync "sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -33,6 +34,10 @@ type Ingestor interface {
 
 type sourceBinder interface {
 	SetSourceID(uuid.UUID)
+}
+
+type receivedAtIngestor interface {
+	IngestWithReceivedAt(context.Context, uuid.UUID, time.Time) (sweep.Record, error)
 }
 
 type ProcessedRepository interface {
@@ -204,7 +209,12 @@ func (s *Service) ingestPending(ctx context.Context, items []paimon.DatasetMetad
 			continue
 		}
 
-		record, err := s.ingestor.Ingest(ctx, item.ID)
+		var record sweep.Record
+		if metadataAware, ok := s.ingestor.(receivedAtIngestor); ok {
+			record, err = metadataAware.IngestWithReceivedAt(ctx, item.ID, item.ReceivedAt)
+		} else {
+			record, err = s.ingestor.Ingest(ctx, item.ID)
+		}
 		records[item.ID] = record
 		if errors.Is(err, sweep.ErrInvalidPayload) {
 			// Parse failures are durably recorded by Ingest and therefore must

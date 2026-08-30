@@ -32,7 +32,12 @@ type ReconcileResult struct {
 type Repository interface {
 	// Reconcile makes the stored set match the given hosts: inserting the new,
 	// touching last_seen_at on the existing, and DISABLING -- never deleting --
-	// any stored host absent from the input.
+	// any stored host absent from the input. Callers must never pass an empty
+	// slice: with nothing to compare against, every stored host is absent from
+	// the input, so an implementation's disable step would take out the whole
+	// fleet in one call. Service.Reconcile refuses an empty inventory for this
+	// reason; an implementation of this interface must refuse it too, since
+	// nothing stops a future caller from reaching the repository directly.
 	Reconcile(ctx context.Context, hosts []Host, at time.Time) (ReconcileResult, error)
 	List(ctx context.Context) ([]Host, error)
 	ByName(ctx context.Context, name string) (Host, error)

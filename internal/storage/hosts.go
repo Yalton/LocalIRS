@@ -25,6 +25,18 @@ const hostColumns = `id, name, kind, enabled, first_seen_at, last_seen_at`
 // host keeps the id it already has, so nothing downstream that stored a host
 // id ever finds it dangling.
 func (p *Postgres) Reconcile(ctx context.Context, hosts []host.Host, at time.Time) (host.ReconcileResult, error) {
+	// Defense in depth, deliberately duplicating host.Service's own refusal.
+	// The disable step below is `name <> ALL($1)`, and an empty array makes
+	// that vacuously true for every row -- so a caller reaching this method
+	// directly, bypassing the service, would disable the entire fleet in one
+	// statement. The service guard is the one that should fire; this one
+	// exists because the consequence of the guard being missed is the whole
+	// audit going silent, and that is too expensive to protect at exactly one
+	// point in the call chain.
+	if len(hosts) == 0 {
+		return host.ReconcileResult{}, errors.New("refusing to reconcile an empty host set: that would disable every host at once")
+	}
+
 	var result host.ReconcileResult
 
 	tx, err := p.pool.Begin(ctx)

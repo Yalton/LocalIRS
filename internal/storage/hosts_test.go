@@ -69,6 +69,44 @@ func TestReconcileAddsSeesAndDisables(t *testing.T) {
 	}
 }
 
+func TestReconcileRejectsAnEmptyHostSet(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	at := time.Now().UTC().Truncate(time.Second)
+
+	if _, err := store.Reconcile(ctx, []host.Host{
+		{ID: uuid.New(), Name: "botbox", Kind: "guest"},
+		{ID: uuid.New(), Name: "nexus", Kind: "node"},
+	}, at); err != nil {
+		t.Fatalf("seed reconcile: %v", err)
+	}
+
+	// Calling the repository directly with nil, bypassing host.Service's own
+	// refusal, must still be refused here: the disable step is
+	// `name <> ALL($1)`, and an empty array is vacuously true for every row,
+	// so a missing guard would disable the entire fleet in one statement.
+	if _, err := store.Reconcile(ctx, nil, at.Add(time.Minute)); err == nil {
+		t.Fatalf("expected an empty host set to be refused")
+	}
+
+	// The error return alone would not catch a guard placed after the disable
+	// statement -- so assert the hosts are actually untouched.
+	botbox, err := store.ByName(ctx, "botbox")
+	if err != nil {
+		t.Fatalf("by name botbox: %v", err)
+	}
+	if !botbox.Enabled {
+		t.Fatalf("botbox must still be enabled after the refused reconcile")
+	}
+	nexus, err := store.ByName(ctx, "nexus")
+	if err != nil {
+		t.Fatalf("by name nexus: %v", err)
+	}
+	if !nexus.Enabled {
+		t.Fatalf("nexus must still be enabled after the refused reconcile")
+	}
+}
+
 func TestByNameReportsAnUnknownHost(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)

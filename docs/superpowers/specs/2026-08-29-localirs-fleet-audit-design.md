@@ -153,10 +153,21 @@ separate service that consumes them.
 POST /api/v1/sources/<id>/collect
 ```
 
-Claims a connector source immediately rather than waiting for `next_run_at`,
-and returns `202`. Subject to the same `PAIMON_ENABLE_EXEC_CONNECTORS` gate and
-the same credential resolution as a scheduled run. Returns `409` if the source
-is already claimed and running.
+Brings a connector source due immediately rather than waiting for its
+`next_run_at`, and returns `202`. The existing collection worker then claims and
+runs it on its next pass, so collect-now reuses the scheduled run path in full —
+the exec gate, credential resolution, dedup, and run recording all behave
+identically.
+
+It returns `404` for an unknown source and `409` for a source that has nothing
+to poll: an inbound (`webhook`, `upload`) kind, a disabled source, or an
+execution kind while `PAIMON_ENABLE_EXEC_CONNECTORS` is false.
+
+It deliberately does **not** report whether a run is already in flight.
+`ClaimDueSource` advances `next_run_at` on claim rather than on completion, so
+the database carries no running state to inspect — the same design decision that
+lets Paimon skip a startup requeue for collection. Reporting in-flight status
+would require adding that state back.
 
 This is what makes an alert-driven investigation possible; without it every
 response waits for the next tick.
@@ -169,10 +180,17 @@ POST /api/v1/subscriptions
 ```
 
 Paimon POSTs to the subscriber URL when a dataset reaches the named state.
-Delivery retries with backoff; a subscription that fails persistently is
-recorded with a last error, mirroring how connector sources record
-`last_status` and `last_error`. Authentication is a shared secret supplied at
-subscription creation and sent as a bearer token.
+Delivery retries with exponential backoff and is abandoned after a bounded
+number of attempts; the subscription records `last_status` and `last_error`,
+mirroring how connector sources do.
+
+Authentication follows Paimon's existing rule that **credentials are named,
+never stored**: a subscription carries `secret_env`, the name of an environment
+variable, resolved from Paimon's own process environment at delivery time and
+sent as a bearer token. The secret never reaches the subscriptions table, a
+database dump, or a persisted error message — the same contract
+`bearer_token_env` and `password_env` already have on connectors. Storing the
+secret inline would be the one route around that guarantee.
 
 This removes LocalIRS's need to poll `/api/v1/datasets` and makes the pipeline
 event-driven.

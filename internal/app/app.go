@@ -1,0 +1,80 @@
+package app
+
+import (
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"localirs/internal/auth"
+	"localirs/internal/host"
+	"localirs/internal/httpapi"
+	"localirs/internal/paimon"
+	"localirs/internal/storage"
+	"localirs/internal/sweep"
+)
+
+// FastSweepInterval and SlowSweepInterval are the only two sweep cadences
+// LocalIRS understands. They live here, in the one place both the health
+// endpoint's staleness calculation and Paimon source registration (Task 9)
+// read them from, so the schedule LocalIRS asks Paimon to run and the
+// schedule LocalIRS expects to see cannot drift apart by one of them being
+// edited without the other.
+const (
+	FastSweepInterval = 5 * time.Minute
+	SlowSweepInterval = 24 * time.Hour
+)
+
+// SweepIntervals returns a fresh map on every call rather than exposing a
+// shared package var: a caller mutating a returned map must not be able to
+// change what a later caller -- possibly the health handler mid-request --
+// sees.
+func SweepIntervals() map[string]time.Duration {
+	return map[string]time.Duration{
+		"fast": FastSweepInterval,
+		"slow": SlowSweepInterval,
+	}
+}
+
+// Services exposes the assembled dependencies main needs beyond the HTTP
+// handler: Hosts for the inventory reconcile and Paimon for bootstrap
+// (Task 9), both the same instances the handler itself is wired to, so a
+// reconcile or a bootstrap registration lands in the same registry and
+// against the same Paimon client that requests will use.
+type Services struct {
+	Hosts  *host.Service
+	Sweeps *sweep.Service
+	Paimon *paimon.Client
+}
+
+// NewHandlerAndServices assembles every LocalIRS dependency from config and a
+// database pool: storage on the pool, the Paimon client, the host and sweep
+// services on storage, and the HTTP handler on the services. main and tests
+// both get one assembly path instead of two that could quietly diverge.
+func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) (http.Handler, Services, error) {
+	store := storage.NewPostgres(pool)
+	paimonClient := paimon.NewClient(cfg.PaimonBaseURL, cfg.PaimonToken, nil)
+
+	hostsSvc := host.NewService(store, nil, nil)
+	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil)
+
+	// cfg.AuthToken is validated non-empty by LoadConfig, so this cannot fail
+	// in practice; the error is still surfaced rather than ignored, since a
+	// validator that silently no-ops would accept every request.
+	validator, err := auth.New(cfg.AuthToken)
+	if err != nil {
+		return nil, Services{}, err
+	}
+
+	handler := httpapi.NewHandler(httpapi.Dependencies{
+		Auth:           validator,
+		Sweeps:         sweepsSvc,
+		WebhookSecret:  cfg.PaimonWebhookSecret,
+		SweepIntervals: SweepIntervals(),
+		StaleFactor:    cfg.SweepStaleFactor,
+		Logger:         logger,
+	})
+
+	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Paimon: paimonClient}, nil
+}

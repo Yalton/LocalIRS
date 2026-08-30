@@ -118,8 +118,17 @@ func canonicalJSON(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
+	// UseNumber, not a plain Unmarshal into any: JSON numbers would otherwise
+	// become float64, whose 53-bit mantissa cannot hold the integers check
+	// data legitimately carries -- nanosecond timestamps, byte counts, inode
+	// numbers. Two distinct values above that range collide into one
+	// canonical string, so a host whose value actually changed would
+	// fingerprint as unchanged and be reported as quiet. A fingerprint that
+	// can miss a change is worse than no fingerprint, because it is trusted.
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := decoder.Decode(&value); err != nil {
 		return string(raw)
 	}
 	encoded, err := json.Marshal(value)

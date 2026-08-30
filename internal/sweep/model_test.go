@@ -128,18 +128,45 @@ func TestChecksSHA256IsStableAndSensitive(t *testing.T) {
 	}
 }
 
-func TestChecksSHA256IgnoresKeyOrder(t *testing.T) {
-	// Ansible does not guarantee key order, and a hash that changed with it
-	// would report every host as changed on every sweep.
-	a, err := Parse([]byte(`{"schema":"localirs.sweep.v1","sweep":"fast","hosts":{"h":{"reachable":true,"checks":{"x":{"status":"ok"},"y":{"status":"ok"}}}}}`))
+func TestChecksSHA256DetectsLargeIntegerChanges(t *testing.T) {
+	// canonicalJSON must preserve large integers exactly, not convert them to
+	// float64. Otherwise, values above 2^53 (nanosecond timestamps, byte counts,
+	// inode numbers) collide: 9007199254740993 and 9007199254740992 both become
+	// 9007199254740992 via float64. A changed value then fingerprints as
+	// unchanged and is reported as quiet. A fingerprint that can miss a change
+	// is worse than no fingerprint, because it is trusted.
+	large1, err := Parse([]byte(`{"schema":"localirs.sweep.v1","sweep":"fast","hosts":{"h":{"reachable":true,"checks":{"n":{"status":"ok","data":9007199254740993}}}}}`))
 	if err != nil {
-		t.Fatalf("parse a: %v", err)
+		t.Fatalf("parse large1: %v", err)
 	}
-	b, err := Parse([]byte(`{"schema":"localirs.sweep.v1","sweep":"fast","hosts":{"h":{"reachable":true,"checks":{"y":{"status":"ok"},"x":{"status":"ok"}}}}}`))
+	large2, err := Parse([]byte(`{"schema":"localirs.sweep.v1","sweep":"fast","hosts":{"h":{"reachable":true,"checks":{"n":{"status":"ok","data":9007199254740992}}}}}`))
 	if err != nil {
-		t.Fatalf("parse b: %v", err)
+		t.Fatalf("parse large2: %v", err)
 	}
-	if a.Hosts["h"].ChecksSHA256() != b.Hosts["h"].ChecksSHA256() {
-		t.Fatalf("check key order must not affect the hash")
+	if large1.Hosts["h"].ChecksSHA256() == large2.Hosts["h"].ChecksSHA256() {
+		t.Fatalf("two different large integers must produce different hashes; UseNumber() is not in effect")
+	}
+}
+
+func TestChecksSHA256IsIndependentOfMapIterationOrder(t *testing.T) {
+	// Go randomizes map iteration per instance, so hashing the same logical
+	// check set from many freshly built maps is what actually proves the sort
+	// is doing its job. The previous version of this test permuted JSON key
+	// order, which encoding/json discards on the way into a map -- it
+	// exercised nothing, and with two keys it would have missed a removed
+	// sort about half the time.
+	build := func() HostResult {
+		checks := make(map[string]CheckResult, 8)
+		for _, name := range []string{"zulu", "alpha", "mike", "bravo", "yankee", "charlie", "x-ray", "delta"} {
+			checks[name] = CheckResult{Status: StatusOK}
+		}
+		return HostResult{Reachable: true, Checks: checks}
+	}
+
+	want := build().ChecksSHA256()
+	for i := 0; i < 64; i++ {
+		if got := build().ChecksSHA256(); got != want {
+			t.Fatalf("iteration %d produced %s, want %s -- the hash depends on map order", i, got, want)
+		}
 	}
 }

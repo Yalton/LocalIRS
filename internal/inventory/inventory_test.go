@@ -47,17 +47,36 @@ func TestParseReadsEveryGroup(t *testing.T) {
 }
 
 func TestParseIsDeterministicallyOrdered(t *testing.T) {
-	first, err := Parse([]byte(sample))
+	// Use an input where group order, insertion order, and alphabetical name
+	// order all differ, so the test actually catches a wrong sort key.
+	const unordered = `
+all:
+  children:
+    standalone:
+      hosts:
+        zulu: {}
+        apple: {}
+    guests:
+      hosts:
+        bravo: {}
+`
+	first, err := Parse([]byte(unordered))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	second, err := Parse([]byte(sample))
+	second, err := Parse([]byte(unordered))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	for i := range first {
 		if first[i] != second[i] {
 			t.Fatalf("entry %d differs between parses: %#v vs %#v", i, first[i], second[i])
+		}
+	}
+	// Verify the sort key is actually by name, not by insertion or group order.
+	for i := 1; i < len(first); i++ {
+		if first[i-1].Name > first[i].Name {
+			t.Fatalf("entries must be sorted by name: %q precedes %q", first[i-1].Name, first[i].Name)
 		}
 	}
 }
@@ -97,6 +116,27 @@ all:
 func TestParseRejectsAnEmptyInventory(t *testing.T) {
 	if _, err := Parse([]byte("all:\n  children: {}\n")); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("an inventory with no hosts must be rejected rather than yielding an empty registry")
+	}
+}
+
+func TestParseRejectsAGroupWithNoHosts(t *testing.T) {
+	// A group declared in groupKinds but with no hosts is an indentation
+	// mistake. It ranges over nothing while the other groups keep the total
+	// non-zero, so the empty-inventory check never fires and a whole category
+	// of hosts leaves the audit invisibly. The second group matters — without
+	// it, the existing empty-inventory guard would catch the case and the test
+	// would pass for the wrong reason.
+	const emptyGuests = `
+all:
+  children:
+    guests:
+      hosts: {}
+    nodes:
+      hosts:
+        nexus: {}
+`
+	if _, err := Parse([]byte(emptyGuests)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a group with no hosts must be rejected, got %v", err)
 	}
 }
 

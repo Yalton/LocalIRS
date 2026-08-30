@@ -51,6 +51,16 @@ func Parse(data []byte) ([]Entry, error) {
 		if !known {
 			return nil, fmt.Errorf("%w: unknown group %q; add it to groupKinds or move its hosts", ErrInvalid, group)
 		}
+		// A declared group with no hosts is a mistake, not a configuration.
+		// Ranging over it contributes nothing while the other groups keep the
+		// total non-zero, so the empty-inventory check below never fires and a
+		// whole category of hosts leaves the audit invisibly. An operator who
+		// genuinely has no hosts of a kind deletes the group heading; being
+		// told to do that is far cheaper than losing fourteen guests to an
+		// indentation slip.
+		if len(body.Hosts) == 0 {
+			return nil, fmt.Errorf("%w: group %q declares no hosts", ErrInvalid, group)
+		}
 		for name := range body.Hosts {
 			if previous, duplicate := seen[name]; duplicate {
 				return nil, fmt.Errorf("%w: host %q appears in both %q and %q, so its kind is ambiguous", ErrInvalid, name, previous, group)

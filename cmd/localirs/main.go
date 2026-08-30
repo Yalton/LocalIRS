@@ -99,6 +99,12 @@ func run(logger *slog.Logger) error {
 		"subscription_id", bootstrapResult.SubscriptionID,
 	)
 
+	services.Sync.SetSourceID(bootstrapResult.SourceID)
+	if err := services.Sync.CatchUp(ctx); err != nil {
+		return fmt.Errorf("catch up missed paimon datasets: %w", err)
+	}
+	logger.Info("paimon dataset catch-up complete", "source_id", bootstrapResult.SourceID)
+
 	// Armed before the listener starts, not after: a signal delivered in the
 	// gap between starting the server and registering the handler would
 	// otherwise be missed entirely, turning a requested shutdown into a hang.

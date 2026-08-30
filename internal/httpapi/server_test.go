@@ -72,6 +72,17 @@ type fakeSweepRepo struct {
 	lastReceived map[string]time.Time
 }
 
+type fakeDeliverer struct {
+	calls  []uuid.UUID
+	record sweep.Record
+	err    error
+}
+
+func (f *fakeDeliverer) Deliver(_ context.Context, datasetID uuid.UUID) (sweep.Record, error) {
+	f.calls = append(f.calls, datasetID)
+	return f.record, f.err
+}
+
 func (f *fakeSweepRepo) Record(_ context.Context, record sweep.Record) error {
 	if f.err != nil {
 		return f.err
@@ -122,6 +133,29 @@ func TestWebhookIngestsACompleteDelivery(t *testing.T) {
 	}
 	if len(repo.records) != 1 {
 		t.Fatalf("expected exactly one ingested sweep, got %d", len(repo.records))
+	}
+}
+
+func TestWebhookUsesTheConfiguredDeliverer(t *testing.T) {
+	fetcher := &fakeFetcher{raw: []byte(validSweepPayload)}
+	repo := &fakeSweepRepo{}
+	hosts := fakeHostRepo{byName: map[string]host.Host{"botbox": {ID: uuid.New(), Name: "botbox"}}}
+	deliverer := &fakeDeliverer{record: sweep.Record{Sweep: "fast", Outcome: sweep.OutcomeOK}}
+	h := newTestHandler(t, fetcher, hosts, repo, Dependencies{Deliverer: deliverer})
+	datasetID := uuid.New()
+
+	body := `{"event":"dataset.discovered","dataset_id":"` + datasetID.String() + `","status":"complete"}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, webhookRequest(body))
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	if len(deliverer.calls) != 1 || deliverer.calls[0] != datasetID {
+		t.Fatalf("deliverer calls = %v, want [%v]", deliverer.calls, datasetID)
+	}
+	if fetcher.calls != 0 || len(repo.records) != 0 {
+		t.Fatalf("configured deliverer must replace direct ingestion: fetches=%d records=%d", fetcher.calls, len(repo.records))
 	}
 }
 

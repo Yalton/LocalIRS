@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +36,7 @@ import (
 	"localirs/internal/paimon"
 	"localirs/internal/storage"
 	"localirs/internal/sweep"
+	localirssync "localirs/internal/sync"
 )
 
 const defaultTestDatabase = "postgres://localirs:localirs@127.0.0.1:55433/localirs?sslmode=disable"
@@ -98,6 +101,7 @@ type fakePaimon struct {
 	sources       []paimon.Source
 	subscriptions []paimon.Subscription
 	datasets      map[uuid.UUID][]byte
+	sourceIDs     map[uuid.UUID]uuid.UUID
 	// receivedAt holds each dataset's own collection timestamp, served back
 	// by GET /api/v1/datasets/{id} the way real Paimon would -- this is what
 	// proves internal/sweep.Service's collected_at comes from Paimon's
@@ -108,6 +112,7 @@ type fakePaimon struct {
 func newFakePaimon() *fakePaimon {
 	return &fakePaimon{
 		datasets:   make(map[uuid.UUID][]byte),
+		sourceIDs:  make(map[uuid.UUID]uuid.UUID),
 		receivedAt: make(map[uuid.UUID]time.Time),
 	}
 }
@@ -128,6 +133,11 @@ func (f *fakePaimon) putDatasetCollectedAt(raw []byte, collectedAt time.Time) uu
 	defer f.mu.Unlock()
 	id := uuid.New()
 	f.datasets[id] = append([]byte(nil), raw...)
+	var sourceID uuid.UUID
+	if len(f.sources) > 0 {
+		sourceID = f.sources[0].ID
+	}
+	f.sourceIDs[id] = sourceID
 	f.receivedAt[id] = collectedAt
 	return id
 }
@@ -138,6 +148,7 @@ func (f *fakePaimon) handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sources", f.listSources)
 	mux.HandleFunc("POST /api/v1/subscriptions", f.createSubscription)
 	mux.HandleFunc("GET /api/v1/subscriptions", f.listSubscriptions)
+	mux.HandleFunc("GET /api/v1/datasets", f.listDatasets)
 	mux.HandleFunc("GET /api/v1/datasets/{id}", f.datasetMetadata)
 	mux.HandleFunc("GET /api/v1/datasets/{id}/raw", f.datasetRaw)
 	return mux
@@ -239,6 +250,62 @@ func (f *fakePaimon) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(f.subscriptions)
 }
 
+func (f *fakePaimon) listDatasets(w http.ResponseWriter, r *http.Request) {
+	sourceID, err := uuid.Parse(r.URL.Query().Get("source_id"))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
+	offset := 0
+	if raw := r.URL.Query().Get("cursor"); raw != "" {
+		offset, err = strconv.Atoi(raw)
+		if err != nil || offset < 0 {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
+
+	f.mu.Lock()
+	items := make([]paimon.DatasetMetadata, 0)
+	for id, collectedAt := range f.receivedAt {
+		if f.sourceIDs[id] == sourceID {
+			items = append(items, paimon.DatasetMetadata{ID: id, SourceID: sourceID, ReceivedAt: collectedAt})
+		}
+	}
+	f.mu.Unlock()
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].ReceivedAt.Equal(items[j].ReceivedAt) {
+			return items[i].ReceivedAt.After(items[j].ReceivedAt)
+		}
+		return string(items[i].ID[:]) > string(items[j].ID[:])
+	})
+	if offset > len(items) {
+		offset = len(items)
+	}
+	end := offset + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	next := ""
+	if end < len(items) {
+		next = strconv.Itoa(end)
+	}
+	response := struct {
+		Items      []paimon.DatasetMetadata `json:"items"`
+		NextCursor string                   `json:"next_cursor"`
+	}{Items: items[offset:end], NextCursor: next}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response)
+}
+
 // datasetMetadata serves GET /api/v1/datasets/{id}, the route
 // internal/paimon.Client.DatasetMetadata calls. It answers with the real
 // paimon.DatasetMetadata wire shape so a mismatch between what the client
@@ -252,6 +319,7 @@ func (f *fakePaimon) datasetMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	receivedAt, ok := f.receivedAt[id]
+	sourceID := f.sourceIDs[id]
 	f.mu.Unlock()
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
@@ -260,7 +328,7 @@ func (f *fakePaimon) datasetMetadata(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(paimon.DatasetMetadata{
 		ID:         id,
-		SourceID:   uuid.New(),
+		SourceID:   sourceID,
 		ReceivedAt: receivedAt,
 	})
 }
@@ -352,6 +420,8 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 
 	// --- Assemble the real HTTP handler on the real services. ---
 	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, nil)
+	syncSvc := localirssync.NewService(paimonClient, sweepsSvc, store, nil)
+	syncSvc.SetSourceID(first.SourceID)
 	validator, err := auth.New("test-bearer-token")
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
@@ -359,6 +429,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	handler := httpapi.NewHandler(httpapi.Dependencies{
 		Auth:           validator,
 		Sweeps:         sweepsSvc,
+		Deliverer:      syncSvc,
 		WebhookSecret:  "", // unauthenticated delivery, the supported trusted-network mode
 		SweepIntervals: app.SweepIntervals(),
 		StaleFactor:    app.DefaultSweepStaleFactor,
@@ -370,6 +441,9 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 		t.Fatalf("read fixture: %v", err)
 	}
 	datasetID := fake.putDataset(fixture)
+	if err := syncSvc.CatchUp(ctx); err != nil {
+		t.Fatalf("startup catch-up: %v", err)
+	}
 
 	rec := postWebhook(t, handler, datasetID, "complete")
 	if rec.Code != http.StatusNoContent {

@@ -25,6 +25,7 @@ const (
 // Record is one ingested sweep as it will be persisted.
 type Record struct {
 	ID         uuid.UUID
+	SourceID   uuid.UUID
 	Sweep      string
 	DatasetID  uuid.UUID
 	ReceivedAt time.Time
@@ -39,6 +40,15 @@ type Record struct {
 	Outcome     string
 	Error       string
 	Hosts       []HostRecord
+}
+
+// Checkpoint identifies the newest dataset durably processed for a Paimon
+// source. It lives in the sweep package because both storage and the recovery
+// service use the same collection-time tuple to reason about ordering.
+type Checkpoint struct {
+	SourceID   uuid.UUID
+	DatasetID  uuid.UUID
+	ReceivedAt time.Time
 }
 
 // HostRecord is what one registry host reported in one sweep.
@@ -145,6 +155,7 @@ func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, erro
 		fallback := record.ReceivedAt
 		record.CollectedAt = &fallback
 	} else {
+		record.SourceID = metadata.SourceID
 		collectedAt := metadata.ReceivedAt.UTC()
 		record.CollectedAt = &collectedAt
 	}

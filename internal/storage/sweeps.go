@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"localirs/internal/sweep"
@@ -32,8 +33,12 @@ func (p *Postgres) Record(ctx context.Context, record sweep.Record) error {
 		RETURNING id
 	`, record.ID, record.Sweep, record.DatasetID, record.ReceivedAt, record.CollectedAt, record.HostCount, record.Outcome, record.Error).Scan(&storedID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Already recorded. Committing an empty transaction keeps the caller's
-		// path identical for a first delivery and a redelivery.
+		// Already recorded. A legacy Phase 1a row may not have a processing
+		// marker yet, so add one on this first post-Phase-1a replay. Later
+		// findings work uses the same branch to apply its batch exactly once.
+		if err := p.insertProcessingMarker(ctx, tx, record); err != nil {
+			return err
+		}
 		return tx.Commit(ctx)
 	}
 	if err != nil {
@@ -48,7 +53,59 @@ func (p *Postgres) Record(ctx context.Context, record sweep.Record) error {
 			return err
 		}
 	}
+	if err := p.insertProcessingMarker(ctx, tx, record); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
+}
+
+func (p *Postgres) insertProcessingMarker(ctx context.Context, tx pgx.Tx, record sweep.Record) error {
+	if record.SourceID == uuid.Nil {
+		// Unit-test fakes and old callers do not have Paimon's source identity.
+		// They still exercise collection persistence; only real Paimon records
+		// participate in the source checkpoint.
+		return nil
+	}
+	receivedAt := record.ReceivedAt
+	if record.CollectedAt != nil {
+		receivedAt = *record.CollectedAt
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO dataset_processing (source_id, dataset_id, received_at, processed_at)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (dataset_id) DO NOTHING
+	`, record.SourceID, record.DatasetID, receivedAt, record.ReceivedAt)
+	return err
+}
+
+// IsDatasetProcessed reports whether the dataset has completed LocalIRS's
+// durable processing path. It is separate from the sweeps table because
+// Phase 1a rows exist without this marker and need a one-time backfill.
+func (p *Postgres) IsDatasetProcessed(ctx context.Context, datasetID uuid.UUID) (bool, error) {
+	var processed bool
+	err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM dataset_processing WHERE dataset_id = $1)`, datasetID).Scan(&processed)
+	return processed, err
+}
+
+// LastProcessed returns the newest processed dataset using the same tuple
+// ordering Paimon's cursor uses. Dataset IDs break ties when two collections
+// share a timestamp, so a catch-up cannot skip one of them.
+func (p *Postgres) LastProcessed(ctx context.Context, sourceID uuid.UUID) (sweep.Checkpoint, bool, error) {
+	var checkpoint sweep.Checkpoint
+	err := p.pool.QueryRow(ctx, `
+		SELECT source_id, dataset_id, received_at
+		FROM dataset_processing
+		WHERE source_id = $1
+		ORDER BY received_at DESC, dataset_id DESC
+		LIMIT 1
+	`, sourceID).Scan(&checkpoint.SourceID, &checkpoint.DatasetID, &checkpoint.ReceivedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sweep.Checkpoint{}, false, nil
+	}
+	if err != nil {
+		return sweep.Checkpoint{}, false, err
+	}
+	return checkpoint, true, nil
 }
 
 // LastReceivedAt reports when a sweep last landed, and whether it ever has.

@@ -103,6 +103,56 @@ func TestRecordingTheSameDatasetTwiceIsANoOp(t *testing.T) {
 	}
 }
 
+func TestRecordPersistsAndReadsTheDatasetProcessingCheckpoint(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "serviceStore")
+	sourceID := uuid.New()
+	datasetID := uuid.New()
+	receivedAt := time.Date(2026, 8, 30, 8, 0, 0, 0, time.UTC)
+
+	if err := store.Record(ctx, sweep.Record{
+		ID:         uuid.New(),
+		SourceID:   sourceID,
+		Sweep:      "fast",
+		DatasetID:  datasetID,
+		ReceivedAt: receivedAt,
+		CollectedAt: func() *time.Time {
+			value := receivedAt
+			return &value
+		}(),
+		HostCount: 1,
+		Outcome:   sweep.OutcomeOK,
+		Hosts: []sweep.HostRecord{{
+			HostID:       seeded.ID,
+			Name:         seeded.Name,
+			Reachable:    true,
+			ChecksSHA256: "5555555555555555555555555555555555555555555555555555555555555555",
+		}},
+	}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+
+	processed, err := store.IsDatasetProcessed(ctx, datasetID)
+	if err != nil {
+		t.Fatalf("is processed: %v", err)
+	}
+	if !processed {
+		t.Fatalf("recorded dataset must have a processing marker")
+	}
+
+	checkpoint, ok, err := store.LastProcessed(ctx, sourceID)
+	if err != nil {
+		t.Fatalf("last processed: %v", err)
+	}
+	if !ok {
+		t.Fatalf("expected a processing checkpoint")
+	}
+	if checkpoint.SourceID != sourceID || checkpoint.DatasetID != datasetID || !checkpoint.ReceivedAt.Equal(receivedAt) {
+		t.Fatalf("checkpoint = %#v, want source=%v dataset=%v at=%v", checkpoint, sourceID, datasetID, receivedAt)
+	}
+}
+
 func TestLastReceivedAtDistinguishesNeverRunFromOld(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)

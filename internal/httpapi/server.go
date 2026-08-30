@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,13 +19,14 @@ import (
 const maxWebhookBytes int64 = 64 * 1024
 
 type Dependencies struct {
-	// Auth is provisioned for a findings API a later phase adds and is
-	// deliberately unused today -- no route in this handler checks it. See
-	// the README's LOCALIRS_AUTH_TOKEN entry before wiring it into
-	// /webhooks/paimon (which authenticates with the separate webhook
-	// secret, not this) or /healthz (deliberately open).
+	// Auth is reserved for operator-facing routes. It is deliberately separate
+	// from the Paimon webhook credential and is not used by /healthz.
 	Auth   auth.Validator
 	Sweeps *sweep.Service
+	// Deliverer is the ordered synchronization path used in production. The
+	// direct Sweeps fallback keeps this handler usable by phase-1a callers and
+	// tests that do not need Paimon-wide recovery.
+	Deliverer Deliverer
 	// WebhookSecret is what an inbound Paimon delivery must present. Empty
 	// means unauthenticated delivery is accepted, which Paimon supports on a
 	// trusted network and which config validation already forced the operator
@@ -37,6 +39,10 @@ type Dependencies struct {
 	StaleFactor    int
 	Now            func() time.Time
 	Logger         *slog.Logger
+}
+
+type Deliverer interface {
+	Deliver(context.Context, uuid.UUID) (sweep.Record, error)
 }
 
 type handler struct {
@@ -126,7 +132,12 @@ func (h *handler) handlePaimonWebhook(w http.ResponseWriter, r *http.Request) {
 	// the raw bytes itself and never reads Paimon's discovered structure, so a
 	// discovery failure says nothing about whether the sweep document is
 	// readable -- skipping it would blind the audit for no reason.
-	record, err := h.deps.Sweeps.Ingest(r.Context(), datasetID)
+	var record sweep.Record
+	if h.deps.Deliverer != nil {
+		record, err = h.deps.Deliverer.Deliver(r.Context(), datasetID)
+	} else {
+		record, err = h.deps.Sweeps.Ingest(r.Context(), datasetID)
+	}
 	switch {
 	case err == nil:
 		h.logger.Info("sweep ingested", "sweep", record.Sweep, "outcome", record.Outcome, "hosts", len(record.Hosts))

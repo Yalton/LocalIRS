@@ -13,6 +13,7 @@ import (
 	"localirs/internal/paimon"
 	"localirs/internal/storage"
 	"localirs/internal/sweep"
+	localirssync "localirs/internal/sync"
 )
 
 // FastSweepInterval and SlowSweepInterval are the only two sweep cadences
@@ -46,6 +47,7 @@ type Services struct {
 	Hosts  *host.Service
 	Sweeps *sweep.Service
 	Paimon *paimon.Client
+	Sync   *localirssync.Service
 }
 
 // NewHandlerAndServices assembles every LocalIRS dependency from config and a
@@ -58,6 +60,7 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 
 	hostsSvc := host.NewService(store, nil, nil)
 	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, logger)
+	syncSvc := localirssync.NewService(paimonClient, sweepsSvc, store, logger)
 
 	// cfg.AuthToken is validated non-empty by LoadConfig, so this cannot fail
 	// in practice; the error is still surfaced rather than ignored, since a
@@ -70,11 +73,12 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	handler := httpapi.NewHandler(httpapi.Dependencies{
 		Auth:           validator,
 		Sweeps:         sweepsSvc,
+		Deliverer:      syncSvc,
 		WebhookSecret:  cfg.PaimonWebhookSecret,
 		SweepIntervals: SweepIntervals(),
 		StaleFactor:    cfg.SweepStaleFactor,
 		Logger:         logger,
 	})
 
-	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Paimon: paimonClient}, nil
+	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Paimon: paimonClient, Sync: syncSvc}, nil
 }

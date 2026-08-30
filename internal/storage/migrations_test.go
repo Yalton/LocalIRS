@@ -74,12 +74,12 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	var tables int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM information_schema.tables
-		WHERE table_schema = current_schema() AND table_name IN ('hosts', 'sweeps', 'sweep_hosts')
+		WHERE table_schema = current_schema() AND table_name IN ('hosts', 'sweeps', 'sweep_hosts', 'dataset_processing')
 	`).Scan(&tables); err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
-	if tables != 3 {
-		t.Fatalf("expected 3 tables, got %d", tables)
+	if tables != 4 {
+		t.Fatalf("expected 4 tables, got %d", tables)
 	}
 }
 

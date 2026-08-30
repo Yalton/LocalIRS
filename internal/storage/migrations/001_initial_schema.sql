@@ -1,8 +1,12 @@
 -- LocalIRS lives in its own schema so it can share a PostgreSQL instance with
 -- Paimon without either service's migrations, table names, or backups
--- entangling the other. The search_path in LOCALIRS_DATABASE_URL selects it;
--- creating it here means a fresh database needs no manual preparation.
-CREATE SCHEMA IF NOT EXISTS localirs;
+-- entangling the other. The search_path in LOCALIRS_DATABASE_URL selects it.
+--
+-- The schema itself is NOT created here. ApplyMigrations creates it before
+-- this file runs, because the bookkeeping table it uses to decide whether
+-- this file has already run has to live somewhere, and it cannot live in a
+-- schema that does not exist yet. See ApplyMigrations's comment for why that
+-- ordering is load-bearing.
 
 -- A host is a thing that gets swept. It is seeded from the committed Ansible
 -- inventory rather than the Proxmox API: the inventory IS the list of what

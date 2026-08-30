@@ -57,7 +57,7 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	paimonClient := paimon.NewClient(cfg.PaimonBaseURL, cfg.PaimonToken, nil)
 
 	hostsSvc := host.NewService(store, nil, nil)
-	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil)
+	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, logger)
 
 	// cfg.AuthToken is validated non-empty by LoadConfig, so this cannot fail
 	// in practice; the error is still surfaced rather than ignored, since a

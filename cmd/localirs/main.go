@@ -105,7 +105,28 @@ func run(logger *slog.Logger) error {
 	stop, cancelStop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancelStop()
 
-	server := &http.Server{Addr: cfg.HTTPAddr, Handler: handler}
+	// LOCALIRS_PAIMON_WEBHOOK_URL exists precisely because Paimon reaches
+	// this server across the network, so "it's loopback only" is not a
+	// reason to skip these -- that framing does not survive deployment.
+	// /webhooks/paimon accepts unauthenticated POSTs when no webhook secret
+	// is configured, and with no timeouts at all an idle or slow-writing
+	// connection to it holds a goroutine and a listener slot open
+	// indefinitely: ReadHeaderTimeout bounds how long a client gets to
+	// finish sending headers, ReadTimeout bounds the whole request
+	// (headers plus the webhook body), and WriteTimeout bounds how long
+	// writing the response may take.
+	const (
+		readHeaderTimeout = 5 * time.Second
+		readTimeout       = 10 * time.Second
+		writeTimeout      = 10 * time.Second
+	)
+	server := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+	}
 
 	serveErrors := make(chan error, 1)
 	go func() {

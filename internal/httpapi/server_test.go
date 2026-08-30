@@ -12,13 +12,17 @@ import (
 	"github.com/google/uuid"
 
 	"localirs/internal/host"
+	"localirs/internal/paimon"
 	"localirs/internal/sweep"
 )
 
 // fakeFetcher stands in for the Paimon client. It ignores the dataset id
 // entirely and returns the same bytes every call, which is enough to drive
 // the webhook handler: what matters to these tests is whether Ingest was
-// called at all, not which dataset it was called with.
+// called at all, not which dataset it was called with. DatasetMetadata
+// answers with a zero value and no error by default -- these tests care
+// about the webhook and healthz routing, not sweep.Service's collected_at
+// fallback, which is internal/sweep's own test suite's job.
 type fakeFetcher struct {
 	raw   []byte
 	err   error
@@ -30,6 +34,10 @@ func (f *fakeFetcher) DatasetRaw(context.Context, uuid.UUID) ([]byte, error) {
 	return f.raw, f.err
 }
 
+func (f *fakeFetcher) DatasetMetadata(context.Context, uuid.UUID) (paimon.DatasetMetadata, error) {
+	return paimon.DatasetMetadata{}, nil
+}
+
 type fakeHostRepo struct {
 	byName map[string]host.Host
 }
@@ -38,7 +46,13 @@ func (f fakeHostRepo) Reconcile(context.Context, []host.Host, time.Time) (host.R
 	return host.ReconcileResult{}, nil
 }
 
-func (f fakeHostRepo) List(context.Context) ([]host.Host, error) { return nil, nil }
+func (f fakeHostRepo) List(context.Context) ([]host.Host, error) {
+	items := make([]host.Host, 0, len(f.byName))
+	for _, item := range f.byName {
+		items = append(items, item)
+	}
+	return items, nil
+}
 
 func (f fakeHostRepo) ByName(_ context.Context, name string) (host.Host, error) {
 	item, ok := f.byName[name]
@@ -84,7 +98,7 @@ const validSweepPayload = `{
 
 func newTestHandler(t *testing.T, fetcher *fakeFetcher, hosts fakeHostRepo, repo *fakeSweepRepo, deps Dependencies) http.Handler {
 	t.Helper()
-	svc := sweep.NewService(fetcher, hosts, repo, deps.Now, uuid.New)
+	svc := sweep.NewService(fetcher, hosts, repo, deps.Now, uuid.New, nil)
 	deps.Sweeps = svc
 	return NewHandler(deps)
 }

@@ -16,12 +16,22 @@
   changed_when: false
   failed_when: false
 
+# Every `.rc` reference below goes through `| default(1)`, treating a
+# missing rc as failure rather than raising a template error. `register` +
+# `failed_when: false` only guarantees the task itself does not fail; it
+# does NOT guarantee the result carries an `rc` key. A `become` failure
+# ("Missing sudo password"), a missing interpreter, or an unwritable remote
+# tmpdir yields a result with `msg`/`module_stderr` and no `rc` at all, and
+# this role runs first in the play -- an unguarded `.rc` here would abort
+# the whole host with "no such attribute", producing
+# {"reachable": false, "checks": {}} and reporting "sudo is broken" as "host
+# is down" instead of a normal `unavailable` entry.
 - name: Report container_state as unavailable
   ansible.builtin.set_fact:
     localirs_check_container_state:
       status: unavailable
-      reason: "{{ 'docker not installed or not running' if localirs_docker_info.rc != 0 else 'docker inspect failed' }}"
-  when: localirs_docker_info.rc != 0
+      reason: "{{ 'docker not installed or not running' if (localirs_docker_info.rc | default(1)) != 0 else 'docker inspect failed' }}"
+  when: (localirs_docker_info.rc | default(1)) != 0
 
 - name: List container IDs
   ansible.builtin.command:
@@ -29,20 +39,26 @@
   register: localirs_container_ids
   changed_when: false
   failed_when: false
-  when: localirs_docker_info.rc == 0
+  when: (localirs_docker_info.rc | default(1)) == 0
 
 # `docker inspect <id> <id> ...` with multiple IDs already returns one JSON
 # array covering all of them, so this reads directly with from_json below --
 # no `jq` dependency needed on every host, and no need to slurp
 # newline-delimited output ourselves. `docker inspect` with zero arguments is
 # an error, so this is skipped entirely when there are no containers at all.
+#
+# `localirs_container_ids.stdout_lines` is guarded with `| default([])` for
+# the same reason `.rc` is: a become failure on the "List container IDs"
+# task above leaves no `stdout_lines` key at all, and this task's `when:`
+# would otherwise raise "no such attribute" before it ever got a chance to
+# skip.
 - name: Inspect containers
   ansible.builtin.command:
-    argv: "{{ ['docker', 'inspect'] + localirs_container_ids.stdout_lines }}"
+    argv: "{{ ['docker', 'inspect'] + (localirs_container_ids.stdout_lines | default([])) }}"
   register: localirs_container_inspect
   changed_when: false
   failed_when: false
-  when: localirs_docker_info.rc == 0 and (localirs_container_ids.stdout_lines | length > 0)
+  when: (localirs_docker_info.rc | default(1)) == 0 and (localirs_container_ids.stdout_lines | default([]) | length > 0)
 
 - name: Report container_state as unavailable when inspect failed
   ansible.builtin.set_fact:
@@ -50,15 +66,19 @@
       status: unavailable
       # Trimmed-then-or, same reasoning as the other roles' unavailable
       # reasons: a whitespace-only stderr must not survive as an empty
-      # reason after trimming. The literal "docker inspect failed: " prefix
-      # outside the expression already guarantees a non-empty reason even if
-      # stderr is empty, but the or-fallback keeps the message meaningful
-      # rather than just non-empty.
-      reason: "docker inspect failed: {{ (localirs_container_inspect.stderr | trim) or 'unknown error' }}"
+      # reason after trimming. `| default('')` comes first because a become
+      # failure on "Inspect containers" leaves no `stderr` key at all, not
+      # just an empty one -- `| trim` on an undefined value raises a
+      # template error rather than producing "". The literal
+      # "docker inspect failed: " prefix outside the expression already
+      # guarantees a non-empty reason even if stderr is empty, but the
+      # or-fallback keeps the message meaningful rather than just
+      # non-empty.
+      reason: "docker inspect failed: {{ (localirs_container_inspect.stderr | default('') | trim) or 'unknown error' }}"
   when: >-
-    localirs_docker_info.rc == 0
-    and (localirs_container_ids.stdout_lines | length > 0)
-    and localirs_container_inspect.rc != 0
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_container_ids.stdout_lines | default([]) | length > 0)
+    and (localirs_container_inspect.rc | default(1)) != 0
 
 # `.State.Health` is only present on containers with a HEALTHCHECK defined,
 # so it is read through `default('none', true)` rather than assumed present.
@@ -75,7 +95,11 @@
 # show for it -- even though this task's `when:` below would otherwise have
 # skipped it correctly. The `if/else` on rc short-circuits: `.stdout` and
 # `from_json` are never evaluated when inspect did not run or did not
-# succeed, in either the zero-containers or the inspect-failed case.
+# succeed, in either the zero-containers or the inspect-failed case. `.rc`
+# is read through `| default(1)` here too: a become failure on "Inspect
+# containers" leaves no `rc` at all, and this loop is templated before its
+# own `when:` runs, so an unguarded `.rc` would abort the host at the exact
+# moment this task's `when:` was about to skip it safely.
 - name: Build the list of containers
   ansible.builtin.set_fact:
     localirs_container_entries: "{{ (localirs_container_entries | default([])) + [{
@@ -92,9 +116,9 @@
       else []
     }}
   when: >-
-    localirs_docker_info.rc == 0
-    and (localirs_container_ids.stdout_lines | length > 0)
-    and localirs_container_inspect.rc == 0
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_container_ids.stdout_lines | default([]) | length > 0)
+    and (localirs_container_inspect.rc | default(1)) == 0
 
 - name: Report container_state
   ansible.builtin.set_fact:
@@ -102,8 +126,8 @@
       status: ok
       data: "{{ localirs_container_entries | default([]) }}"
   when: >-
-    localirs_docker_info.rc == 0
+    (localirs_docker_info.rc | default(1)) == 0
     and not (
-      (localirs_container_ids.stdout_lines | length > 0)
-      and localirs_container_inspect.rc != 0
+      (localirs_container_ids.stdout_lines | default([]) | length > 0)
+      and (localirs_container_inspect.rc | default(1)) != 0
     )

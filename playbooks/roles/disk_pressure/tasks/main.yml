@@ -36,9 +36,18 @@
       # stderr that is whitespace-only is truthy to `or` (only a genuinely
       # empty string is falsy), so trimming first is what keeps a
       # whitespace-only stderr from producing an empty (contract-rejecting)
-      # reason once trimmed.
-      reason: "{{ (localirs_findmnt.stderr | trim) or (localirs_df_inodes.stderr | trim) or 'findmnt or df failed' }}"
-  when: localirs_findmnt.rc != 0 or localirs_df_inodes.rc != 0
+      # reason once trimmed. `| default('')` comes before that: `register` +
+      # `failed_when: false` only guarantees the task itself does not fail,
+      # not that its result carries `rc` or `stderr` at all -- a `become`
+      # failure ("Missing sudo password"), a missing interpreter, or an
+      # unwritable remote tmpdir yields a result with `msg`/`module_stderr`
+      # and neither key, and `| trim` on an undefined value raises a
+      # template error rather than producing "". This role runs first in
+      # the play, so an unguarded reference here would abort the whole host
+      # with "no such attribute" and report "sudo is broken" as "host is
+      # down" instead of a normal `unavailable` entry.
+      reason: "{{ (localirs_findmnt.stderr | default('') | trim) or (localirs_df_inodes.stderr | default('') | trim) or 'findmnt or df failed' }}"
+  when: (localirs_findmnt.rc | default(1)) != 0 or (localirs_df_inodes.rc | default(1)) != 0
 
 # df's first line is a column header ("Mounted on", "IUse%") -- skip it.
 # Build a mount -> inode_pct map by hand rather than with a filter chain: the
@@ -54,15 +63,28 @@
 # convenient one, because a filesystem with no inode limit has no inode
 # capacity to exhaust, so 0 can never raise a false alarm and never falsely
 # reassures about a limit that does not exist.
+#
+# The loop source is wrapped in a lazy if/else on both commands' rc, same
+# reasoning as "Merge block and inode usage per mountpoint" below: `loop:`
+# is templated before this task's own `when:` is checked, so an unguarded
+# `localirs_df_inodes.stdout_lines[1:]` would raise a fatal "no such
+# attribute" error and abort the host if the "Collect inode usage" task
+# above hit a become failure and left no `stdout_lines` key at all -- even
+# though the `when:` below would otherwise have skipped this task safely.
 - name: Build a mount -> inode_pct map from df's output
   ansible.builtin.set_fact:
     localirs_inode_by_mount: "{{ (localirs_inode_by_mount | default({})) | combine({
         (item.split()[0:-1] | join(' ')):
           (0 if item.split()[-1] == '-' else (item.split()[-1] | replace('%', '') | int))
       }) }}"
-  loop: "{{ localirs_df_inodes.stdout_lines[1:] }}"
+  loop: >-
+    {{
+      (localirs_df_inodes.stdout_lines[1:])
+      if ((localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0)
+      else []
+    }}
   when: >-
-    localirs_findmnt.rc == 0 and localirs_df_inodes.rc == 0
+    (localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0
     and (item | trim | length > 0)
 
 # findmnt likewise reports no usage percentage on pseudo filesystems that
@@ -96,14 +118,14 @@
   loop: >-
     {{
       ((localirs_findmnt.stdout | from_json).filesystems)
-      if (localirs_findmnt.rc == 0 and localirs_df_inodes.rc == 0)
+      if ((localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0)
       else []
     }}
-  when: localirs_findmnt.rc == 0 and localirs_df_inodes.rc == 0
+  when: (localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0
 
 - name: Report disk_pressure
   ansible.builtin.set_fact:
     localirs_check_disk_pressure:
       status: ok
       data: "{{ localirs_disk_pressure_entries | default([]) }}"
-  when: localirs_findmnt.rc == 0 and localirs_df_inodes.rc == 0
+  when: (localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0

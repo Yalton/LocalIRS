@@ -10,15 +10,22 @@ import (
 	"github.com/google/uuid"
 
 	"localirs/internal/host"
+	"localirs/internal/paimon"
 )
 
 type fakeFetcher struct {
-	raw []byte
-	err error
+	raw      []byte
+	err      error
+	metadata paimon.DatasetMetadata
+	metaErr  error
 }
 
 func (f fakeFetcher) DatasetRaw(context.Context, uuid.UUID) ([]byte, error) {
 	return f.raw, f.err
+}
+
+func (f fakeFetcher) DatasetMetadata(context.Context, uuid.UUID) (paimon.DatasetMetadata, error) {
+	return f.metadata, f.metaErr
 }
 
 type fakeHosts struct {
@@ -29,7 +36,17 @@ func (f fakeHosts) Reconcile(context.Context, []host.Host, time.Time) (host.Reco
 	return host.ReconcileResult{}, nil
 }
 
-func (f fakeHosts) List(context.Context) ([]host.Host, error) { return nil, nil }
+// List returns every host the fake registry holds, enabled or not, mirroring
+// storage.Postgres.List. Ingest is the only caller that relies on this
+// returning the real set rather than nil -- it is how it notices an enabled
+// registry host absent from a sweep.
+func (f fakeHosts) List(context.Context) ([]host.Host, error) {
+	items := make([]host.Host, 0, len(f.byName))
+	for _, item := range f.byName {
+		items = append(items, item)
+	}
+	return items, nil
+}
 
 func (f fakeHosts) ByName(_ context.Context, name string) (host.Host, error) {
 	item, ok := f.byName[name]
@@ -56,6 +73,8 @@ func (f *fakeSweeps) LastReceivedAt(context.Context, string) (time.Time, bool, e
 	return time.Time{}, false, nil
 }
 
+// registry builds a fake registry where every named host is enabled. Use
+// registryWithDisabled directly when a test needs a disabled host too.
 func registry(names ...string) fakeHosts {
 	byName := make(map[string]host.Host, len(names))
 	for _, name := range names {
@@ -73,15 +92,13 @@ const fastPayload = `{
   }
 }`
 
-func newTestService(raw string, fetchErr error, hosts fakeHosts, repo *fakeSweeps) *Service {
+func newTestServiceWithFetcher(fetcher fakeFetcher, hosts fakeHosts, repo *fakeSweeps) *Service {
 	fixed := time.Date(2026, 8, 30, 9, 0, 0, 0, time.UTC)
-	return NewService(
-		fakeFetcher{raw: []byte(raw), err: fetchErr},
-		hosts,
-		repo,
-		func() time.Time { return fixed },
-		uuid.New,
-	)
+	return NewService(fetcher, hosts, repo, func() time.Time { return fixed }, uuid.New, nil)
+}
+
+func newTestService(raw string, fetchErr error, hosts fakeHosts, repo *fakeSweeps) *Service {
+	return newTestServiceWithFetcher(fakeFetcher{raw: []byte(raw), err: fetchErr}, hosts, repo)
 }
 
 func TestIngestRecordsEveryKnownHost(t *testing.T) {
@@ -126,8 +143,86 @@ func TestIngestReportsInventoryDriftWithoutDiscardingTheSweep(t *testing.T) {
 	if !strings.Contains(record.Error, "botbox") {
 		t.Fatalf("the unknown host must be named in the error: %q", record.Error)
 	}
+	if !strings.Contains(record.Error, "hosts not in the registry") {
+		t.Fatalf("the error must distinguish an unknown payload host from a missing registry host: %q", record.Error)
+	}
 	if len(record.Hosts) != 1 || record.Hosts[0].Name != "serviceStore" {
 		t.Fatalf("the known host's data must still be recorded: %#v", record.Hosts)
+	}
+}
+
+// TestIngestReportsAnEnabledRegistryHostAbsentFromTheSweep is the other
+// direction of drift Task 11's brief calls out: `ok` used to mean only
+// "every payload host resolved", so a payload naming 12 of the registry's
+// 20 enabled hosts recorded `ok` with the eight absentees unremarked. An
+// enabled registry host the payload never mentions must make the outcome
+// `partial` and must be named, even though every host the payload DOES name
+// resolves cleanly.
+func TestIngestReportsAnEnabledRegistryHostAbsentFromTheSweep(t *testing.T) {
+	repo := &fakeSweeps{}
+	// Both payload hosts are registered, but "ghostHost" is an enabled
+	// registry host the payload never mentions.
+	hosts := registry("serviceStore", "botbox", "ghostHost")
+	service := newTestService(fastPayload, nil, hosts, repo)
+
+	record, err := service.Ingest(context.Background(), uuid.New())
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if record.Outcome != OutcomePartial {
+		t.Fatalf("outcome = %q, want %q", record.Outcome, OutcomePartial)
+	}
+	if !strings.Contains(record.Error, "ghostHost") {
+		t.Fatalf("the absent registry host must be named in the error: %q", record.Error)
+	}
+	if !strings.Contains(record.Error, "registry hosts absent from the sweep") {
+		t.Fatalf("the error must distinguish this direction of drift from an unknown payload host: %q", record.Error)
+	}
+	if len(record.Hosts) != 2 {
+		t.Fatalf("both payload hosts must still be recorded: %#v", record.Hosts)
+	}
+}
+
+// TestIngestReportsBothDirectionsOfDriftAtOnce proves the two clauses
+// combine, clearly distinguished, when a sweep has both kinds of drift at
+// once.
+func TestIngestReportsBothDirectionsOfDriftAtOnce(t *testing.T) {
+	repo := &fakeSweeps{}
+	// serviceStore is known; botbox is unknown to the registry; ghostHost is
+	// an enabled registry host the payload never mentions.
+	hosts := registry("serviceStore", "ghostHost")
+	service := newTestService(fastPayload, nil, hosts, repo)
+
+	record, err := service.Ingest(context.Background(), uuid.New())
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if record.Outcome != OutcomePartial {
+		t.Fatalf("outcome = %q, want %q", record.Outcome, OutcomePartial)
+	}
+	if !strings.Contains(record.Error, "botbox") || !strings.Contains(record.Error, "hosts not in the registry") {
+		t.Fatalf("the unknown payload host must be named: %q", record.Error)
+	}
+	if !strings.Contains(record.Error, "ghostHost") || !strings.Contains(record.Error, "registry hosts absent from the sweep") {
+		t.Fatalf("the absent registry host must be named: %q", record.Error)
+	}
+}
+
+// TestIngestIgnoresADisabledRegistryHostAbsentFromTheSweep proves the
+// registry-absence check only looks at enabled hosts: a disabled host is,
+// by definition, not expected to report, so its absence is not drift.
+func TestIngestIgnoresADisabledRegistryHostAbsentFromTheSweep(t *testing.T) {
+	repo := &fakeSweeps{}
+	hosts := registry("serviceStore", "botbox")
+	hosts.byName["retiredHost"] = host.Host{ID: uuid.New(), Name: "retiredHost", Kind: "guest", Enabled: false}
+	service := newTestService(fastPayload, nil, hosts, repo)
+
+	record, err := service.Ingest(context.Background(), uuid.New())
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if record.Outcome != OutcomeOK {
+		t.Fatalf("outcome = %q, want %q (error=%q) -- a disabled host's absence is not drift", record.Outcome, OutcomeOK, record.Error)
 	}
 }
 
@@ -175,5 +270,60 @@ func TestIngestSurfacesAPersistenceFailure(t *testing.T) {
 
 	if _, err := service.Ingest(context.Background(), uuid.New()); err == nil {
 		t.Fatalf("a failed write must surface, or the caller reports success for a sweep it did not store")
+	}
+}
+
+// TestIngestUsesDatasetMetadataReceivedAtAsCollectedAt proves the success
+// path: CollectedAt comes from Paimon's own DatasetMetadata, not from the
+// ingest-time clock, so a redelivery long after the fleet was actually
+// swept still reports the real collection time.
+func TestIngestUsesDatasetMetadataReceivedAtAsCollectedAt(t *testing.T) {
+	repo := &fakeSweeps{}
+	collectedAt := time.Date(2026, 8, 30, 8, 30, 0, 0, time.UTC) // 30 minutes before the fixed ingest clock
+	fetcher := fakeFetcher{
+		raw:      []byte(fastPayload),
+		metadata: paimon.DatasetMetadata{ReceivedAt: collectedAt},
+	}
+	service := newTestServiceWithFetcher(fetcher, registry("serviceStore", "botbox"), repo)
+
+	record, err := service.Ingest(context.Background(), uuid.New())
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if record.CollectedAt == nil || !record.CollectedAt.Equal(collectedAt) {
+		t.Fatalf("CollectedAt = %v, want %v", record.CollectedAt, collectedAt)
+	}
+	if record.CollectedAt.Equal(record.ReceivedAt) {
+		t.Fatalf("CollectedAt must come from Paimon's metadata, not the ingest clock")
+	}
+}
+
+// TestIngestFallsBackToIngestTimeWhenMetadataFetchFails proves the fallback
+// path: a metadata fetch failure must not fail ingestion (the payload
+// itself was fetched successfully and is real data), and CollectedAt must
+// fall back to the ingest time rather than being left silently blank.
+func TestIngestFallsBackToIngestTimeWhenMetadataFetchFails(t *testing.T) {
+	repo := &fakeSweeps{}
+	fetcher := fakeFetcher{
+		raw:     []byte(fastPayload),
+		metaErr: errors.New("paimon unreachable"),
+	}
+	service := newTestServiceWithFetcher(fetcher, registry("serviceStore", "botbox"), repo)
+
+	record, err := service.Ingest(context.Background(), uuid.New())
+	if err != nil {
+		t.Fatalf("a metadata fetch failure must not fail ingestion: %v", err)
+	}
+	if record.Outcome != OutcomeOK {
+		t.Fatalf("outcome = %q, want %q -- the payload itself is fine", record.Outcome, OutcomeOK)
+	}
+	if record.CollectedAt == nil {
+		t.Fatalf("CollectedAt must fall back to the ingest time, not be left nil")
+	}
+	if !record.CollectedAt.Equal(record.ReceivedAt) {
+		t.Fatalf("CollectedAt = %v, want it to fall back to ReceivedAt = %v", record.CollectedAt, record.ReceivedAt)
+	}
+	if len(repo.records) != 1 {
+		t.Fatalf("the sweep must still be recorded, got %d rows", len(repo.records))
 	}
 }

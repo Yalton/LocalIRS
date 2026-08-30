@@ -274,6 +274,29 @@ func TestEnsureCreatesASubscriptionWhenTheEventMatchesButTheURLDoesNot(t *testin
 	}
 }
 
+// TestEnsureCreatesASubscriptionWhenTheURLAndEventMatchButTheSourceIDDoesNot
+// proves matchSubscription requires the source id, not just the URL and
+// event. Without this, a subscription left over from a stale or unrelated
+// source but sharing this LocalIRS's URL and event would read as "already
+// registered": Ensure would report success and nothing would ever be
+// delivered against the source it actually just created or found -- silent
+// non-delivery.
+func TestEnsureCreatesASubscriptionWhenTheURLAndEventMatchButTheSourceIDDoesNot(t *testing.T) {
+	staleSourceID := uuid.New()
+	fake := &fakeClient{
+		subscriptions: []paimon.Subscription{
+			{ID: uuid.New(), URL: testWebhookURL, Events: []string{"dataset.discovered"}, SourceID: &staleSourceID},
+		},
+	}
+
+	if _, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL}); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if len(fake.createSubscriptionCalls) != 1 {
+		t.Fatalf("CreateSubscription called %d times, want 1 -- a same-URL, same-event row for a different source must not suppress creation", len(fake.createSubscriptionCalls))
+	}
+}
+
 func TestEnsureSendsSecretEnvWhenConfigured(t *testing.T) {
 	fake := &fakeClient{}
 

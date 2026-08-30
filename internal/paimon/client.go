@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -153,4 +154,28 @@ func (c *Client) DatasetRaw(ctx context.Context, id uuid.UUID) ([]byte, error) {
 		return nil, fmt.Errorf("%w: dataset raw returned %d: %s", ErrUnexpectedStatus, response.StatusCode, strings.TrimSpace(string(excerpt)))
 	}
 	return io.ReadAll(response.Body)
+}
+
+// DatasetMetadata is the subset of Paimon's dataset fields LocalIRS uses.
+// Only id, source_id, and received_at decode -- Paimon's full
+// datasetResponse also carries media type, byte length, sha256, and
+// discovery status, and decoding fields nothing here reads would create
+// silent drift the day Paimon renames one of them for a reason that has
+// nothing to do with LocalIRS.
+type DatasetMetadata struct {
+	ID         uuid.UUID `json:"id"`
+	SourceID   uuid.UUID `json:"source_id"`
+	ReceivedAt time.Time `json:"received_at"`
+}
+
+// DatasetMetadata fetches a dataset's own metadata, notably ReceivedAt --
+// Paimon's own record of when it collected the dataset, which is what
+// internal/sweep.Service stamps sweeps.collected_at with. Unlike LocalIRS's
+// own ingest-time stamp, ReceivedAt survives a delivery Paimon retried after
+// an outage: it does not move just because LocalIRS was down when the
+// notification first arrived.
+func (c *Client) DatasetMetadata(ctx context.Context, id uuid.UUID) (DatasetMetadata, error) {
+	var metadata DatasetMetadata
+	err := c.do(ctx, http.MethodGet, "/api/v1/datasets/"+id.String(), nil, &metadata)
+	return metadata, err
 }

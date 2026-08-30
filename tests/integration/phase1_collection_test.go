@@ -98,19 +98,37 @@ type fakePaimon struct {
 	sources       []paimon.Source
 	subscriptions []paimon.Subscription
 	datasets      map[uuid.UUID][]byte
+	// receivedAt holds each dataset's own collection timestamp, served back
+	// by GET /api/v1/datasets/{id} the way real Paimon would -- this is what
+	// proves internal/sweep.Service's collected_at comes from Paimon's
+	// metadata rather than always falling back to the ingest clock.
+	receivedAt map[uuid.UUID]time.Time
 }
 
 func newFakePaimon() *fakePaimon {
-	return &fakePaimon{datasets: make(map[uuid.UUID][]byte)}
+	return &fakePaimon{
+		datasets:   make(map[uuid.UUID][]byte),
+		receivedAt: make(map[uuid.UUID]time.Time),
+	}
 }
 
 // putDataset registers a document's raw bytes under a fresh dataset id and
-// returns it, the way a real sweep run landing in Paimon would.
+// returns it, the way a real sweep run landing in Paimon would. Its
+// metadata reports receivedAt as its collection time, matching a real,
+// promptly delivered sweep.
 func (f *fakePaimon) putDataset(raw []byte) uuid.UUID {
+	return f.putDatasetCollectedAt(raw, time.Now().UTC())
+}
+
+// putDatasetCollectedAt is putDataset with an explicit collection time, for
+// a test that needs to prove collected_at is read from Paimon rather than
+// stamped at ingest.
+func (f *fakePaimon) putDatasetCollectedAt(raw []byte, collectedAt time.Time) uuid.UUID {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := uuid.New()
 	f.datasets[id] = append([]byte(nil), raw...)
+	f.receivedAt[id] = collectedAt
 	return id
 }
 
@@ -120,6 +138,7 @@ func (f *fakePaimon) handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sources", f.listSources)
 	mux.HandleFunc("POST /api/v1/subscriptions", f.createSubscription)
 	mux.HandleFunc("GET /api/v1/subscriptions", f.listSubscriptions)
+	mux.HandleFunc("GET /api/v1/datasets/{id}", f.datasetMetadata)
 	mux.HandleFunc("GET /api/v1/datasets/{id}/raw", f.datasetRaw)
 	return mux
 }
@@ -220,6 +239,32 @@ func (f *fakePaimon) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(f.subscriptions)
 }
 
+// datasetMetadata serves GET /api/v1/datasets/{id}, the route
+// internal/paimon.Client.DatasetMetadata calls. It answers with the real
+// paimon.DatasetMetadata wire shape so a mismatch between what the client
+// sends and what this fake returns is a compile error, matching this file's
+// own stated goal of proving the wire format, not just the matching logic.
+func (f *fakePaimon) datasetMetadata(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	receivedAt, ok := f.receivedAt[id]
+	f.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(paimon.DatasetMetadata{
+		ID:         id,
+		SourceID:   uuid.New(),
+		ReceivedAt: receivedAt,
+	})
+}
+
 func (f *fakePaimon) datasetRaw(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
@@ -306,7 +351,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	}
 
 	// --- Assemble the real HTTP handler on the real services. ---
-	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil)
+	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, nil)
 	validator, err := auth.New("test-bearer-token")
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
@@ -348,6 +393,17 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	}
 	if sweepErr != nil && *sweepErr != "" {
 		t.Errorf("error = %q, want empty for an ok outcome", *sweepErr)
+	}
+
+	// collected_at must be populated from the fake Paimon's own
+	// DatasetMetadata, proving the real wire path (GET
+	// /api/v1/datasets/{id}), not just that some fallback filled it in.
+	var collectedAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT collected_at FROM sweeps WHERE dataset_id = $1`, datasetID).Scan(&collectedAt); err != nil {
+		t.Fatalf("query collected_at: %v", err)
+	}
+	if collectedAt == nil {
+		t.Fatal("collected_at is null, want it populated from Paimon's dataset metadata")
 	}
 
 	var sweepHostRows int

@@ -85,7 +85,17 @@ same list with working defaults):
   `127.0.0.1:8090`. Loopback only; this is a lab-network service, never
   intended to be reachable from outside it.
 - `LOCALIRS_DATABASE_URL` -- LocalIRS's own Postgres connection string.
-  Required.
+  Required. The shipped default carries `?search_path=localirs`: LocalIRS
+  shares its database instance with Paimon but keeps its own schema, and
+  `search_path` is what selects it. `ApplyMigrations` creates the `localirs`
+  schema itself, before anything else, precisely when the connection's own
+  `search_path` names it -- so this is not optional configuration a deployer
+  can skip. Without it, both services' tables land in `public`, and
+  LocalIRS's migration bookkeeping table is deliberately named
+  `localirs_schema_migrations` (not `schema_migrations`) specifically so
+  that landing in the same schema as Paimon's own bookkeeping table --
+  `public.schema_migrations`, with a different column (`version`, not
+  `name`) -- cannot make either service fail to start.
 - `LOCALIRS_AUTH_TOKEN` -- required and validated non-empty at startup, but
   phase 1a has no route that checks it yet: today's two routes are
   `POST /webhooks/paimon` (gated by the webhook secret pair below) and

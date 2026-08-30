@@ -191,7 +191,7 @@ func ensureSubscription(ctx context.Context, client SourceAndSubscriptionAPI, so
 	if err != nil {
 		return paimon.Subscription{}, false, fmt.Errorf("list subscriptions: %w", err)
 	}
-	if subscription, ok := matchSubscription(existing, opts.WebhookURL); ok {
+	if subscription, ok := matchSubscription(existing, sourceID, opts.WebhookURL); ok {
 		return subscription, false, nil
 	}
 
@@ -208,9 +208,20 @@ func ensureSubscription(ctx context.Context, client SourceAndSubscriptionAPI, so
 	return subscription, true, nil
 }
 
-func matchSubscription(subscriptions []paimon.Subscription, webhookURL string) (paimon.Subscription, bool) {
+// matchSubscription requires the URL, the event, AND the source id to agree.
+// SourceID is checked even though the client already decodes it and Ensure
+// always creates a subscription filtered to LocalIRS's own source: without
+// this check, a subscription filtered to some OTHER, possibly stale source
+// but sharing this LocalIRS's URL and event would read as "found", Ensure
+// would log success, and nothing would ever be delivered against the
+// current source -- silent non-delivery, which is exactly the failure mode
+// this codebase exists to prevent.
+func matchSubscription(subscriptions []paimon.Subscription, sourceID uuid.UUID, webhookURL string) (paimon.Subscription, bool) {
 	for _, subscription := range subscriptions {
 		if subscription.URL != webhookURL {
+			continue
+		}
+		if subscription.SourceID == nil || *subscription.SourceID != sourceID {
 			continue
 		}
 		for _, event := range subscription.Events {

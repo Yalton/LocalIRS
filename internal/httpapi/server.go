@@ -18,6 +18,11 @@ import (
 const maxWebhookBytes int64 = 64 * 1024
 
 type Dependencies struct {
+	// Auth is provisioned for a findings API a later phase adds and is
+	// deliberately unused today -- no route in this handler checks it. See
+	// the README's LOCALIRS_AUTH_TOKEN entry before wiring it into
+	// /webhooks/paimon (which authenticates with the separate webhook
+	// secret, not this) or /healthz (deliberately open).
 	Auth   auth.Validator
 	Sweeps *sweep.Service
 	// WebhookSecret is what an inbound Paimon delivery must present. Empty

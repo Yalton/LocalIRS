@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -98,6 +99,47 @@ func TestDatasetRawReturnsTheBytesUnchanged(t *testing.T) {
 	}
 	if string(raw) != payload {
 		t.Fatalf("bytes were altered in transit: %q", raw)
+	}
+}
+
+func TestDatasetMetadataDecodesTheDocumentedFields(t *testing.T) {
+	id := uuid.New()
+	sourceID := uuid.New()
+	receivedAt := time.Date(2026, 8, 30, 8, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/datasets/"+id.String() {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		// Mirrors Paimon's real datasetResponse shape (internal/httpapi/server.go),
+		// including fields LocalIRS does not decode, to prove extra fields on
+		// the wire are ignored rather than causing a decode failure.
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "` + id.String() + `",
+			"source_id": "` + sourceID.String() + `",
+			"received_at": "` + receivedAt.Format(time.RFC3339) + `",
+			"media_type": "application/json",
+			"byte_length": 42,
+			"sha256": "deadbeef",
+			"discovery_status": "complete"
+		}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "paimon-token", server.Client())
+	metadata, err := client.DatasetMetadata(context.Background(), id)
+	if err != nil {
+		t.Fatalf("dataset metadata: %v", err)
+	}
+	if metadata.ID != id {
+		t.Errorf("ID = %v, want %v", metadata.ID, id)
+	}
+	if metadata.SourceID != sourceID {
+		t.Errorf("SourceID = %v, want %v", metadata.SourceID, sourceID)
+	}
+	if !metadata.ReceivedAt.Equal(receivedAt) {
+		t.Errorf("ReceivedAt = %v, want %v", metadata.ReceivedAt, receivedAt)
 	}
 }
 

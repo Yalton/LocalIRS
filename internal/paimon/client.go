@@ -1,0 +1,156 @@
+package paimon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/google/uuid"
+)
+
+var ErrUnexpectedStatus = errors.New("unexpected Paimon status")
+
+const errorBodyExcerptBytes = 512
+
+type Client struct {
+	baseURL string
+	token   string
+	http    *http.Client
+}
+
+func NewClient(baseURL, token string, httpClient *http.Client) *Client {
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	return &Client{baseURL: strings.TrimRight(baseURL, "/"), token: token, http: httpClient}
+}
+
+type Source struct {
+	ID            uuid.UUID         `json:"id"`
+	Name          string            `json:"name"`
+	ConnectorType string            `json:"connector_type"`
+	Labels        map[string]string `json:"labels"`
+}
+
+type CreateSourceInput struct {
+	Name            string            `json:"name"`
+	ConnectorType   string            `json:"connector_type"`
+	Configuration   json.RawMessage   `json:"configuration"`
+	IntervalSeconds int               `json:"interval_seconds,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty"`
+}
+
+type Subscription struct {
+	ID       uuid.UUID  `json:"id"`
+	URL      string     `json:"url"`
+	Events   []string   `json:"events"`
+	SourceID *uuid.UUID `json:"source_id"`
+}
+
+type CreateSubscriptionInput struct {
+	URL       string   `json:"url"`
+	Events    []string `json:"events"`
+	SourceID  *string  `json:"source_id,omitempty"`
+	SecretEnv string   `json:"secret_env,omitempty"`
+}
+
+// do issues one request and decodes a JSON response into out, or returns a
+// wrapped ErrUnexpectedStatus. The token is set as a header here and appears
+// nowhere else -- not in the URL, not in an error, not in a log field.
+func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+
+	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+c.token)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		excerpt, _ := io.ReadAll(io.LimitReader(response.Body, errorBodyExcerptBytes))
+		return fmt.Errorf("%w: %s %s returned %d: %s", ErrUnexpectedStatus, method, path, response.StatusCode, strings.TrimSpace(string(excerpt)))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(response.Body).Decode(out)
+}
+
+func (c *Client) CreateSource(ctx context.Context, input CreateSourceInput) (Source, error) {
+	var source Source
+	err := c.do(ctx, http.MethodPost, "/api/v1/sources", input, &source)
+	return source, err
+}
+
+// ListSources filters by label. Paimon returns a bare JSON array here, not an
+// envelope -- matching its sources and corrections routes.
+func (c *Client) ListSources(ctx context.Context, labels map[string]string) ([]Source, error) {
+	query := url.Values{}
+	for key, value := range labels {
+		query.Add("label", key+"="+value)
+	}
+	path := "/api/v1/sources"
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	sources := make([]Source, 0)
+	err := c.do(ctx, http.MethodGet, path, nil, &sources)
+	return sources, err
+}
+
+func (c *Client) CreateSubscription(ctx context.Context, input CreateSubscriptionInput) (Subscription, error) {
+	var subscription Subscription
+	err := c.do(ctx, http.MethodPost, "/api/v1/subscriptions", input, &subscription)
+	return subscription, err
+}
+
+func (c *Client) ListSubscriptions(ctx context.Context) ([]Subscription, error) {
+	subscriptions := make([]Subscription, 0)
+	err := c.do(ctx, http.MethodGet, "/api/v1/subscriptions", nil, &subscriptions)
+	return subscriptions, err
+}
+
+// DatasetRaw fetches a dataset's original bytes. LocalIRS parses these itself
+// and never reads Paimon's discovered structure, so a discovery failure on a
+// sweep payload cannot blind the audit.
+func (c *Client) DatasetRaw(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/datasets/"+id.String()+"/raw", nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+c.token)
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode < 200 || response.StatusCode > 299 {
+		excerpt, _ := io.ReadAll(io.LimitReader(response.Body, errorBodyExcerptBytes))
+		return nil, fmt.Errorf("%w: dataset raw returned %d: %s", ErrUnexpectedStatus, response.StatusCode, strings.TrimSpace(string(excerpt)))
+	}
+	return io.ReadAll(response.Body)
+}

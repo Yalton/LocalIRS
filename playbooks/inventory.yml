@@ -1,0 +1,34 @@
+# The fleet LocalIRS audits. This file is the single source of truth for both
+# what Ansible targets and what the LocalIRS host registry contains -- a second
+# list would drift from this one, and the drift would be silent.
+#
+# debian-template (300) is deliberately absent: it is a template, not a running
+# guest, so nothing sweeps it and its absence must never look like a failure.
+all:
+  children:
+    guests:
+      hosts:
+        serviceStore: {}
+        flowController: {}
+        databox: {}
+        mediabox: {}
+        securityMonitoring: {}
+        truenas: {}
+        botbox: {}
+        gameServers: {}
+        webBox: {}
+        mlbox: {}
+        ansibleBox: {}
+        kasm: {}
+        devbox: {}
+        LLCBox: {}
+    nodes:
+      hosts:
+        godmachine: {}
+        nexus: {}
+        proxbox: {}
+        proxlink: {}
+    standalone:
+      hosts:
+        pi-one: {}
+        pi-two: {}

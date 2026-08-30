@@ -1,0 +1,17 @@
+-- received_at is when LocalIRS itself ingested the webhook delivery, not
+-- when the sweep actually ran on the fleet. Paimon retries a failed
+-- delivery with backoff (30s up to 15m, six attempts), so a dataset
+-- collected 25 minutes ago can be stamped received_at = now() after a
+-- LocalIRS restart or a brief database outage -- the exact retry path the
+-- design relies on for durability is what fools received_at into looking
+-- fresh. collected_at holds Paimon's own received_at for the dataset
+-- (Paimon's collection timestamp, fetched via DatasetMetadata), which
+-- /healthz's staleness calculation reads instead.
+--
+-- Nullable, not backfilled: existing rows have no dataset metadata to ask
+-- Paimon for after the fact, and a fetch failure at ingest time falls back
+-- to received_at rather than blocking the whole ingestion over a metadata
+-- call that failed while the payload itself was fetched successfully. A
+-- null here always means "fall back to received_at", both for old rows and
+-- for that fallback path.
+ALTER TABLE sweeps ADD COLUMN collected_at TIMESTAMPTZ;

@@ -1,0 +1,131 @@
+---
+# Block usage and inode usage are separate exhaustion modes with the same
+# consequence, and a filesystem can hit either one alone -- a host can be full
+# of tiny files with plenty of free bytes, or vice versa -- so both are
+# collected per mountpoint rather than block usage standing in for both.
+#
+# -J -l -o TARGET,USE%: PCENT is not a findmnt column (it is df's), USE% is
+# -- verified by running findmnt directly (`findmnt -J -o TARGET,PCENT`
+# fails with "unknown column: PCENT"; `findmnt -J -l -o TARGET,USE%`
+# succeeds). `-l` is not optional: without it, findmnt nests bind/propagated
+# sub-mounts under a parent's "children" key instead of listing them
+# flatly, and the flat `.filesystems` iteration below would silently miss
+# every nested entry -- confirmed by running both forms and diffing shape.
+- name: Collect block usage
+  ansible.builtin.command:
+    argv: [findmnt, -J, -l, -o, TARGET,USE%]
+  register: localirs_findmnt
+  changed_when: false
+  failed_when: false
+
+# --output=target,ipcent already implies inode data; combining it with -i is
+# a df error ("-i and --output are mutually exclusive"), verified by running
+# `df -i --output=target,ipcent` directly.
+- name: Collect inode usage
+  ansible.builtin.command:
+    argv: [df, --output=target,ipcent]
+  register: localirs_df_inodes
+  changed_when: false
+  failed_when: false
+
+- name: Report disk_pressure as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_disk_pressure:
+      status: unavailable
+      # Trim each source before the `or` chain picks one, not after: a
+      # stderr that is whitespace-only is truthy to `or` (only a genuinely
+      # empty string is falsy), so trimming first is what keeps a
+      # whitespace-only stderr from producing an empty (contract-rejecting)
+      # reason once trimmed. `| default('')` comes before that: `register` +
+      # `failed_when: false` only guarantees the task itself does not fail,
+      # not that its result carries `rc` or `stderr` at all -- a `become`
+      # failure ("Missing sudo password"), a missing interpreter, or an
+      # unwritable remote tmpdir yields a result with `msg`/`module_stderr`
+      # and neither key, and `| trim` on an undefined value raises a
+      # template error rather than producing "". This role runs first in
+      # the play, so an unguarded reference here would abort the whole host
+      # with "no such attribute" and report "sudo is broken" as "host is
+      # down" instead of a normal `unavailable` entry.
+      reason: "{{ (localirs_findmnt.stderr | default('') | trim) or (localirs_df_inodes.stderr | default('') | trim) or 'findmnt or df failed' }}"
+  when: (localirs_findmnt.rc | default(1)) != 0 or (localirs_df_inodes.rc | default(1)) != 0
+
+# df's first line is a column header ("Mounted on", "IUse%") -- skip it.
+# Build a mount -> inode_pct map by hand rather than with a filter chain: the
+# mountpoint is everything before the last whitespace-delimited field, which
+# keeps this correct even for the rare mount path containing a space, and the
+# loop-and-combine idiom is what Ansible's docs use for this shape of problem.
+#
+# df prints "-" instead of a percentage for filesystems with no fixed inode
+# count -- btrfs is the common case in this fleet, confirmed by running df
+# directly and seeing "-" against btrfs-backed mountpoints. That "-" is
+# mapped to 0 here explicitly, not left to fall out of `| int`'s implicit
+# zero-on-unparseable behavior: 0 is the correct answer, not merely a
+# convenient one, because a filesystem with no inode limit has no inode
+# capacity to exhaust, so 0 can never raise a false alarm and never falsely
+# reassures about a limit that does not exist.
+#
+# The loop source is wrapped in a lazy if/else on both commands' rc, same
+# reasoning as "Merge block and inode usage per mountpoint" below: `loop:`
+# is templated before this task's own `when:` is checked, so an unguarded
+# `localirs_df_inodes.stdout_lines[1:]` would raise a fatal "no such
+# attribute" error and abort the host if the "Collect inode usage" task
+# above hit a become failure and left no `stdout_lines` key at all -- even
+# though the `when:` below would otherwise have skipped this task safely.
+- name: Build a mount -> inode_pct map from df's output
+  ansible.builtin.set_fact:
+    localirs_inode_by_mount: "{{ (localirs_inode_by_mount | default({})) | combine({
+        (item.split()[0:-1] | join(' ')):
+          (0 if item.split()[-1] == '-' else (item.split()[-1] | replace('%', '') | int))
+      }) }}"
+  loop: >-
+    {{
+      (localirs_df_inodes.stdout_lines[1:])
+      if ((localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0)
+      else []
+    }}
+  when: >-
+    (localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0
+    and (item | trim | length > 0)
+
+# findmnt likewise reports no usage percentage on pseudo filesystems that
+# have no meaningful usage percentage. On this fleet's hosts it shows up two
+# ways -- confirmed by running findmnt -J -l directly on a host running
+# Docker: procfs/sysfs/devpts mounts report the string "-", but Docker's
+# per-container overlay rootfs and network-namespace bind mounts
+# (/var/lib/docker/rootfs/overlayfs/..., /run/docker/netns/...) report JSON
+# null instead. Both are checked explicitly (`is none or == '-'`) rather
+# than left to fall out of `| int`'s implicit zero-on-unparseable behavior:
+# 0 is correct here for the same reason it is correct for inode_pct below --
+# there is no capacity to exhaust on these mounts, so 0 cannot raise a false
+# alarm -- and being explicit means a third spelling of "not applicable"
+# some other findmnt version might use fails loudly (a raised template
+# error) instead of quietly parsing to a wrong number.
+#
+# The loop source is wrapped in a lazy if/else on both commands' rc, not
+# just guarded by this task's own `when:` -- Ansible templates a `loop:`
+# list before checking any `when:`, so if either command failed and left
+# non-JSON (or empty) stdout, an unguarded `from_json` here would raise a
+# fatal template error and abort the host before `when` ever got a chance
+# to skip the task. The `if/else` short-circuits: `from_json` is never
+# invoked at all in the failure branch.
+- name: Merge block and inode usage per mountpoint
+  ansible.builtin.set_fact:
+    localirs_disk_pressure_entries: "{{ (localirs_disk_pressure_entries | default([])) + [{
+        'mount': item.target,
+        'pct': (0 if (item['use%'] is none or item['use%'] == '-') else (item['use%'] | replace('%', '') | int)),
+        'inode_pct': (localirs_inode_by_mount | default({}))[item.target] | default(0)
+      }] }}"
+  loop: >-
+    {{
+      ((localirs_findmnt.stdout | from_json).filesystems)
+      if ((localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0)
+      else []
+    }}
+  when: (localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0
+
+- name: Report disk_pressure
+  ansible.builtin.set_fact:
+    localirs_check_disk_pressure:
+      status: ok
+      data: "{{ localirs_disk_pressure_entries | default([]) }}"
+  when: (localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0

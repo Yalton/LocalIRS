@@ -1,0 +1,515 @@
+//go:build integration
+
+// Package integration proves the collection spine end to end: a fake Paimon
+// stands in for the real service, and every other piece -- bootstrap, the
+// sweep service, the HTTP handler, and Postgres itself -- is the real code
+// from Tasks 1-10, wired the same way cmd/localirs wires it.
+//
+// What this test deliberately does NOT prove: that phase 1a produces
+// findings, a report, or a Kuma trigger. It proves a dataset lands in
+// Postgres exactly once and is inspectable when it doesn't parse. Nothing
+// here reads the parsed payload for anything beyond that.
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"localirs/internal/app"
+	"localirs/internal/auth"
+	"localirs/internal/bootstrap"
+	"localirs/internal/host"
+	"localirs/internal/httpapi"
+	"localirs/internal/inventory"
+	"localirs/internal/paimon"
+	"localirs/internal/storage"
+	"localirs/internal/sweep"
+)
+
+const defaultTestDatabase = "postgres://localirs:localirs@127.0.0.1:55433/localirs?sslmode=disable"
+
+// newTestPool opens a pool against an isolated schema and applies every
+// migration to it. This mirrors internal/storage/migrations_test.go's helper
+// of the same name exactly -- that one is unexported in package storage_test
+// and cannot be imported from here, and Task 11 does not get to change
+// production code to expose it, so the pattern is duplicated rather than
+// invented anew.
+func newTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
+	t.Helper()
+	databaseURL := os.Getenv("LOCALIRS_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		databaseURL = defaultTestDatabase
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	t.Cleanup(cancel)
+
+	schema := "t" + uuid.NewString()[:8]
+	admin, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	if _, err := admin.Exec(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), `DROP SCHEMA "`+schema+`" CASCADE`)
+		admin.Close()
+	})
+
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	config.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := storage.ApplyMigrations(ctx, pool); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	return ctx, pool
+}
+
+// fakePaimon is a minimal Paimon stand-in serving exactly the routes
+// internal/paimon.Client calls: source and subscription creation and
+// listing, and raw dataset fetch. It uses the real wire structs from
+// internal/paimon so a shape mismatch between the client's request and this
+// server's expectation is a compile error, not a silent pass.
+//
+// Unlike bootstrap's own tests, which fake the SourceAndSubscriptionAPI
+// interface directly, this stands up an httptest.Server: the point of this
+// test is to prove the whole chain, wire format included, not just the
+// matching logic Task 6 and Task 9 already cover in isolation.
+type fakePaimon struct {
+	mu            sync.Mutex
+	sources       []paimon.Source
+	subscriptions []paimon.Subscription
+	datasets      map[uuid.UUID][]byte
+	// receivedAt holds each dataset's own collection timestamp, served back
+	// by GET /api/v1/datasets/{id} the way real Paimon would -- this is what
+	// proves internal/sweep.Service's collected_at comes from Paimon's
+	// metadata rather than always falling back to the ingest clock.
+	receivedAt map[uuid.UUID]time.Time
+}
+
+func newFakePaimon() *fakePaimon {
+	return &fakePaimon{
+		datasets:   make(map[uuid.UUID][]byte),
+		receivedAt: make(map[uuid.UUID]time.Time),
+	}
+}
+
+// putDataset registers a document's raw bytes under a fresh dataset id and
+// returns it, the way a real sweep run landing in Paimon would. Its
+// metadata reports receivedAt as its collection time, matching a real,
+// promptly delivered sweep.
+func (f *fakePaimon) putDataset(raw []byte) uuid.UUID {
+	return f.putDatasetCollectedAt(raw, time.Now().UTC())
+}
+
+// putDatasetCollectedAt is putDataset with an explicit collection time, for
+// a test that needs to prove collected_at is read from Paimon rather than
+// stamped at ingest.
+func (f *fakePaimon) putDatasetCollectedAt(raw []byte, collectedAt time.Time) uuid.UUID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := uuid.New()
+	f.datasets[id] = append([]byte(nil), raw...)
+	f.receivedAt[id] = collectedAt
+	return id
+}
+
+func (f *fakePaimon) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/sources", f.createSource)
+	mux.HandleFunc("GET /api/v1/sources", f.listSources)
+	mux.HandleFunc("POST /api/v1/subscriptions", f.createSubscription)
+	mux.HandleFunc("GET /api/v1/subscriptions", f.listSubscriptions)
+	mux.HandleFunc("GET /api/v1/datasets/{id}", f.datasetMetadata)
+	mux.HandleFunc("GET /api/v1/datasets/{id}/raw", f.datasetRaw)
+	return mux
+}
+
+func (f *fakePaimon) createSource(w http.ResponseWriter, r *http.Request) {
+	var input paimon.CreateSourceInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	source := paimon.Source{
+		ID:            uuid.New(),
+		Name:          input.Name,
+		ConnectorType: input.ConnectorType,
+		Labels:        input.Labels,
+	}
+	f.mu.Lock()
+	f.sources = append(f.sources, source)
+	f.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(source)
+}
+
+// listSources filters by every "label" query parameter, matching the real
+// Paimon contract that internal/paimon.Client.ListSources and bootstrap's
+// own doc comments describe: a returned row carries every requested label.
+// A fake that ignored the filter and always returned everything would let
+// the "nothing on the second run" assertion pass for the wrong reason.
+func (f *fakePaimon) listSources(w http.ResponseWriter, r *http.Request) {
+	labels := map[string]string{}
+	for _, raw := range r.URL.Query()["label"] {
+		key, value, ok := strings.Cut(raw, "=")
+		if ok {
+			labels[key] = value
+		}
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	matched := make([]paimon.Source, 0)
+	for _, source := range f.sources {
+		match := true
+		for key, value := range labels {
+			if source.Labels[key] != value {
+				match = false
+				break
+			}
+		}
+		if match {
+			matched = append(matched, source)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(matched)
+}
+
+func (f *fakePaimon) createSubscription(w http.ResponseWriter, r *http.Request) {
+	var input paimon.CreateSubscriptionInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var sourceID *uuid.UUID
+	if input.SourceID != nil {
+		parsed, err := uuid.Parse(*input.SourceID)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		sourceID = &parsed
+	}
+	subscription := paimon.Subscription{
+		ID:       uuid.New(),
+		URL:      input.URL,
+		Events:   input.Events,
+		SourceID: sourceID,
+	}
+	f.mu.Lock()
+	f.subscriptions = append(f.subscriptions, subscription)
+	f.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(subscription)
+}
+
+// listSubscriptions returns every subscription, unfiltered -- matching
+// internal/paimon.Client.ListSubscriptions's own doc comment that Paimon
+// takes no filter here, and bootstrap.ensureSubscription does the URL-plus-
+// event match client-side.
+func (f *fakePaimon) listSubscriptions(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(f.subscriptions)
+}
+
+// datasetMetadata serves GET /api/v1/datasets/{id}, the route
+// internal/paimon.Client.DatasetMetadata calls. It answers with the real
+// paimon.DatasetMetadata wire shape so a mismatch between what the client
+// sends and what this fake returns is a compile error, matching this file's
+// own stated goal of proving the wire format, not just the matching logic.
+func (f *fakePaimon) datasetMetadata(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	receivedAt, ok := f.receivedAt[id]
+	f.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(paimon.DatasetMetadata{
+		ID:         id,
+		SourceID:   uuid.New(),
+		ReceivedAt: receivedAt,
+	})
+}
+
+func (f *fakePaimon) datasetRaw(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	raw, ok := f.datasets[id]
+	f.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	_, _ = w.Write(raw)
+}
+
+// postWebhook drives a delivery through the real handler exactly as Paimon
+// would: a POST to /webhooks/paimon carrying the dataset id and status.
+func postWebhook(t *testing.T, handler http.Handler, datasetID uuid.UUID, status string) *httptest.ResponseRecorder {
+	t.Helper()
+	body := `{"event":"dataset.discovered","dataset_id":"` + datasetID.String() + `","status":"` + status + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/paimon", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestPhase1CollectionEndToEnd(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+
+	// Seed the registry with every host name the fixture reports, so a
+	// delivery for it resolves every host and lands as "ok". Task 11's brief
+	// asks to be deliberate about ok vs. partial rather than accidental about
+	// it: this test proves the ok path, and the partial path -- an unknown
+	// host in a good payload -- is internal/sweep.Service's own test suite's
+	// job, not this one's.
+	hostsSvc := host.NewService(store, nil, nil)
+	if _, err := hostsSvc.Reconcile(ctx, []inventory.Entry{
+		{Name: "serviceStore", Kind: "guest"},
+		{Name: "mediabox", Kind: "standalone"},
+		{Name: "botbox", Kind: "guest"},
+	}); err != nil {
+		t.Fatalf("seed registry: %v", err)
+	}
+
+	fake := newFakePaimon()
+	server := httptest.NewServer(fake.handler())
+	t.Cleanup(server.Close)
+
+	paimonClient := paimon.NewClient(server.URL, "test-paimon-token", server.Client())
+	const webhookURL = "http://localirs.test/webhooks/paimon"
+
+	// --- Bootstrap: first run registers, second run finds. ---
+	first, err := bootstrap.Ensure(ctx, paimonClient, bootstrap.Options{WebhookURL: webhookURL})
+	if err != nil {
+		t.Fatalf("first Ensure: %v", err)
+	}
+	if !first.SourceCreated {
+		t.Error("first Ensure: SourceCreated = false, want true")
+	}
+	if !first.SubscriptionCreated {
+		t.Error("first Ensure: SubscriptionCreated = false, want true")
+	}
+
+	// The second run is the point: a fake whose list endpoints return
+	// exactly what the first run created is what proves the label-and-URL
+	// matching works, rather than a fake that always answers empty.
+	second, err := bootstrap.Ensure(ctx, paimonClient, bootstrap.Options{WebhookURL: webhookURL})
+	if err != nil {
+		t.Fatalf("second Ensure: %v", err)
+	}
+	if second.SourceCreated {
+		t.Error("second Ensure: SourceCreated = true, want false -- it should have found the first run's source")
+	}
+	if second.SubscriptionCreated {
+		t.Error("second Ensure: SubscriptionCreated = true, want false -- it should have found the first run's subscription")
+	}
+	if second.SourceID != first.SourceID {
+		t.Errorf("second Ensure matched source %s, want %s", second.SourceID, first.SourceID)
+	}
+	if second.SubscriptionID != first.SubscriptionID {
+		t.Errorf("second Ensure matched subscription %s, want %s", second.SubscriptionID, first.SubscriptionID)
+	}
+
+	// --- Assemble the real HTTP handler on the real services. ---
+	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, nil)
+	validator, err := auth.New("test-bearer-token")
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	handler := httpapi.NewHandler(httpapi.Dependencies{
+		Auth:           validator,
+		Sweeps:         sweepsSvc,
+		WebhookSecret:  "", // unauthenticated delivery, the supported trusted-network mode
+		SweepIntervals: app.SweepIntervals(),
+		StaleFactor:    app.DefaultSweepStaleFactor,
+	})
+
+	// --- A webhook delivery for the committed fixture. ---
+	fixture, err := os.ReadFile("../../testdata/sweep-fast-fixture.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	datasetID := fake.putDataset(fixture)
+
+	rec := postWebhook(t, handler, datasetID, "complete")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("first delivery status = %d, want %d; body: %s", rec.Code, http.StatusNoContent, rec.Body.String())
+	}
+
+	var sweepID uuid.UUID
+	var outcome string
+	var hostCount int
+	var sweepErr *string
+	if err := pool.QueryRow(ctx, `
+		SELECT id, outcome, host_count, error FROM sweeps WHERE dataset_id = $1
+	`, datasetID).Scan(&sweepID, &outcome, &hostCount, &sweepErr); err != nil {
+		t.Fatalf("query sweep row: %v", err)
+	}
+	if outcome != sweep.OutcomeOK {
+		t.Errorf("outcome = %q, want %q (every fixture host is registered)", outcome, sweep.OutcomeOK)
+	}
+	if hostCount != 3 {
+		t.Errorf("host_count = %d, want 3", hostCount)
+	}
+	if sweepErr != nil && *sweepErr != "" {
+		t.Errorf("error = %q, want empty for an ok outcome", *sweepErr)
+	}
+
+	// collected_at must be populated from the fake Paimon's own
+	// DatasetMetadata, proving the real wire path (GET
+	// /api/v1/datasets/{id}), not just that some fallback filled it in.
+	var collectedAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT collected_at FROM sweeps WHERE dataset_id = $1`, datasetID).Scan(&collectedAt); err != nil {
+		t.Fatalf("query collected_at: %v", err)
+	}
+	if collectedAt == nil {
+		t.Fatal("collected_at is null, want it populated from Paimon's dataset metadata")
+	}
+
+	var sweepHostRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sweep_hosts WHERE sweep_id = $1`, sweepID).Scan(&sweepHostRows); err != nil {
+		t.Fatalf("count sweep_hosts: %v", err)
+	}
+	if sweepHostRows != 3 {
+		t.Errorf("sweep_hosts rows = %d, want 3 (one per known fixture host)", sweepHostRows)
+	}
+
+	var totalSweeps int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sweeps`).Scan(&totalSweeps); err != nil {
+		t.Fatalf("count sweeps: %v", err)
+	}
+	if totalSweeps != 1 {
+		t.Fatalf("sweeps rows after one delivery = %d, want 1", totalSweeps)
+	}
+
+	// --- The same delivery twice must produce exactly one sweep row. ---
+	// This is Paimon's documented at-least-once redelivery contract,
+	// exercised here rather than assumed: a second identical delivery is a
+	// legitimate, expected event, not a bug in Paimon.
+	redeliver := postWebhook(t, handler, datasetID, "complete")
+	if redeliver.Code != http.StatusNoContent {
+		t.Fatalf("redelivery status = %d, want %d; body: %s", redeliver.Code, http.StatusNoContent, redeliver.Body.String())
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sweeps`).Scan(&totalSweeps); err != nil {
+		t.Fatalf("count sweeps after redelivery: %v", err)
+	}
+	if totalSweeps != 1 {
+		t.Fatalf("sweeps rows after redelivery = %d, want 1 -- redelivery must be a no-op", totalSweeps)
+	}
+
+	// --- A payload that fails to parse is still recorded, durably. ---
+	const badPayload = `{"schema":"localirs.sweep.v0","sweep":"fast","hosts":{"botbox":{"reachable":false,"checks":{}}}}`
+	invalidDatasetID := fake.putDataset([]byte(badPayload))
+
+	invalid := postWebhook(t, handler, invalidDatasetID, "complete")
+	if invalid.Code != http.StatusNoContent {
+		t.Fatalf("invalid delivery status = %d, want %d (recorded, not a 500); body: %s", invalid.Code, http.StatusNoContent, invalid.Body.String())
+	}
+
+	var invalidOutcome string
+	var invalidErr *string
+	if err := pool.QueryRow(ctx, `
+		SELECT outcome, error FROM sweeps WHERE dataset_id = $1
+	`, invalidDatasetID).Scan(&invalidOutcome, &invalidErr); err != nil {
+		t.Fatalf("query invalid sweep row: %v", err)
+	}
+	if invalidOutcome != sweep.OutcomeInvalid {
+		t.Errorf("invalid delivery outcome = %q, want %q", invalidOutcome, sweep.OutcomeInvalid)
+	}
+	if invalidErr == nil || *invalidErr == "" {
+		t.Error("invalid delivery error column is empty, want a non-empty explanation")
+	}
+
+	// --- /healthz: fast just landed and is fresh, slow has never run. ---
+	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	healthRec := httptest.NewRecorder()
+	handler.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("healthz status = %d, want %d; body: %s", healthRec.Code, http.StatusOK, healthRec.Body.String())
+	}
+
+	var health struct {
+		Status string `json:"status"`
+		Sweeps []struct {
+			Sweep          string  `json:"sweep"`
+			LastReceivedAt *string `json:"last_received_at"`
+			Stale          bool    `json:"stale"`
+		} `json:"sweeps"`
+	}
+	if err := json.Unmarshal(healthRec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode healthz body: %v; body: %s", err, healthRec.Body.String())
+	}
+
+	byName := make(map[string]struct {
+		Stale          bool
+		LastReceivedAt *string
+	})
+	for _, item := range health.Sweeps {
+		byName[item.Sweep] = struct {
+			Stale          bool
+			LastReceivedAt *string
+		}{Stale: item.Stale, LastReceivedAt: item.LastReceivedAt}
+	}
+
+	fast, ok := byName["fast"]
+	if !ok {
+		t.Fatal("healthz did not report the fast sweep")
+	}
+	if fast.Stale {
+		t.Error("fast sweep reported stale right after ingestion, want fresh")
+	}
+	if fast.LastReceivedAt == nil {
+		t.Error("fast sweep last_received_at = nil, want a timestamp")
+	}
+
+	slow, ok := byName["slow"]
+	if !ok {
+		t.Fatal("healthz did not report the slow sweep")
+	}
+	if !slow.Stale {
+		t.Error("slow sweep reported fresh, want stale -- it has never run")
+	}
+	if slow.LastReceivedAt != nil {
+		t.Error("slow sweep last_received_at is set, want nil -- it has never run")
+	}
+}

@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: localirs
+      POSTGRES_USER: localirs
+      POSTGRES_PASSWORD: localirs
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - localirs-postgres-data:/var/lib/postgresql/data
+
+volumes:
+  localirs-postgres-data:

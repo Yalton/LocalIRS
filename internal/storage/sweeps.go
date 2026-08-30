@@ -36,17 +36,14 @@ func (p *Postgres) Record(ctx context.Context, record sweep.Record) error {
 		// Already recorded. A legacy Phase 1a row may not have a processing
 		// marker yet, so add one on this first post-Phase-1a replay. Later
 		// findings work uses the same branch to apply its batch exactly once.
-		marked, err := processingMarkerExists(ctx, tx, record.DatasetID)
+		claimed, err := claimProcessingMarker(ctx, tx, record)
 		if err != nil {
 			return err
 		}
-		if !marked && record.SourceID != uuid.Nil {
+		if claimed {
 			if err := p.applyBatch(ctx, tx, record); err != nil {
 				return err
 			}
-		}
-		if err := p.insertProcessingMarker(ctx, tx, record); err != nil {
-			return err
 		}
 		return tx.Commit(ctx)
 	}
@@ -62,40 +59,55 @@ func (p *Postgres) Record(ctx context.Context, record sweep.Record) error {
 			return err
 		}
 	}
-	if err := p.applyBatch(ctx, tx, record); err != nil {
-		return err
-	}
-	if err := p.insertProcessingMarker(ctx, tx, record); err != nil {
-		return err
+	if record.SourceID == uuid.Nil {
+		if err := p.applyBatch(ctx, tx, record); err != nil {
+			return err
+		}
+	} else {
+		claimed, err := claimProcessingMarker(ctx, tx, record)
+		if err != nil {
+			return err
+		}
+		if claimed {
+			if err := p.applyBatch(ctx, tx, record); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit(ctx)
 }
 
-func processingMarkerExists(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID) (bool, error) {
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM dataset_processing WHERE dataset_id = $1)`, datasetID).Scan(&exists); err != nil {
-		return false, err
-	}
-	return exists, nil
-}
-
-func (p *Postgres) insertProcessingMarker(ctx context.Context, tx pgx.Tx, record sweep.Record) error {
+// claimProcessingMarker atomically claims the right to apply a dataset's
+// findings. The INSERT is intentionally before applyBatch: concurrent
+// redeliveries block on the dataset primary key, and the loser observes the
+// committed marker and skips the lifecycle transition. If applyBatch fails,
+// the surrounding transaction rolls the claim back so a later retry can try
+// again.
+func claimProcessingMarker(ctx context.Context, tx pgx.Tx, record sweep.Record) (bool, error) {
 	if record.SourceID == uuid.Nil {
 		// Unit-test fakes and old callers do not have Paimon's source identity.
 		// They still exercise collection persistence; only real Paimon records
 		// participate in the source checkpoint.
-		return nil
+		return false, nil
 	}
 	receivedAt := record.ReceivedAt
 	if record.CollectedAt != nil {
 		receivedAt = *record.CollectedAt
 	}
-	_, err := tx.Exec(ctx, `
+	var claimedDatasetID uuid.UUID
+	err := tx.QueryRow(ctx, `
 		INSERT INTO dataset_processing (source_id, dataset_id, received_at, processed_at)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (dataset_id) DO NOTHING
-	`, record.SourceID, record.DatasetID, receivedAt, record.ReceivedAt)
-	return err
+		RETURNING dataset_id
+	`, record.SourceID, record.DatasetID, receivedAt, record.ReceivedAt).Scan(&claimedDatasetID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return claimedDatasetID == record.DatasetID, nil
 }
 
 // IsDatasetProcessed reports whether the dataset has completed LocalIRS's

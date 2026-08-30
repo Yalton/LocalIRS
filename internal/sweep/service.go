@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	stdsync "sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -87,6 +88,8 @@ type Service struct {
 	newID     func() uuid.UUID
 	logger    *slog.Logger
 	evaluator finding.Evaluator
+	sourceMu  stdsync.RWMutex
+	sourceID  uuid.UUID
 }
 
 func NewService(fetcher DatasetFetcher, hosts host.Repository, repo Repository, now func() time.Time, newID func() uuid.UUID, logger *slog.Logger) *Service {
@@ -108,6 +111,22 @@ func NewService(fetcher DatasetFetcher, hosts host.Repository, repo Repository, 
 func (s *Service) WithEvaluator(evaluator finding.Evaluator) *Service {
 	s.evaluator = evaluator
 	return s
+}
+
+// SetSourceID binds source identity to ingests made through this service. The
+// metadata endpoint normally supplies it, but the synchronizer's source is
+// the authoritative fallback when that endpoint is temporarily unavailable;
+// without it a successful payload could be persisted without a checkpoint.
+func (s *Service) SetSourceID(sourceID uuid.UUID) {
+	s.sourceMu.Lock()
+	s.sourceID = sourceID
+	s.sourceMu.Unlock()
+}
+
+func (s *Service) configuredSourceID() uuid.UUID {
+	s.sourceMu.RLock()
+	defer s.sourceMu.RUnlock()
+	return s.sourceID
 }
 
 // Ingest fetches one dataset's raw bytes, parses them against the sweep
@@ -163,6 +182,7 @@ func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, erro
 	if metaErr != nil {
 		s.logger.Error("dataset metadata fetch failed; falling back to ingest time for collected_at",
 			"error_class", "dataset_metadata_fetch_failed", "dataset_id", datasetID, "error", metaErr)
+		record.SourceID = s.configuredSourceID()
 		fallback := record.ReceivedAt
 		record.CollectedAt = &fallback
 	} else {

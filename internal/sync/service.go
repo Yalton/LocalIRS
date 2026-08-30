@@ -31,6 +31,10 @@ type Ingestor interface {
 	Ingest(context.Context, uuid.UUID) (sweep.Record, error)
 }
 
+type sourceBinder interface {
+	SetSourceID(uuid.UUID)
+}
+
 type ProcessedRepository interface {
 	IsDatasetProcessed(context.Context, uuid.UUID) (bool, error)
 	LastProcessed(context.Context, uuid.UUID) (sweep.Checkpoint, bool, error)
@@ -65,6 +69,9 @@ func (s *Service) SetSourceID(sourceID uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sourceID = sourceID
+	if binder, ok := s.ingestor.(sourceBinder); ok {
+		binder.SetSourceID(sourceID)
+	}
 }
 
 // CatchUp processes every dataset newer than the durable checkpoint. The

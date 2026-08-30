@@ -42,6 +42,19 @@ type fakeIngestor struct {
 	returnRecord map[uuid.UUID]sweep.Record
 }
 
+type sourceBoundIngestor struct {
+	delegate *fakeIngestor
+	sourceID uuid.UUID
+}
+
+func (f *sourceBoundIngestor) Ingest(ctx context.Context, datasetID uuid.UUID) (sweep.Record, error) {
+	return f.delegate.Ingest(ctx, datasetID)
+}
+
+func (f *sourceBoundIngestor) SetSourceID(sourceID uuid.UUID) {
+	f.sourceID = sourceID
+}
+
 func (f *fakeIngestor) Ingest(_ context.Context, datasetID uuid.UUID) (sweep.Record, error) {
 	if f.entered != nil {
 		f.entered <- datasetID
@@ -260,5 +273,15 @@ func TestDeliverSerializesConcurrentRequests(t *testing.T) {
 	wg.Wait()
 	if want := []uuid.UUID{firstID, secondID}; !reflect.DeepEqual(ingestor.ids, want) {
 		t.Fatalf("serialized ingest order = %v, want %v", ingestor.ids, want)
+	}
+}
+
+func TestSetSourceIDBindsTheIngestorSourceFallback(t *testing.T) {
+	binder := &sourceBoundIngestor{delegate: &fakeIngestor{}}
+	service := NewService(nil, binder, nil, nil)
+	sourceID := uuid.New()
+	service.SetSourceID(sourceID)
+	if binder.sourceID != sourceID {
+		t.Fatalf("ingestor source ID = %v, want %v", binder.sourceID, sourceID)
 	}
 }

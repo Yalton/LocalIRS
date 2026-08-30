@@ -373,3 +373,21 @@ func TestIngestFallsBackToIngestTimeWhenMetadataFetchFails(t *testing.T) {
 		t.Fatalf("the sweep must still be recorded, got %d rows", len(repo.records))
 	}
 }
+
+func TestIngestUsesTheConfiguredSourceWhenMetadataFetchFails(t *testing.T) {
+	repo := &fakeSweeps{}
+	service := newTestServiceWithFetcher(fakeFetcher{
+		raw:     []byte(fastPayload),
+		metaErr: errors.New("paimon metadata temporarily unavailable"),
+	}, registry("serviceStore", "botbox"), repo)
+	sourceID := uuid.New()
+	service.SetSourceID(sourceID)
+
+	record, err := service.Ingest(context.Background(), uuid.New())
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if record.SourceID != sourceID {
+		t.Fatalf("source ID = %v, want configured source %v", record.SourceID, sourceID)
+	}
+}

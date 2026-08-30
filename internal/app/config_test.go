@@ -11,10 +11,11 @@ func env(pairs map[string]string) func(string) string {
 
 func minimalEnv() map[string]string {
 	return map[string]string{
-		"LOCALIRS_DATABASE_URL":    "postgres://localirs:localirs@127.0.0.1:55433/localirs?sslmode=disable",
-		"LOCALIRS_AUTH_TOKEN":      "local-token",
-		"LOCALIRS_PAIMON_BASE_URL": "http://127.0.0.1:8080",
-		"LOCALIRS_PAIMON_TOKEN":    "paimon-token",
+		"LOCALIRS_DATABASE_URL":       "postgres://localirs:localirs@127.0.0.1:55433/localirs?sslmode=disable",
+		"LOCALIRS_AUTH_TOKEN":         "local-token",
+		"LOCALIRS_PAIMON_BASE_URL":    "http://127.0.0.1:8080",
+		"LOCALIRS_PAIMON_TOKEN":       "paimon-token",
+		"LOCALIRS_PAIMON_WEBHOOK_URL": "http://127.0.0.1:8090/webhooks/paimon",
 	}
 }
 
@@ -40,6 +41,7 @@ func TestLoadConfigRequiresEveryMandatoryVariable(t *testing.T) {
 		"LOCALIRS_AUTH_TOKEN",
 		"LOCALIRS_PAIMON_BASE_URL",
 		"LOCALIRS_PAIMON_TOKEN",
+		"LOCALIRS_PAIMON_WEBHOOK_URL",
 	} {
 		pairs := minimalEnv()
 		delete(pairs, missing)
@@ -91,5 +93,42 @@ func TestLoadConfigRejectsANonPositiveStaleFactor(t *testing.T) {
 	pairs["LOCALIRS_SWEEP_STALE_FACTOR"] = "0"
 	if _, err := LoadConfigFrom(env(pairs)); err == nil {
 		t.Fatalf("expected an error for a zero stale factor")
+	}
+}
+
+func TestLoadConfigRejectsASchemelessWebhookURL(t *testing.T) {
+	// "localhost:8090" is the realistic typo -- Go's own url.Parse accepts
+	// it without error, treating "localhost" as the scheme and "8090" as an
+	// opaque part, so an operator writing what looks like a host:port would
+	// otherwise sail through and register a subscription Paimon can never
+	// deliver to.
+	for name, value := range map[string]string{
+		"no scheme at all":     "127.0.0.1:8090/webhooks/paimon",
+		"looks like host:port": "localhost:8090",
+		"scheme but no host":   "http:///webhooks/paimon",
+		"unsupported scheme":   "ftp://127.0.0.1:8090/webhooks/paimon",
+	} {
+		pairs := minimalEnv()
+		pairs["LOCALIRS_PAIMON_WEBHOOK_URL"] = value
+		_, err := LoadConfigFrom(env(pairs))
+		if err == nil {
+			t.Fatalf("%s (%q): expected an error", name, value)
+		}
+		if !strings.Contains(err.Error(), "LOCALIRS_PAIMON_WEBHOOK_URL") {
+			t.Fatalf("%s (%q): error must name the variable, got %q", name, value, err)
+		}
+	}
+}
+
+func TestLoadConfigAcceptsAValidWebhookURL(t *testing.T) {
+	pairs := minimalEnv()
+	pairs["LOCALIRS_PAIMON_WEBHOOK_URL"] = "https://ansiblebox.lan:8090/webhooks/paimon"
+
+	cfg, err := LoadConfigFrom(env(pairs))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if cfg.PaimonWebhookURL != "https://ansiblebox.lan:8090/webhooks/paimon" {
+		t.Fatalf("PaimonWebhookURL = %q, did not round-trip", cfg.PaimonWebhookURL)
 	}
 }

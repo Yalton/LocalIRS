@@ -270,16 +270,27 @@ func TestEnsureReturnsAPaimonFailureRatherThanSwallowingIt(t *testing.T) {
 	}
 }
 
-func TestEnsureNamesTheExecConnectorEnvVarOnA400(t *testing.T) {
-	gateErr := fmt.Errorf("%w: POST /api/v1/sources returned 400: connector_type \"shell\" requires PAIMON_ENABLE_EXEC_CONNECTORS", paimon.ErrUnexpectedStatus)
-	fake := &fakeClient{createSourceErr: gateErr}
+func TestEnsureOnA400NamesTheExecGateAndTheConfigurationAlternative(t *testing.T) {
+	// Paimon's real 400 body is just its status text ({"error":"bad
+	// request"}) -- it carries nothing that distinguishes an exec-connector
+	// refusal from a rejected configuration, so this fake reproduces exactly
+	// that: no distinguishing detail in the wrapped message.
+	badRequestErr := fmt.Errorf("%w: POST /api/v1/sources returned 400: bad request", paimon.ErrUnexpectedStatus)
+	fake := &fakeClient{createSourceErr: badRequestErr}
 
 	_, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL})
 	if err == nil {
-		t.Fatal("Ensure err = nil, want an error naming PAIMON_ENABLE_EXEC_CONNECTORS")
+		t.Fatal("Ensure err = nil, want an error covering both plausible causes of a 400")
 	}
 	if !strings.Contains(err.Error(), "PAIMON_ENABLE_EXEC_CONNECTORS") {
 		t.Errorf("error %q does not name PAIMON_ENABLE_EXEC_CONNECTORS", err.Error())
+	}
+	// The error must not narrow to a single asserted cause: Paimon gives
+	// LocalIRS no way to tell an exec-gate refusal from a rejected
+	// configuration apart, so naming only the gate would send an operator
+	// to flip a setting that might not be the actual problem.
+	if !strings.Contains(err.Error(), "configuration") {
+		t.Errorf("error %q does not mention the configuration alternative", err.Error())
 	}
 	if !errors.Is(err, paimon.ErrUnexpectedStatus) {
 		t.Errorf("error lost the underlying ErrUnexpectedStatus: %v", err)

@@ -167,8 +167,14 @@ func ensureSource(ctx context.Context, client SourceAndSubscriptionAPI) (paimon.
 		Labels:          sourceLabels,
 	})
 	if err != nil {
-		if isExecConnectorGateFailure(err) {
-			return paimon.Source{}, false, fmt.Errorf("create shell source: Paimon refused it, most likely because PAIMON_ENABLE_EXEC_CONNECTORS is not set to true on Paimon: %w", err)
+		if isSourceCreationBadRequest(err) {
+			// Paimon answers both a refused exec connector and an invalid
+			// configuration with a bare 400 whose body is only the status
+			// text, so these two cases are byte-identical on the wire and
+			// LocalIRS cannot tell them apart. Naming the likelier cause
+			// while admitting the other beats asserting one and sending an
+			// operator to change a setting that was never the problem.
+			return paimon.Source{}, false, fmt.Errorf("paimon refused the fast sweep source with 400; for a shell source this is usually PAIMON_ENABLE_EXEC_CONNECTORS=false on Paimon, but it can also mean the source configuration was rejected -- paimon returns no detail that distinguishes them: %w", err)
 		}
 		return paimon.Source{}, false, fmt.Errorf("create source: %w", err)
 	}
@@ -216,13 +222,11 @@ func matchSubscription(subscriptions []paimon.Subscription, webhookURL string) (
 	return paimon.Subscription{}, false
 }
 
-// isExecConnectorGateFailure recognizes Paimon's specific refusal to create
-// an execution-kind source while PAIMON_ENABLE_EXEC_CONNECTORS is unset,
-// rather than treating every CreateSource error alike. The request Ensure
-// sends is otherwise always well-formed -- connector_type, labels, and the
-// timeout-under-interval guard are all satisfied by construction above -- so
-// a 400 specifically on this call has exactly one remaining plausible cause,
-// and naming it saves an operator a trip to Paimon's own logs.
-func isExecConnectorGateFailure(err error) bool {
+// isSourceCreationBadRequest recognizes a 400 specifically from the
+// CreateSource call, rather than treating every error alike. It does NOT
+// assert a single cause: Paimon's error body for a 400 is just its status
+// text, with nothing distinguishing an exec-connector-gate refusal from a
+// rejected configuration, so the caller names both rather than guessing.
+func isSourceCreationBadRequest(err error) bool {
 	return errors.Is(err, paimon.ErrUnexpectedStatus) && strings.Contains(err.Error(), "returned 400")
 }

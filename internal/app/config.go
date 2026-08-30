@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -16,6 +17,13 @@ type Config struct {
 	AuthToken     string
 	PaimonBaseURL string
 	PaimonToken   string
+	// PaimonWebhookURL is where Paimon should POST dataset.discovered
+	// deliveries -- LocalIRS's own /webhooks/paimon endpoint, from Paimon's
+	// own network vantage point. It is deliberately not derived from
+	// HTTPAddr: the address LocalIRS binds to locally and the address
+	// Paimon can reach it at are not guaranteed to be the same host, or
+	// even the same network path.
+	PaimonWebhookURL string
 	// PaimonWebhookSecret is the value LocalIRS requires on an inbound
 	// subscription delivery. PaimonWebhookSecretEnv is the NAME LocalIRS
 	// registers with Paimon, which Paimon resolves from its OWN environment
@@ -67,6 +75,20 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	paimonWebhookURL, err := required("LOCALIRS_PAIMON_WEBHOOK_URL")
+	if err != nil {
+		return Config{}, err
+	}
+	// A bare host:port or a typo'd scheme is the realistic mistake here --
+	// bootstrap.Ensure would still register a subscription with it, and
+	// Paimon would then have nowhere reachable to deliver to. Rejecting a
+	// value with no scheme or no host at startup is what keeps that failure
+	// from being silent: LocalIRS would otherwise start, look healthy, and
+	// never receive a single sweep.
+	parsedWebhookURL, urlErr := url.Parse(paimonWebhookURL)
+	if urlErr != nil || (parsedWebhookURL.Scheme != "http" && parsedWebhookURL.Scheme != "https") || parsedWebhookURL.Host == "" {
+		return Config{}, fmt.Errorf("LOCALIRS_PAIMON_WEBHOOK_URL must be an absolute http or https URL with a host, got %q", paimonWebhookURL)
+	}
 
 	httpAddr := strings.TrimSpace(getenv("LOCALIRS_HTTP_ADDR"))
 	if httpAddr == "" {
@@ -103,6 +125,7 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		AuthToken:              authToken,
 		PaimonBaseURL:          strings.TrimRight(paimonBaseURL, "/"),
 		PaimonToken:            paimonToken,
+		PaimonWebhookURL:       paimonWebhookURL,
 		PaimonWebhookSecret:    webhookSecret,
 		PaimonWebhookSecretEnv: webhookSecretEnv,
 		InventoryPath:          inventoryPath,

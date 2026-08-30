@@ -197,9 +197,18 @@ event-driven.
 
 ### 3. Source labels
 
-An arbitrary string-to-string map on a source, settable at creation and update,
-returned by `GET /api/v1/sources`, filterable with a `?label=key=value` query
-parameter. Paimon stores and returns them without interpreting them.
+An arbitrary string-to-string map on a source, set at creation and thereafter
+immutable, returned by `GET /api/v1/sources`, filterable with a repeatable
+`?label=key=value` query parameter whose pairs are ANDed. Paimon stores and
+returns them without interpreting them.
+
+**Accepted deviation: labels are creation-only.** This section originally said
+labels were settable at creation *and update*. Paimon has no source-update route
+at all, so honouring that would have meant designing one — a new capability well
+outside this work. LocalIRS tags a source with its sweep and role at creation and
+has no re-tagging flow, so nothing here needs mutability. Recorded as an accepted
+deviation rather than left as spec text the implementation quietly contradicts;
+adding `PATCH /api/v1/sources/<id>` later is purely additive.
 
 LocalIRS uses labels to tag sources with `sweep=fast`, `role=audit`, and
 similar. Paimon remains ignorant of what any of it means.

@@ -1,0 +1,68 @@
+---
+# journalctl -k reads the persistent/runtime journal rather than the kernel
+# ring buffer directly. That is deliberate: `dmesg` needs root on kernels that
+# set kernel.dmesg_restrict, and even as root its ring buffer is fixed-size
+# and wraps -- on a busy host it can lose an OOM kill that happened hours ago,
+# which is exactly the event this check exists to catch. journalctl's on-disk
+# journal does not wrap on the same timescale.
+#
+# The 24h window is a deliberate compromise: wide enough that a kill between
+# two fast-sweep runs is never missed even if a run is delayed or skipped,
+# narrow enough that `-o json` output stays small on hosts with a chatty
+# kernel log.
+- name: Collect kernel journal entries from the last 24 hours
+  ansible.builtin.command:
+    argv: [journalctl, -k, --since, "24 hours ago", --no-pager, -o, json]
+  register: localirs_oom_journal
+  changed_when: false
+  failed_when: false
+
+- name: Report oom_kill as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_oom_kill:
+      status: unavailable
+      reason: "{{ localirs_oom_journal.stderr | default('journalctl failed') | trim }}"
+  when: localirs_oom_journal.rc != 0
+
+# journalctl -o json emits one JSON object per line (not a JSON array), so
+# each line is decoded on its own rather than parsing localirs_oom_journal
+# .stdout as a single document.
+- name: Decode journal entries
+  ansible.builtin.set_fact:
+    localirs_oom_entries: "{{ localirs_oom_journal.stdout_lines | map('from_json') | list }}"
+  when: localirs_oom_journal.rc == 0
+
+# The OOM killer's log line reads e.g. "Killed process 1234 (java)
+# total-vm:...". Matching on "Killed process" rather than "Out of memory"
+# avoids double-counting: the kernel logs an "Out of memory:" diagnostic line
+# and a separate "Killed process" line for the same event, and only the
+# latter carries the pid/comm this check reports.
+- name: Filter entries that record a completed OOM kill
+  ansible.builtin.set_fact:
+    localirs_oom_matches: "{{ localirs_oom_entries | selectattr('MESSAGE', 'defined') | selectattr('MESSAGE', 'string') | selectattr('MESSAGE', 'search', 'Killed process') | list }}"
+  when: localirs_oom_journal.rc == 0
+
+- name: Build the list of OOM kill events
+  ansible.builtin.set_fact:
+    localirs_oom_events: "{{ (localirs_oom_events | default([])) + [{
+        'process': (localirs_oom_match[1] if (localirs_oom_match is not none) else 'unknown'),
+        'at': item.__REALTIME_TIMESTAMP | default('unknown')
+      }] }}"
+  loop: "{{ localirs_oom_matches | default([]) }}"
+  vars:
+    # regex_search with two capture-group references returns [pid, comm], or
+    # None if the line somehow matched "Killed process" without matching the
+    # full pattern (defensive -- the selectattr above already filtered for
+    # the substring, this filters for the shape).
+    localirs_oom_match: "{{ item.MESSAGE | regex_search('Killed process (\\d+) \\(([^)]+)\\)', '\\1', '\\2') }}"
+  when: localirs_oom_journal.rc == 0
+
+# An empty list is status: ok with data: [] -- no OOM kills in the window is
+# a real, healthy answer, not an absence of information, so it must never be
+# reported as unavailable.
+- name: Report oom_kill
+  ansible.builtin.set_fact:
+    localirs_check_oom_kill:
+      status: ok
+      data: "{{ localirs_oom_events | default([]) }}"
+  when: localirs_oom_journal.rc == 0

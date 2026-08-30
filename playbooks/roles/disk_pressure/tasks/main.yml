@@ -1,0 +1,63 @@
+---
+# Block usage and inode usage are separate exhaustion modes with the same
+# consequence, and a filesystem can hit either one alone -- a host can be full
+# of tiny files with plenty of free bytes, or vice versa -- so both are
+# collected per mountpoint rather than block usage standing in for both.
+- name: Collect block usage
+  ansible.builtin.command:
+    argv: [findmnt, -J, -o, TARGET,PCENT]
+  register: localirs_findmnt
+  changed_when: false
+  failed_when: false
+
+- name: Collect inode usage
+  ansible.builtin.command:
+    argv: [df, -i, --output=target,ipcent]
+  register: localirs_df_inodes
+  changed_when: false
+  failed_when: false
+
+- name: Report disk_pressure as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_disk_pressure:
+      status: unavailable
+      reason: "{{ (localirs_findmnt.stderr or localirs_df_inodes.stderr or 'findmnt or df failed') | trim }}"
+  when: localirs_findmnt.rc != 0 or localirs_df_inodes.rc != 0
+
+# df -i's first line is a column header ("Mounted on", "IUse%") -- skip it.
+# Build a mount -> inode_pct map by hand rather than with a filter chain: the
+# mountpoint is everything before the last whitespace-delimited field, which
+# keeps this correct even for the rare mount path containing a space, and the
+# loop-and-combine idiom is what Ansible's docs use for this shape of problem.
+- name: Build a mount -> inode_pct map from df -i's output
+  ansible.builtin.set_fact:
+    localirs_inode_by_mount: "{{ (localirs_inode_by_mount | default({})) | combine({
+        (item.split()[0:-1] | join(' ')): (item.split()[-1] | replace('%', '') | int)
+      }) }}"
+  loop: "{{ localirs_df_inodes.stdout_lines[1:] }}"
+  when: >-
+    localirs_findmnt.rc == 0 and localirs_df_inodes.rc == 0
+    and (item | trim | length > 0)
+    and (item.split()[-1] is match('^[0-9]+%$'))
+
+# Some filesystems (tmpfs on some kernels, network mounts) report "-" for
+# inode usage because inodes are not a meaningful concept for them. Those
+# mounts are simply absent from localirs_inode_by_mount above, and the merge
+# below defaults their inode_pct to 0 rather than failing the whole check --
+# a filesystem with no inode concept cannot be under inode pressure.
+- name: Merge block and inode usage per mountpoint
+  ansible.builtin.set_fact:
+    localirs_disk_pressure_entries: "{{ (localirs_disk_pressure_entries | default([])) + [{
+        'mount': item.target,
+        'pct': (item.pcent | replace('%', '') | int),
+        'inode_pct': (localirs_inode_by_mount | default({})) [item.target] | default(0)
+      }] }}"
+  loop: "{{ (localirs_findmnt.stdout | from_json).filesystems }}"
+  when: localirs_findmnt.rc == 0 and localirs_df_inodes.rc == 0
+
+- name: Report disk_pressure
+  ansible.builtin.set_fact:
+    localirs_check_disk_pressure:
+      status: ok
+      data: "{{ localirs_disk_pressure_entries | default([]) }}"
+  when: localirs_findmnt.rc == 0 and localirs_df_inodes.rc == 0

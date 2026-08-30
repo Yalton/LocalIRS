@@ -1,0 +1,84 @@
+---
+# Docker being absent is a fact about the host, not a failure of the sweep:
+# most guests do not run containers, and treating "no Docker" as an error
+# would make the blind-spot section useless by filling it with noise.
+#
+# `docker info` (rather than `docker version`) is the presence probe: it
+# exercises the daemon socket, not just the client binary, and it fails
+# closed the same way whether Docker is uninstalled (command not found),
+# installed but not running (socket refused), or installed but the become
+# user cannot reach the socket (permission denied) -- all three are the same
+# "this host has no usable Docker" outcome from the sweep's point of view.
+- name: Look for Docker
+  ansible.builtin.command:
+    argv: [docker, info]
+  register: localirs_docker_info
+  changed_when: false
+  failed_when: false
+
+- name: Report container_state as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_container_state:
+      status: unavailable
+      reason: "{{ 'docker not installed or not running' if localirs_docker_info.rc != 0 else 'docker inspect failed' }}"
+  when: localirs_docker_info.rc != 0
+
+- name: List container IDs
+  ansible.builtin.command:
+    argv: [docker, ps, -aq]
+  register: localirs_container_ids
+  changed_when: false
+  failed_when: false
+  when: localirs_docker_info.rc == 0
+
+# `docker inspect <id> <id> ...` with multiple IDs already returns one JSON
+# array covering all of them, so this reads directly with from_json below --
+# no `jq` dependency needed on every host, and no need to slurp
+# newline-delimited output ourselves. `docker inspect` with zero arguments is
+# an error, so this is skipped entirely when there are no containers at all.
+- name: Inspect containers
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'inspect'] + localirs_container_ids.stdout_lines }}"
+  register: localirs_container_inspect
+  changed_when: false
+  failed_when: false
+  when: localirs_docker_info.rc == 0 and (localirs_container_ids.stdout_lines | length > 0)
+
+- name: Report container_state as unavailable when inspect failed
+  ansible.builtin.set_fact:
+    localirs_check_container_state:
+      status: unavailable
+      reason: "docker inspect failed: {{ (localirs_container_inspect.stderr | default('unknown error')) | trim }}"
+  when: >-
+    localirs_docker_info.rc == 0
+    and (localirs_container_ids.stdout_lines | length > 0)
+    and localirs_container_inspect.rc != 0
+
+# `.State.Health` is only present on containers with a HEALTHCHECK defined,
+# so it is read through `default('none', true)` rather than assumed present.
+- name: Build the list of containers
+  ansible.builtin.set_fact:
+    localirs_container_entries: "{{ (localirs_container_entries | default([])) + [{
+        'name': (item.Name | regex_replace('^/', '')),
+        'state': item.State.Status,
+        'exit_code': item.State.ExitCode,
+        'health': (item.State.Health.Status | default('none', true)),
+        'restart_count': item.RestartCount
+      }] }}"
+  loop: "{{ localirs_container_inspect.stdout | from_json }}"
+  when: >-
+    localirs_docker_info.rc == 0
+    and (localirs_container_ids.stdout_lines | length > 0)
+    and localirs_container_inspect.rc == 0
+
+- name: Report container_state
+  ansible.builtin.set_fact:
+    localirs_check_container_state:
+      status: ok
+      data: "{{ localirs_container_entries | default([]) }}"
+  when: >-
+    localirs_docker_info.rc == 0
+    and not (
+      (localirs_container_ids.stdout_lines | length > 0)
+      and localirs_container_inspect.rc != 0
+    )

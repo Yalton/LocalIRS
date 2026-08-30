@@ -1,0 +1,71 @@
+{
+  "schema": "localirs.sweep.v1",
+  "sweep": "fast",
+  "hosts": {
+    "serviceStore": {
+      "reachable": true,
+      "checks": {
+        "disk_pressure": {
+          "status": "ok",
+          "data": [
+            {"mount": "/", "pct": 41, "inode_pct": 3},
+            {"mount": "/var", "pct": 67, "inode_pct": 12}
+          ]
+        },
+        "container_state": {
+          "status": "ok",
+          "data": [
+            {"name": "nginx", "state": "running", "exit_code": 0, "health": "healthy", "restart_count": 0},
+            {"name": "postgres", "state": "running", "exit_code": 0, "health": "none", "restart_count": 2}
+          ]
+        },
+        "systemd_failed": {
+          "status": "ok",
+          "data": []
+        },
+        "oom_kill": {
+          "status": "ok",
+          "data": []
+        }
+      }
+    },
+    "mediabox": {
+      "reachable": true,
+      "checks": {
+        "disk_pressure": {
+          "status": "ok",
+          "data": [
+            {"mount": "/", "pct": 22, "inode_pct": 1},
+            {"mount": "/mnt/media", "pct": 91, "inode_pct": 4}
+          ]
+        },
+        "container_state": {
+          "status": "unavailable",
+          "reason": "docker not installed or not running"
+        },
+        "systemd_failed": {
+          "status": "ok",
+          "data": [
+            {
+              "unit": "smbd.service",
+              "load": "loaded",
+              "active": "failed",
+              "sub": "failed",
+              "description": "Samba SMB Daemon"
+            }
+          ]
+        },
+        "oom_kill": {
+          "status": "ok",
+          "data": [
+            {"process": "transcode-worker", "at": "1756400000000000"}
+          ]
+        }
+      }
+    },
+    "botbox": {
+      "reachable": false,
+      "checks": {}
+    }
+  }
+}

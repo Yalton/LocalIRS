@@ -1,0 +1,337 @@
+package rules
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"localirs/internal/finding"
+)
+
+var fastChecks = []string{
+	finding.CheckDiskPressure,
+	finding.CheckContainerState,
+	finding.CheckSystemdFailed,
+	finding.CheckOOMKill,
+}
+
+// RestartCounts is the previous durable state for each container subject on a
+// host. The state is deliberately kept separate from findings: a healthy
+// container whose restart counter increased still needs to advance the
+// baseline without creating an unrelated finding row.
+type RestartCounts map[uuid.UUID]map[string]int
+
+// StateRepository supplies the previous container restart counters. Keeping
+// this narrow lets the pure evaluator remain usable by tests and future
+// offline reporting tools.
+type StateRepository interface {
+	ContainerRestartCounts(context.Context, []uuid.UUID) (map[uuid.UUID]map[string]int, error)
+}
+
+type Service struct {
+	state StateRepository
+}
+
+func NewService(state StateRepository) *Service {
+	return &Service{state: state}
+}
+
+func (s *Service) Evaluate(ctx context.Context, input finding.Input) (finding.Batch, error) {
+	if s == nil || s.state == nil {
+		return Evaluate(input), nil
+	}
+
+	hostIDs := make([]uuid.UUID, 0, len(input.Hosts))
+	seen := make(map[uuid.UUID]struct{}, len(input.Hosts))
+	for _, item := range input.Hosts {
+		if item.Host.ID == uuid.Nil {
+			continue
+		}
+		if _, ok := seen[item.Host.ID]; ok {
+			continue
+		}
+		seen[item.Host.ID] = struct{}{}
+		hostIDs = append(hostIDs, item.Host.ID)
+	}
+	previous, err := s.state.ContainerRestartCounts(ctx, hostIDs)
+	if err != nil {
+		return finding.Batch{}, fmt.Errorf("load container restart state: %w", err)
+	}
+	return EvaluateWithPrevious(input, RestartCounts(previous)), nil
+}
+
+// Evaluate applies the fast rule pack with an empty previous state. It is the
+// convenient pure entry point; production ingestion uses Service so restart
+// increases compare against the database baseline.
+func Evaluate(input finding.Input) finding.Batch {
+	return EvaluateWithPrevious(input, nil)
+}
+
+// EvaluateWithPrevious applies the fast rule pack without I/O. It emits both
+// observations and authoritative coverage. An unavailable or malformed check
+// deliberately emits a warning observation but no coverage, so it cannot
+// resolve a finding merely because its data source went blind.
+func EvaluateWithPrevious(input finding.Input, previous RestartCounts) finding.Batch {
+	batch := finding.Batch{}
+	hosts := append([]finding.HostInput(nil), input.Hosts...)
+	sort.SliceStable(hosts, func(i, j int) bool {
+		if hosts[i].Host.ID != hosts[j].Host.ID {
+			return string(hosts[i].Host.ID[:]) < string(hosts[j].Host.ID[:])
+		}
+		return hosts[i].Host.Name < hosts[j].Host.Name
+	})
+
+	for _, item := range hosts {
+		if !item.Host.Enabled || item.Host.ID == uuid.Nil {
+			continue
+		}
+		if !item.Present || !item.Reachable {
+			batch.Observations = append(batch.Observations, finding.Observation{
+				HostID:   item.Host.ID,
+				Check:    finding.CheckHostUnreachable,
+				Subject:  item.Host.Name,
+				Severity: finding.SeverityCritical,
+				Evidence: evidence(map[string]any{"present": item.Present, "reachable": item.Reachable}),
+			})
+			continue
+		}
+
+		batch.Coverage = append(batch.Coverage, finding.Coverage{HostID: item.Host.ID, Check: finding.CheckHostUnreachable})
+		for _, checkName := range fastChecks {
+			check, ok := item.Checks[checkName]
+			if !ok || check.Status != finding.StatusOK {
+				batch.Observations = append(batch.Observations, unavailable(item.Host.ID, checkName, unavailableReason(check, ok)))
+				continue
+			}
+
+			observations, states, err := evaluateCheckSafely(checkName, item.Host.ID, check.Data, previous[item.Host.ID])
+			if err != nil {
+				batch.Observations = append(batch.Observations, unavailable(item.Host.ID, checkName, err.Error()))
+				continue
+			}
+			batch.Coverage = append(batch.Coverage, finding.Coverage{HostID: item.Host.ID, Check: checkName})
+			batch.Observations = append(batch.Observations, observations...)
+			batch.ContainerStates = append(batch.ContainerStates, states...)
+		}
+	}
+	return batch
+}
+
+func unavailableReason(check finding.CheckInput, present bool) string {
+	if !present {
+		return "check missing from sweep"
+	}
+	if strings.TrimSpace(check.Reason) != "" {
+		return check.Reason
+	}
+	if check.Status == "" {
+		return "check status missing"
+	}
+	return fmt.Sprintf("check status %q is unavailable", check.Status)
+}
+
+func unavailable(hostID uuid.UUID, checkName, reason string) finding.Observation {
+	return finding.Observation{
+		HostID:   hostID,
+		Check:    checkName,
+		Subject:  finding.UnavailableSubject,
+		Severity: finding.SeverityWarning,
+		Evidence: evidence(map[string]string{"reason": reason}),
+	}
+}
+
+func evidence(value any) []byte {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return []byte(`{"reason":"could not encode evidence"}`)
+	}
+	return encoded
+}
+
+func evaluateCheckSafely(checkName string, hostID uuid.UUID, raw json.RawMessage, previous map[string]int) (observations []finding.Observation, states []finding.ContainerState, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			observations = nil
+			states = nil
+			err = fmt.Errorf("rule evaluator panic: %v", recovered)
+		}
+	}()
+
+	switch checkName {
+	case finding.CheckDiskPressure:
+		observations, err = evaluateDisk(hostID, raw)
+	case finding.CheckContainerState:
+		observations, states, err = evaluateContainers(hostID, raw, previous)
+	case finding.CheckSystemdFailed:
+		observations, err = evaluateSystemd(hostID, raw)
+	case finding.CheckOOMKill:
+		observations, err = evaluateOOM(hostID, raw)
+	default:
+		err = fmt.Errorf("unsupported fast check %q", checkName)
+	}
+	return observations, states, err
+}
+
+type diskEntry struct {
+	Mount    string `json:"mount"`
+	Pct      int    `json:"pct"`
+	InodePct int    `json:"inode_pct"`
+}
+
+func evaluateDisk(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, error) {
+	var entries []diskEntry
+	if err := decodeArray(raw, &entries); err != nil {
+		return nil, err
+	}
+	var observations []finding.Observation
+	for _, entry := range entries {
+		if strings.TrimSpace(entry.Mount) == "" {
+			return nil, fmt.Errorf("disk entry has an empty mount")
+		}
+		if entry.Pct < 0 || entry.Pct > 100 || entry.InodePct < 0 || entry.InodePct > 100 {
+			return nil, fmt.Errorf("disk entry %q has a percentage outside 0..100", entry.Mount)
+		}
+		if severity := pressureSeverity(entry.Pct); severity != "" {
+			observations = append(observations, finding.Observation{
+				HostID: hostID, Check: finding.CheckDiskPressure, Subject: entry.Mount,
+				Severity: severity, Evidence: evidence(entry),
+			})
+		}
+		if severity := pressureSeverity(entry.InodePct); severity != "" {
+			observations = append(observations, finding.Observation{
+				HostID: hostID, Check: finding.CheckDiskPressure, Subject: entry.Mount + ":inode",
+				Severity: severity, Evidence: evidence(entry),
+			})
+		}
+	}
+	return observations, nil
+}
+
+func pressureSeverity(percent int) string {
+	switch {
+	case percent >= 92:
+		return finding.SeverityCritical
+	case percent >= 85:
+		return finding.SeverityWarning
+	default:
+		return ""
+	}
+}
+
+type containerEntry struct {
+	Name         string `json:"name"`
+	State        string `json:"state"`
+	ExitCode     int    `json:"exit_code"`
+	Health       string `json:"health"`
+	RestartCount int    `json:"restart_count"`
+}
+
+func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[string]int) ([]finding.Observation, []finding.ContainerState, error) {
+	var entries []containerEntry
+	if err := decodeArray(raw, &entries); err != nil {
+		return nil, nil, err
+	}
+	var observations []finding.Observation
+	states := make([]finding.ContainerState, 0, len(entries))
+	for _, entry := range entries {
+		name := strings.TrimSpace(entry.Name)
+		if name == "" {
+			return nil, nil, fmt.Errorf("container entry has an empty name")
+		}
+		if entry.RestartCount < 0 {
+			return nil, nil, fmt.Errorf("container %q has a negative restart count", name)
+		}
+		states = append(states, finding.ContainerState{HostID: hostID, Subject: name, RestartCount: entry.RestartCount})
+		if strings.EqualFold(entry.State, "exited") && entry.ExitCode != 0 {
+			observations = append(observations, containerObservation(hostID, name+":exit", entry))
+		}
+		if strings.EqualFold(entry.Health, "unhealthy") {
+			observations = append(observations, containerObservation(hostID, name+":health", entry))
+		}
+		if entry.RestartCount > previous[name] {
+			observations = append(observations, containerObservation(hostID, name+":restarts", entry))
+		}
+	}
+	return observations, states, nil
+}
+
+func containerObservation(hostID uuid.UUID, subject string, entry containerEntry) finding.Observation {
+	return finding.Observation{
+		HostID: hostID, Check: finding.CheckContainerState, Subject: subject,
+		Severity: finding.SeverityWarning, Evidence: evidence(entry),
+	}
+}
+
+type systemdEntry struct {
+	Unit string `json:"unit"`
+}
+
+func evaluateSystemd(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, error) {
+	var entries []systemdEntry
+	if err := decodeArray(raw, &entries); err != nil {
+		return nil, err
+	}
+	var observations []finding.Observation
+	for _, entry := range entries {
+		unit := strings.TrimSpace(entry.Unit)
+		if unit == "" {
+			continue
+		}
+		observations = append(observations, finding.Observation{
+			HostID: hostID, Check: finding.CheckSystemdFailed, Subject: unit,
+			Severity: finding.SeverityWarning, Evidence: evidence(entry),
+		})
+	}
+	return observations, nil
+}
+
+type oomEntry struct {
+	Process string `json:"process"`
+	At      string `json:"at"`
+}
+
+func evaluateOOM(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, error) {
+	var entries []oomEntry
+	if err := decodeArray(raw, &entries); err != nil {
+		return nil, err
+	}
+	var observations []finding.Observation
+	for _, entry := range entries {
+		process := strings.TrimSpace(entry.Process)
+		at := strings.TrimSpace(entry.At)
+		if process == "" || at == "" {
+			return nil, fmt.Errorf("oom event must include process and at")
+		}
+		observations = append(observations, finding.Observation{
+			HostID: hostID, Check: finding.CheckOOMKill, Subject: process + "@" + at,
+			Severity: finding.SeverityCritical, Evidence: evidence(entry),
+		})
+	}
+	return observations, nil
+}
+
+func decodeArray(raw json.RawMessage, destination any) error {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return fmt.Errorf("check data is empty")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if err := decoder.Decode(destination); err != nil {
+		return fmt.Errorf("decode check data: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("check data contains trailing JSON")
+		}
+		return fmt.Errorf("decode trailing check data: %w", err)
+	}
+	return nil
+}
+
+var _ finding.Evaluator = (*Service)(nil)

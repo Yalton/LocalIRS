@@ -1,0 +1,182 @@
+package rules
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"sort"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"localirs/internal/finding"
+	"localirs/internal/host"
+)
+
+func check(status, data, reason string) finding.CheckInput {
+	return finding.CheckInput{Status: status, Data: json.RawMessage(data), Reason: reason}
+}
+
+func reachableHost(id uuid.UUID, name string, checks map[string]finding.CheckInput) finding.HostInput {
+	return finding.HostInput{
+		Host:      host.Host{ID: id, Name: name, Enabled: true},
+		Present:   true,
+		Reachable: true,
+		Checks:    checks,
+	}
+}
+
+func observationKeys(batch finding.Batch) []string {
+	keys := make([]string, 0, len(batch.Observations))
+	for _, item := range batch.Observations {
+		keys = append(keys, item.Check+"|"+item.Subject+"|"+item.Severity)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func coverageKeys(batch finding.Batch) []string {
+	keys := make([]string, 0, len(batch.Coverage))
+	for _, item := range batch.Coverage {
+		keys = append(keys, item.HostID.String()+"|"+item.Check)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func TestEvaluateFastChecksUsesTheDocumentedThresholdsAndSubjects(t *testing.T) {
+	hostID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	input := finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "serviceStore", map[string]finding.CheckInput{
+		finding.CheckDiskPressure: check(finding.StatusOK, `[
+			{"mount":"/","pct":85,"inode_pct":92},
+			{"mount":"/var","pct":92,"inode_pct":84}
+		]`, ""),
+		finding.CheckContainerState: check(finding.StatusOK, `[
+			{"name":"web","state":"exited","exit_code":1,"health":"unhealthy","restart_count":4},
+			{"name":"db","state":"running","exit_code":0,"health":"healthy","restart_count":4}
+		]`, ""),
+		finding.CheckSystemdFailed: check(finding.StatusOK, `[{"unit":"foo.service"}]`, ""),
+		finding.CheckOOMKill:       check(finding.StatusOK, `[{"process":"java","at":"123"}]`, ""),
+	})}}
+
+	batch := EvaluateWithPrevious(input, RestartCounts{hostID: {"web": 3, "db": 4}})
+	wantObservations := []string{
+		finding.CheckContainerState + "|web:exit|" + finding.SeverityWarning,
+		finding.CheckContainerState + "|web:health|" + finding.SeverityWarning,
+		finding.CheckContainerState + "|web:restarts|" + finding.SeverityWarning,
+		finding.CheckDiskPressure + "|/|" + finding.SeverityWarning,
+		finding.CheckDiskPressure + "|/:inode|" + finding.SeverityCritical,
+		finding.CheckDiskPressure + "|/var|" + finding.SeverityCritical,
+		finding.CheckOOMKill + "|java@123|" + finding.SeverityCritical,
+		finding.CheckSystemdFailed + "|foo.service|" + finding.SeverityWarning,
+	}
+	sort.Strings(wantObservations)
+	if got := observationKeys(batch); !reflect.DeepEqual(got, wantObservations) {
+		t.Fatalf("observations = %v, want %v", got, wantObservations)
+	}
+	wantCoverage := []string{
+		hostID.String() + "|" + finding.CheckHostUnreachable,
+		hostID.String() + "|" + finding.CheckDiskPressure,
+		hostID.String() + "|" + finding.CheckContainerState,
+		hostID.String() + "|" + finding.CheckSystemdFailed,
+		hostID.String() + "|" + finding.CheckOOMKill,
+	}
+	sort.Strings(wantCoverage)
+	if got := coverageKeys(batch); !reflect.DeepEqual(got, wantCoverage) {
+		t.Fatalf("coverage = %v, want %v", got, wantCoverage)
+	}
+}
+
+func TestEvaluateHealthyEmptyChecksProvideCoverageWithoutFindings(t *testing.T) {
+	hostID := uuid.New()
+	batch := Evaluate(finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "botbox", map[string]finding.CheckInput{
+		finding.CheckDiskPressure:   check(finding.StatusOK, `[]`, ""),
+		finding.CheckContainerState: check(finding.StatusOK, `[]`, ""),
+		finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
+		finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+	})}})
+	if len(batch.Observations) != 0 {
+		t.Fatalf("healthy checks produced observations: %#v", batch.Observations)
+	}
+	if len(batch.Coverage) != 5 {
+		t.Fatalf("coverage count = %d, want 5", len(batch.Coverage))
+	}
+}
+
+func TestEvaluateUnavailableAndUnreachableDataDoesNotClaimCoverage(t *testing.T) {
+	availableID := uuid.New()
+	unreachableID := uuid.New()
+	batch := Evaluate(finding.Input{Hosts: []finding.HostInput{
+		reachableHost(availableID, "mediabox", map[string]finding.CheckInput{
+			finding.CheckDiskPressure:   check(finding.StatusOK, `[]`, ""),
+			finding.CheckContainerState: check("unavailable", ``, "docker unavailable"),
+			// systemd_failed is deliberately absent and must be visible as a blind spot.
+			finding.CheckOOMKill: check(finding.StatusOK, `[]`, ""),
+		}),
+		{Host: host.Host{ID: unreachableID, Name: "botbox", Enabled: true}, Present: false},
+	}})
+	wantObservations := []string{
+		finding.CheckContainerState + "|" + finding.UnavailableSubject + "|" + finding.SeverityWarning,
+		finding.CheckSystemdFailed + "|" + finding.UnavailableSubject + "|" + finding.SeverityWarning,
+		finding.CheckHostUnreachable + "|botbox|" + finding.SeverityCritical,
+	}
+	sort.Strings(wantObservations)
+	if got := observationKeys(batch); !reflect.DeepEqual(got, wantObservations) {
+		t.Fatalf("observations = %v, want %v", got, wantObservations)
+	}
+	wantCoverage := []string{
+		availableID.String() + "|" + finding.CheckDiskPressure,
+		availableID.String() + "|" + finding.CheckHostUnreachable,
+		availableID.String() + "|" + finding.CheckOOMKill,
+	}
+	sort.Strings(wantCoverage)
+	if got := coverageKeys(batch); !reflect.DeepEqual(got, wantCoverage) {
+		t.Fatalf("coverage = %v", got)
+	}
+	for _, item := range batch.Coverage {
+		if item.HostID == unreachableID {
+			t.Fatalf("unreachable host must not provide coverage: %#v", item)
+		}
+	}
+}
+
+func TestEvaluateMalformedCheckKeepsOtherChecksRunning(t *testing.T) {
+	hostID := uuid.New()
+	batch := Evaluate(finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "mediabox", map[string]finding.CheckInput{
+		finding.CheckDiskPressure:   check(finding.StatusOK, `{`, ""),
+		finding.CheckSystemdFailed:  check(finding.StatusOK, `[{"unit":"failed.service"}]`, ""),
+		finding.CheckContainerState: check(finding.StatusOK, `[]`, ""),
+		finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+	})}})
+	keys := observationKeys(batch)
+	if !reflect.DeepEqual(keys, []string{finding.CheckDiskPressure + "|" + finding.UnavailableSubject + "|" + finding.SeverityWarning, finding.CheckSystemdFailed + "|failed.service|" + finding.SeverityWarning}) {
+		t.Fatalf("observations = %v", keys)
+	}
+}
+
+type fakeStateRepository struct {
+	counts map[uuid.UUID]map[string]int
+	err    error
+}
+
+func (f fakeStateRepository) ContainerRestartCounts(context.Context, []uuid.UUID) (map[uuid.UUID]map[string]int, error) {
+	return f.counts, f.err
+}
+
+func TestServiceLoadsPreviousRestartCounts(t *testing.T) {
+	hostID := uuid.New()
+	input := finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "serviceStore", map[string]finding.CheckInput{
+		finding.CheckDiskPressure:   check(finding.StatusOK, `[]`, ""),
+		finding.CheckContainerState: check(finding.StatusOK, `[{"name":"web","state":"running","exit_code":0,"health":"none","restart_count":2}]`, ""),
+		finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
+		finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+	})}}
+	service := NewService(fakeStateRepository{counts: map[uuid.UUID]map[string]int{hostID: {"web": 1}}})
+	batch, err := service.Evaluate(context.Background(), input)
+	if err != nil {
+		t.Fatalf("evaluate: %v", err)
+	}
+	if got := observationKeys(batch); !reflect.DeepEqual(got, []string{finding.CheckContainerState + "|web:restarts|" + finding.SeverityWarning}) {
+		t.Fatalf("observations = %v", got)
+	}
+}

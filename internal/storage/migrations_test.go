@@ -36,6 +36,14 @@ func newTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 	if _, err := admin.Exec(ctx, `CREATE SCHEMA "`+schema+`"`); err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
+	// Registered immediately after the schema exists, before the second pool
+	// is opened: if ParseConfig or NewWithConfig below fails and calls
+	// t.Fatalf, this cleanup still runs and the schema and admin connection
+	// don't leak.
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), `DROP SCHEMA "`+schema+`" CASCADE`)
+		admin.Close()
+	})
 
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
@@ -46,11 +54,7 @@ func newTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}
-	t.Cleanup(func() {
-		pool.Close()
-		_, _ = admin.Exec(context.Background(), `DROP SCHEMA "`+schema+`" CASCADE`)
-		admin.Close()
-	})
+	t.Cleanup(pool.Close)
 
 	if err := storage.ApplyMigrations(ctx, pool); err != nil {
 		t.Fatalf("apply migrations: %v", err)

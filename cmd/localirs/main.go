@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"localirs/internal/app"
+	"localirs/internal/bootstrap"
 	"localirs/internal/inventory"
 	"localirs/internal/storage"
 )
@@ -79,6 +81,34 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("reconcile hosts: %w", err)
 	}
 	logger.Info("host registry reconciled", "added", result.Added, "seen", result.Seen, "removed", result.Removed)
+
+	// bootstrap needs LocalIRS's own externally reachable webhook URL, which
+	// app.Config does not carry. This task's scope is deliberately limited to
+	// internal/bootstrap and this file, so the URL is read directly here
+	// rather than folding it into Config's centralized validation; a later
+	// task can do that.
+	webhookURL := strings.TrimSpace(os.Getenv("LOCALIRS_PAIMON_WEBHOOK_URL"))
+	if webhookURL == "" {
+		return fmt.Errorf("LOCALIRS_PAIMON_WEBHOOK_URL is required")
+	}
+
+	// A bootstrap failure is fatal, not logged-and-continued: a service that
+	// started having failed to register its own collection would sit there
+	// looking healthy while receiving nothing, forever. Run before the
+	// listener starts so that failure mode can never happen.
+	bootstrapResult, err := bootstrap.Ensure(ctx, services.Paimon, bootstrap.Options{
+		WebhookURL: webhookURL,
+		SecretEnv:  cfg.PaimonWebhookSecretEnv,
+	})
+	if err != nil {
+		return fmt.Errorf("bootstrap paimon: %w", err)
+	}
+	logger.Info("paimon bootstrap complete",
+		"source_created", bootstrapResult.SourceCreated,
+		"source_id", bootstrapResult.SourceID,
+		"subscription_created", bootstrapResult.SubscriptionCreated,
+		"subscription_id", bootstrapResult.SubscriptionID,
+	)
 
 	// Armed before the listener starts, not after: a signal delivered in the
 	// gap between starting the server and registering the handler would

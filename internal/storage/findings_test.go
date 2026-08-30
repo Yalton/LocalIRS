@@ -1,0 +1,288 @@
+//go:build integration
+
+package storage_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"localirs/internal/finding"
+	"localirs/internal/host"
+	"localirs/internal/storage"
+	"localirs/internal/sweep"
+)
+
+func findingRecord(seeded host.Host, sourceID, datasetID uuid.UUID, at time.Time, batch finding.Batch) sweep.Record {
+	collectedAt := at
+	return sweep.Record{
+		ID: uuid.New(), SourceID: sourceID, Sweep: "fast", DatasetID: datasetID,
+		ReceivedAt: at, CollectedAt: &collectedAt, HostCount: 1, Outcome: sweep.OutcomeOK,
+		Hosts:      []sweep.HostRecord{{HostID: seeded.ID, Name: seeded.Name, Reachable: true}},
+		Evaluation: batch,
+	}
+}
+
+func diskObservation(hostID uuid.UUID, subject string) finding.Observation {
+	return finding.Observation{
+		HostID: hostID, Check: finding.CheckDiskPressure, Subject: subject,
+		Severity: finding.SeverityWarning, Evidence: json.RawMessage(`{"pct":92}`),
+	}
+}
+
+func fullCoverage(hostID uuid.UUID) []finding.Coverage {
+	return []finding.Coverage{
+		{HostID: hostID, Check: finding.CheckHostUnreachable},
+		{HostID: hostID, Check: finding.CheckDiskPressure},
+	}
+}
+
+func TestFindingLifecycleNewOngoingResolvedAndReopened(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "serviceStore")
+	sourceID := uuid.New()
+	base := time.Date(2026, 8, 30, 8, 0, 0, 0, time.UTC)
+
+	issue := finding.Batch{Observations: []finding.Observation{diskObservation(seeded.ID, "/")}, Coverage: fullCoverage(seeded.ID)}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base, issue)); err != nil {
+		t.Fatalf("new finding: %v", err)
+	}
+	assertFindingStatus(t, ctx, store, finding.LifecycleNew)
+
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base.Add(time.Minute), issue)); err != nil {
+		t.Fatalf("ongoing finding: %v", err)
+	}
+	assertFindingStatus(t, ctx, store, finding.LifecycleOngoing)
+
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base.Add(2*time.Minute), finding.Batch{Coverage: fullCoverage(seeded.ID)})); err != nil {
+		t.Fatalf("resolve finding: %v", err)
+	}
+	assertFindingStatus(t, ctx, store, finding.LifecycleResolved)
+
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base.Add(3*time.Minute), issue)); err != nil {
+		t.Fatalf("reopen finding: %v", err)
+	}
+	assertFindingStatus(t, ctx, store, finding.LifecycleNew)
+
+	var events int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM finding_events WHERE event_type IN ('new', 'ongoing', 'resolved', 'reopened')`).Scan(&events); err != nil {
+		t.Fatalf("count finding events: %v", err)
+	}
+	if events != 4 {
+		t.Fatalf("event count = %d, want 4 lifecycle transitions", events)
+	}
+}
+
+func TestUnavailableCoverageLeavesExistingFindingOngoing(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "serviceStore")
+	sourceID := uuid.New()
+	base := time.Date(2026, 8, 30, 9, 0, 0, 0, time.UTC)
+	issue := finding.Batch{Observations: []finding.Observation{diskObservation(seeded.ID, "/")}, Coverage: fullCoverage(seeded.ID)}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base, issue)); err != nil {
+		t.Fatalf("initial finding: %v", err)
+	}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base.Add(30*time.Second), issue)); err != nil {
+		t.Fatalf("ongoing finding: %v", err)
+	}
+
+	blind := finding.Batch{
+		Observations: []finding.Observation{{
+			HostID: seeded.ID, Check: finding.CheckDiskPressure, Subject: finding.UnavailableSubject,
+			Severity: finding.SeverityWarning, Evidence: json.RawMessage(`{"reason":"df failed"}`),
+		}},
+		Coverage: []finding.Coverage{{HostID: seeded.ID, Check: finding.CheckHostUnreachable}},
+	}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base.Add(time.Minute), blind)); err != nil {
+		t.Fatalf("blind check: %v", err)
+	}
+
+	findings, err := store.ListFindings(ctx, finding.Query{Check: finding.CheckDiskPressure}, base.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("list findings: %v", err)
+	}
+	if len(findings) != 2 {
+		t.Fatalf("finding count = %d, want original plus unavailable marker", len(findings))
+	}
+	statuses := map[string]string{}
+	for _, item := range findings {
+		statuses[item.Subject] = item.EffectiveStatus(base.Add(2 * time.Minute))
+	}
+	if statuses["/"] != string(finding.LifecycleOngoing) {
+		t.Fatalf("original finding status = %q, want ongoing", statuses["/"])
+	}
+	if statuses[finding.UnavailableSubject] != string(finding.LifecycleNew) {
+		t.Fatalf("unavailable finding status = %q, want new", statuses[finding.UnavailableSubject])
+	}
+}
+
+func TestFindingPersistenceFailureRollsBackTheWholeSweep(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "serviceStore")
+	sourceID := uuid.New()
+	datasetID := uuid.New()
+	unknownHostID := uuid.New()
+	batch := finding.Batch{
+		Observations: []finding.Observation{
+			diskObservation(seeded.ID, "/"),
+			diskObservation(unknownHostID, "/unknown"),
+		},
+		Coverage: fullCoverage(seeded.ID),
+	}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, datasetID, time.Now().UTC(), batch)); err == nil {
+		t.Fatalf("unknown finding host must fail persistence")
+	}
+
+	for table := range map[string]bool{"sweeps": true, "findings": true, "finding_events": true, "dataset_processing": true} {
+		var count int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("table %s has %d rows after rollback", table, count)
+		}
+	}
+}
+
+func TestFindingReopensFourTimesThenAutoSuppressesForFlapping(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "serviceStore")
+	sourceID := uuid.New()
+	base := time.Date(2026, 8, 30, 10, 0, 0, 0, time.UTC)
+	issue := finding.Batch{Observations: []finding.Observation{diskObservation(seeded.ID, "/")}, Coverage: fullCoverage(seeded.ID)}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base, issue)); err != nil {
+		t.Fatalf("initial finding: %v", err)
+	}
+	for cycle := 0; cycle < 4; cycle++ {
+		resolvedAt := base.Add(time.Duration(cycle*2+1) * time.Minute)
+		reopenedAt := base.Add(time.Duration(cycle*2+2) * time.Minute)
+		if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), resolvedAt, finding.Batch{Coverage: fullCoverage(seeded.ID)})); err != nil {
+			t.Fatalf("resolve cycle %d: %v", cycle, err)
+		}
+		if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), reopenedAt, issue)); err != nil {
+			t.Fatalf("reopen cycle %d: %v", cycle, err)
+		}
+	}
+
+	items, err := store.ListFindings(ctx, finding.Query{}, base.Add(9*time.Minute))
+	if err != nil {
+		t.Fatalf("list flapping finding: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("finding count = %d, want 1", len(items))
+	}
+	if got := items[0].EffectiveStatus(base.Add(9 * time.Minute)); got != string(finding.DispositionSuppressed) {
+		t.Fatalf("flapping finding status = %q, want suppressed", got)
+	}
+	if items[0].SuppressUntil == nil || !items[0].SuppressUntil.After(base.Add(9*time.Minute)) {
+		t.Fatalf("flapping suppression must have a future expiry: %v", items[0].SuppressUntil)
+	}
+
+	var flappingEvents int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM finding_events WHERE event_type = 'flapping'`).Scan(&flappingEvents); err != nil {
+		t.Fatalf("count flapping events: %v", err)
+	}
+	if flappingEvents != 1 {
+		t.Fatalf("flapping event count = %d, want 1", flappingEvents)
+	}
+}
+
+func TestFindingRepositoryTracksContainerStateAndManualDisposition(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "serviceStore")
+	sourceID := uuid.New()
+	at := time.Date(2026, 8, 30, 11, 0, 0, 0, time.UTC)
+	batch := finding.Batch{
+		Observations: []finding.Observation{diskObservation(seeded.ID, "/")},
+		Coverage:     fullCoverage(seeded.ID),
+		ContainerStates: []finding.ContainerState{{
+			HostID: seeded.ID, Subject: "web", RestartCount: 7,
+		}},
+	}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), at, batch)); err != nil {
+		t.Fatalf("record finding and state: %v", err)
+	}
+	state, err := store.ContainerRestartCounts(ctx, []uuid.UUID{seeded.ID})
+	if err != nil {
+		t.Fatalf("read container state: %v", err)
+	}
+	if state[seeded.ID]["web"] != 7 {
+		t.Fatalf("restart state = %#v, want web=7", state)
+	}
+
+	items, err := store.ListFindings(ctx, finding.Query{}, at.Add(time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("list before ack: count=%d err=%v", len(items), err)
+	}
+	if err := store.Ack(ctx, items[0].FindingID, "operator checked the mount", at.Add(2*time.Minute)); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	items, err = store.ListFindings(ctx, finding.Query{Status: string(finding.DispositionAcked)}, at.Add(3*time.Minute))
+	if err != nil || len(items) != 1 || items[0].AckNote != "operator checked the mount" {
+		t.Fatalf("acked finding = %#v err=%v", items, err)
+	}
+
+	until := at.Add(time.Hour)
+	if err := store.Suppress(ctx, items[0].FindingID, &until, "maintenance window", at.Add(4*time.Minute)); err != nil {
+		t.Fatalf("suppress: %v", err)
+	}
+	items, err = store.ListFindings(ctx, finding.Query{Status: string(finding.DispositionSuppressed)}, at.Add(5*time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("suppressed finding = %#v err=%v", items, err)
+	}
+}
+
+func TestSuppressionRulesMatchSlashSubjectsAndCanBeRemoved(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "serviceStore")
+	sourceID := uuid.New()
+	base := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	suppression, err := store.CreateSuppression(ctx, finding.SuppressionInput{CheckPattern: finding.CheckDiskPressure, Note: "known maintenance"}, base)
+	if err != nil {
+		t.Fatalf("create suppression: %v", err)
+	}
+	items, err := store.ListSuppressions(ctx)
+	if err != nil || len(items) != 1 || items[0].ID != suppression.ID {
+		t.Fatalf("list suppressions = %#v err=%v", items, err)
+	}
+
+	issue := finding.Batch{Observations: []finding.Observation{diskObservation(seeded.ID, "/var")}, Coverage: fullCoverage(seeded.ID)}
+	if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), base.Add(time.Minute), issue)); err != nil {
+		t.Fatalf("record suppressed issue: %v", err)
+	}
+	findings, err := store.ListFindings(ctx, finding.Query{}, base.Add(2*time.Minute))
+	if err != nil || len(findings) != 1 || findings[0].EffectiveStatus(base.Add(2*time.Minute)) != string(finding.DispositionSuppressed) {
+		t.Fatalf("suppressed issue = %#v err=%v", findings, err)
+	}
+
+	if err := store.DeleteSuppression(ctx, suppression.ID); err != nil {
+		t.Fatalf("delete suppression: %v", err)
+	}
+	if err := store.DeleteSuppression(ctx, suppression.ID); !errors.Is(err, finding.ErrNotFound) {
+		t.Fatalf("deleting a missing suppression error = %v, want ErrNotFound", err)
+	}
+}
+
+func assertFindingStatus(t *testing.T, ctx context.Context, store *storage.Postgres, want finding.LifecycleStatus) {
+	t.Helper()
+	items, err := store.ListFindings(ctx, finding.Query{}, time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("list findings: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("finding count = %d, want 1", len(items))
+	}
+	if items[0].LifecycleStatus != want {
+		t.Fatalf("lifecycle status = %q, want %q", items[0].LifecycleStatus, want)
+	}
+}

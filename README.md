@@ -7,25 +7,27 @@ at each sweep. It shares its database instance with Paimon but keeps its own
 schema, and it depends on Paimon for storage and delivery the same way any
 other Paimon subscriber would -- there is no private channel between them.
 
-## What phase 1a is, and what it is not
+## What phase 1b is, and what it is not
 
-This phase ships the collection spine and nothing past it: an Ansible
-playbook produces a sweep document, Paimon stores it and delivers a webhook,
-and LocalIRS parses the document, resolves its hosts against the registry,
-and persists one row per sweep and one row per host. `GET /healthz` reports
-whether that pipeline is still alive.
+This phase ships the collection spine plus the first finding-producing rule
+pack: an Ansible playbook produces a sweep document, Paimon stores it and
+delivers a webhook, and LocalIRS parses it, resolves its hosts against the
+registry, evaluates the four fast checks, and persists the sweep, findings,
+events, and rule state atomically. `GET /healthz` reports whether the
+collection pipeline is still alive.
 
-**Phase 1a does not evaluate anything it collects.** There is no rule engine,
-no findings, no report, and no Kuma trigger. A `sweep_hosts` row records that
-a host was reachable and a hash of what it reported -- it does not record
-whether a disk was too full or a container was unhealthy, and nothing reads
-`checks_sha256` back apart from comparing it to the next sweep's hash. A
-running collection spine is not a working audit; the rule engine that turns
-a sweep's parsed payload into findings is later work, deliberately left for a
-later plan (see `internal/sweep/service.go`'s doc comment on `Ingest` for the
-seam it attaches to).
+Findings have stable identities based on host UUID, check, and subject. They
+move through `new`, `ongoing`, `resolved`, `acked`, and `suppressed` states;
+missing or unavailable data never resolves an existing issue. Startup lists
+Paimon's retained datasets and catches up anything newer than the durable
+checkpoint before the HTTP listener starts, so a LocalIRS restart does not
+silently lose sweeps.
 
-Phase 1a also collects only the **fast** sweep. `internal/app.SweepIntervals`
+Phase 1b still has no generated report, notification channel, or Kuma
+trigger. Volume capping and prose reporting are later work; this phase keeps
+all underlying findings durable and queryable.
+
+Phase 1b also collects only the **fast** sweep. `internal/app.SweepIntervals`
 already carries a `slow` entry, and `/healthz` reports it, because the health
 endpoint's shape needs to be right before there is anything to report on --
 but no playbook, role, or Paimon source exists for it yet. `/healthz` will
@@ -69,11 +71,11 @@ go run ./cmd/localirs
 `main` applies every embedded migration on startup (`internal/storage`'s
 `ApplyMigrations`, under a Postgres advisory lock, so two instances starting
 at once cannot race each other), reconciles the host registry against
-`LOCALIRS_INVENTORY_PATH`, and registers LocalIRS's Paimon source and
-subscription (`bootstrap.Ensure`) before it starts listening. All three
-steps are fatal on failure and none of them are optional -- a service that
-started having failed to register its own collection would sit there
-looking healthy while receiving nothing, forever.
+`LOCALIRS_INVENTORY_PATH`, registers LocalIRS's Paimon source and
+subscription (`bootstrap.Ensure`), and catches up retained datasets before it
+starts listening. All four steps are fatal on failure and none are optional:
+a service that started having failed to register or recover its collection
+would sit there looking healthy while receiving nothing, forever.
 
 ## Configuration
 
@@ -96,12 +98,11 @@ same list with working defaults):
   that landing in the same schema as Paimon's own bookkeeping table --
   `public.schema_migrations`, with a different column (`version`, not
   `name`) -- cannot make either service fail to start.
-- `LOCALIRS_AUTH_TOKEN` -- required and validated non-empty at startup, but
-  phase 1a has no route that checks it yet: today's two routes are
-  `POST /webhooks/paimon` (gated by the webhook secret pair below) and
-  `GET /healthz` (deliberately open, see below). It exists now so an
-  operator-facing route added later has a credential already provisioned,
-  rather than every deployment needing a config change the day one ships.
+- `LOCALIRS_AUTH_TOKEN` -- required and validated non-empty at startup. It
+  authenticates the operator-facing `/api/v1/findings` and
+  `/api/v1/suppressions` routes with `Authorization: Bearer <token>`;
+  `/webhooks/paimon` uses its separate webhook secret and `/healthz` is
+  deliberately open.
 - `LOCALIRS_PAIMON_BASE_URL` / `LOCALIRS_PAIMON_TOKEN` -- where Paimon is and
   the bearer token LocalIRS authenticates to it with. Both required.
 - `LOCALIRS_PAIMON_WEBHOOK_URL` -- the URL **Paimon** POSTs
@@ -216,10 +217,11 @@ Ingesting a sweep produces exactly one of three outcomes, recorded on the
 
 - **`ok`** -- every host the document names resolved against the registry.
 - **`partial`** -- the document is well-formed but names a host the
-  registry does not have. The other hosts' data is still recorded; the
-  `error` column names the unknown host. Discarding the whole sweep over one
-  inventory edit would punish the fleet for it, and dropping the unknown
-  host silently would hide the drift that caused it.
+  registry does not have, or omits an enabled registry host. The other
+  hosts' data is still recorded; the `error` column names the drift.
+  Discarding the whole sweep over one inventory edit would punish the fleet
+  for it, and dropping either mismatch silently would hide the drift that
+  caused it.
 - **`invalid`** -- the document itself failed to parse (wrong schema, empty
   `hosts`, a check with no `reason` on `unavailable`, and so on). Nothing is
   known about any host, `sweep` is recorded as `"unknown"`, and `error`
@@ -231,6 +233,37 @@ The committed fixture at `testdata/sweep-fast-fixture.json` is a realistic
 example of this document, used by `tests/integration`. It predates the
 playbooks actually running against real hardware and should be regenerated
 from a real sweep's output once they have (see below).
+
+## Fast findings
+
+Every reachable, enabled host is evaluated for these checks:
+
+- `disk_pressure` -- warning at 85% and critical at 92%, independently for
+  block and inode usage.
+- `container_state` -- non-zero exited containers, unhealthy health, and
+  restart-count increases compared with the previous sweep.
+- `systemd_failed` -- one warning per failed unit.
+- `oom_kill` -- one critical per observed event.
+
+Unreachable hosts produce a critical `host_unreachable` finding. Missing,
+unavailable, or malformed check data produces a warning blind-spot finding
+and withholds coverage, so the next sweep cannot falsely resolve the old
+issue. Findings retain the exact Paimon `dataset_id` and extracted JSON
+evidence. The authenticated operator API is:
+
+```text
+GET  /api/v1/findings?host=&check=&status=&severity=
+POST /api/v1/findings/{id}/ack       {"note":"..."}
+POST /api/v1/findings/{id}/suppress  {"until":"RFC3339","note":"..."}
+GET  /api/v1/suppressions
+POST /api/v1/suppressions
+DELETE /api/v1/suppressions/{id}
+```
+
+Repeated resolve/reopen cycles trigger a 24-hour automatic suppression after
+the fourth reopen. Manual suppression rules use simple `*` and `?` patterns
+over host, check, and subject. The API preserves all critical findings;
+collapsing a large critical set into a fleet event remains reporting work.
 
 ## Playbooks and the fleet inventory
 
@@ -284,15 +317,11 @@ LOCALIRS_TEST_DATABASE_URL='postgres://localirs:localirs@127.0.0.1:55433/localir
 `tests/integration` stands up a fake Paimon (`httptest.Server`) and the real
 LocalIRS handler against a freshly migrated, per-test Postgres schema. It
 proves: bootstrap registers a source and subscription on the first run and
-nothing on the second; a webhook delivery for the committed fixture produces
-one `sweeps` row and one `sweep_hosts` row per host the fixture names, all
-of which are pre-seeded into the registry so the outcome is `ok`; the same
-delivery repeated produces exactly one `sweeps` row, exercising Paimon's
-documented at-least-once delivery rather than assuming LocalIRS handles it;
-a delivery that fails to parse is still recorded, with a non-empty `error`,
+nothing on the second; startup catch-up evaluates the committed fixture into
+five dataset-linked findings; the later webhook redelivery is idempotent; a
+delivery that fails to parse is still recorded, with a non-empty `error`,
 answering `204` rather than `500`; and `/healthz` reports `fast` as fresh
-right after ingestion and `slow` as stale, because it has never run and
-nothing yet makes it.
+right after ingestion and `slow` as stale, because it has never run.
 
 Stop the local database while keeping its named volume:
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"localirs/internal/finding"
 	"localirs/internal/host"
 	"localirs/internal/paimon"
 )
@@ -59,6 +60,17 @@ func (f fakeHosts) ByName(_ context.Context, name string) (host.Host, error) {
 type fakeSweeps struct {
 	records []Record
 	err     error
+}
+
+type fakeEvaluator struct {
+	calls int
+	batch finding.Batch
+	err   error
+}
+
+func (f *fakeEvaluator) Evaluate(context.Context, finding.Input) (finding.Batch, error) {
+	f.calls++
+	return f.batch, f.err
 }
 
 func (f *fakeSweeps) Record(_ context.Context, record Record) error {
@@ -125,6 +137,40 @@ func TestIngestRecordsEveryKnownHost(t *testing.T) {
 		if item.Name == "botbox" && item.Reachable {
 			t.Fatalf("botbox reported unreachable and must be recorded as such")
 		}
+	}
+}
+
+func TestIngestCarriesAnEvaluationBatchIntoPersistence(t *testing.T) {
+	repo := &fakeSweeps{}
+	evaluator := &fakeEvaluator{batch: finding.Batch{Coverage: []finding.Coverage{{HostID: uuid.New(), Check: finding.CheckDiskPressure}}}}
+	service := newTestService(fastPayload, nil, registry("serviceStore", "botbox"), repo)
+	service.evaluator = evaluator
+
+	if _, err := service.Ingest(context.Background(), uuid.New()); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if evaluator.calls != 1 {
+		t.Fatalf("evaluator calls = %d, want 1", evaluator.calls)
+	}
+	if len(repo.records) != 1 || len(repo.records[0].Evaluation.Coverage) != 1 {
+		t.Fatalf("persisted record did not carry the evaluation batch: %#v", repo.records)
+	}
+}
+
+func TestIngestDoesNotEvaluateAnInvalidPayload(t *testing.T) {
+	repo := &fakeSweeps{}
+	evaluator := &fakeEvaluator{}
+	service := newTestService("{not json", nil, registry("serviceStore"), repo)
+	service.evaluator = evaluator
+
+	if _, err := service.Ingest(context.Background(), uuid.New()); !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("expected invalid payload, got %v", err)
+	}
+	if evaluator.calls != 0 {
+		t.Fatalf("invalid payload must not invoke evaluator, got %d calls", evaluator.calls)
+	}
+	if len(repo.records) != 1 || len(repo.records[0].Evaluation.Observations) != 0 || len(repo.records[0].Evaluation.Coverage) != 0 {
+		t.Fatalf("invalid record must not carry an evaluation batch: %#v", repo.records)
 	}
 }
 

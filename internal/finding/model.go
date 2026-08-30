@@ -195,7 +195,7 @@ var (
 // the concrete storage transaction directly so observations, events, rule
 // state, and processing markers commit together.
 type Repository interface {
-	List(context.Context, Query, time.Time) ([]Finding, error)
+	ListFindings(context.Context, Query, time.Time) ([]Finding, error)
 	Ack(context.Context, string, string, time.Time) error
 	Suppress(context.Context, string, *time.Time, string, time.Time) error
 	ListSuppressions(context.Context) ([]Suppression, error)

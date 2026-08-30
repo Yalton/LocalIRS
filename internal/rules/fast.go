@@ -254,7 +254,8 @@ func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[stri
 		if strings.EqualFold(entry.Health, "unhealthy") {
 			observations = append(observations, containerObservation(hostID, name+":health", entry))
 		}
-		if entry.RestartCount > previous[name] {
+		previousCount, hadPrevious := previous[name]
+		if hadPrevious && entry.RestartCount > previousCount {
 			observations = append(observations, containerObservation(hostID, name+":restarts", entry))
 		}
 	}
@@ -317,10 +318,11 @@ func evaluateOOM(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, 
 }
 
 func decodeArray(raw json.RawMessage, destination any) error {
-	if len(bytes.TrimSpace(raw)) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return fmt.Errorf("check data is empty")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := decoder.Decode(destination); err != nil {
 		return fmt.Errorf("decode check data: %w", err)
 	}

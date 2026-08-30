@@ -36,6 +36,15 @@ func (p *Postgres) Record(ctx context.Context, record sweep.Record) error {
 		// Already recorded. A legacy Phase 1a row may not have a processing
 		// marker yet, so add one on this first post-Phase-1a replay. Later
 		// findings work uses the same branch to apply its batch exactly once.
+		marked, err := processingMarkerExists(ctx, tx, record.DatasetID)
+		if err != nil {
+			return err
+		}
+		if !marked && record.SourceID != uuid.Nil {
+			if err := p.applyBatch(ctx, tx, record); err != nil {
+				return err
+			}
+		}
 		if err := p.insertProcessingMarker(ctx, tx, record); err != nil {
 			return err
 		}
@@ -53,10 +62,21 @@ func (p *Postgres) Record(ctx context.Context, record sweep.Record) error {
 			return err
 		}
 	}
+	if err := p.applyBatch(ctx, tx, record); err != nil {
+		return err
+	}
 	if err := p.insertProcessingMarker(ctx, tx, record); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func processingMarkerExists(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID) (bool, error) {
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM dataset_processing WHERE dataset_id = $1)`, datasetID).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 func (p *Postgres) insertProcessingMarker(ctx context.Context, tx pgx.Tx, record sweep.Record) error {

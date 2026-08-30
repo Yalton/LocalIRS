@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"localirs/internal/finding"
 	"localirs/internal/host"
 	"localirs/internal/paimon"
 )
@@ -40,6 +41,7 @@ type Record struct {
 	Outcome     string
 	Error       string
 	Hosts       []HostRecord
+	Evaluation  finding.Batch
 }
 
 // Checkpoint identifies the newest dataset durably processed for a Paimon
@@ -78,12 +80,13 @@ type Repository interface {
 }
 
 type Service struct {
-	fetcher DatasetFetcher
-	hosts   host.Repository
-	repo    Repository
-	now     func() time.Time
-	newID   func() uuid.UUID
-	logger  *slog.Logger
+	fetcher   DatasetFetcher
+	hosts     host.Repository
+	repo      Repository
+	now       func() time.Time
+	newID     func() uuid.UUID
+	logger    *slog.Logger
+	evaluator finding.Evaluator
 }
 
 func NewService(fetcher DatasetFetcher, hosts host.Repository, repo Repository, now func() time.Time, newID func() uuid.UUID, logger *slog.Logger) *Service {
@@ -97,6 +100,14 @@ func NewService(fetcher DatasetFetcher, hosts host.Repository, repo Repository, 
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Service{fetcher: fetcher, hosts: hosts, repo: repo, now: now, newID: newID, logger: logger}
+}
+
+// WithEvaluator attaches the rule pack without changing the constructor
+// signature used by the Phase 1a collection tests and callers. A nil
+// evaluator preserves collection-only behavior.
+func (s *Service) WithEvaluator(evaluator finding.Evaluator) *Service {
+	s.evaluator = evaluator
+	return s
 }
 
 // Ingest fetches one dataset's raw bytes, parses them against the sweep
@@ -236,6 +247,32 @@ func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, erro
 		reasons = append(reasons, "registry hosts absent from the sweep: "+strings.Join(missing, ", "))
 	}
 	record.Error = strings.Join(reasons, "; ")
+
+	if s.evaluator != nil {
+		input := finding.Input{DatasetID: datasetID, CollectedAt: record.ReceivedAt, Hosts: make([]finding.HostInput, 0, len(registryHosts))}
+		if record.CollectedAt != nil {
+			input.CollectedAt = *record.CollectedAt
+		}
+		for _, item := range registryHosts {
+			result, present := payload.Hosts[item.Name]
+			hostInput := finding.HostInput{Host: item, Present: present}
+			if present {
+				hostInput.Reachable = result.Reachable
+				hostInput.Checks = make(map[string]finding.CheckInput, len(result.Checks))
+				for checkName, check := range result.Checks {
+					hostInput.Checks[checkName] = finding.CheckInput{
+						Status: string(check.Status), Reason: check.Reason, Data: check.Data,
+					}
+				}
+			}
+			input.Hosts = append(input.Hosts, hostInput)
+		}
+		batch, err := s.evaluator.Evaluate(ctx, input)
+		if err != nil {
+			return record, fmt.Errorf("evaluate sweep findings: %w", err)
+		}
+		record.Evaluation = batch
+	}
 
 	if err := s.repo.Record(ctx, record); err != nil {
 		return record, err

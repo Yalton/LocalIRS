@@ -1,14 +1,14 @@
 //go:build integration
 
-// Package integration proves the collection spine end to end: a fake Paimon
-// stands in for the real service, and every other piece -- bootstrap, the
-// sweep service, the HTTP handler, and Postgres itself -- is the real code
-// from Tasks 1-10, wired the same way cmd/localirs wires it.
+// Package integration proves the collection and findings path end to end: a
+// fake Paimon stands in for the real service, and every other piece --
+// bootstrap, the sweep service, the fast rule pack, the HTTP handler, and
+// Postgres itself -- is the real code from Phase 1b, wired the same way
+// cmd/localirs wires it.
 //
-// What this test deliberately does NOT prove: that phase 1a produces
-// findings, a report, or a Kuma trigger. It proves a dataset lands in
-// Postgres exactly once and is inspectable when it doesn't parse. Nothing
-// here reads the parsed payload for anything beyond that.
+// What this test deliberately does NOT prove: report rendering, notification,
+// or a Kuma trigger. Those remain later slices; this test proves collection,
+// catch-up, finding evaluation, and idempotent delivery together.
 package integration
 
 import (
@@ -30,10 +30,12 @@ import (
 	"localirs/internal/app"
 	"localirs/internal/auth"
 	"localirs/internal/bootstrap"
+	"localirs/internal/finding"
 	"localirs/internal/host"
 	"localirs/internal/httpapi"
 	"localirs/internal/inventory"
 	"localirs/internal/paimon"
+	"localirs/internal/rules"
 	"localirs/internal/storage"
 	"localirs/internal/sweep"
 	localirssync "localirs/internal/sync"
@@ -419,7 +421,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	}
 
 	// --- Assemble the real HTTP handler on the real services. ---
-	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, nil)
+	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, nil).WithEvaluator(rules.NewService(store))
 	syncSvc := localirssync.NewService(paimonClient, sweepsSvc, store, nil)
 	syncSvc.SetSourceID(first.SourceID)
 	validator, err := auth.New("test-bearer-token")
@@ -429,6 +431,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	handler := httpapi.NewHandler(httpapi.Dependencies{
 		Auth:           validator,
 		Sweeps:         sweepsSvc,
+		Findings:       store,
 		Deliverer:      syncSvc,
 		WebhookSecret:  "", // unauthenticated delivery, the supported trusted-network mode
 		SweepIntervals: app.SweepIntervals(),
@@ -443,6 +446,18 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	datasetID := fake.putDataset(fixture)
 	if err := syncSvc.CatchUp(ctx); err != nil {
 		t.Fatalf("startup catch-up: %v", err)
+	}
+	findings, err := store.ListFindings(ctx, finding.Query{}, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("list findings after catch-up: %v", err)
+	}
+	if len(findings) != 5 {
+		t.Fatalf("findings after fixture catch-up = %d, want 5", len(findings))
+	}
+	for _, item := range findings {
+		if item.DatasetID != datasetID {
+			t.Errorf("finding %s cites dataset %s, want %s", item.FindingID, item.DatasetID, datasetID)
+		}
 	}
 
 	rec := postWebhook(t, handler, datasetID, "complete")

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"localirs/internal/auth"
+	"localirs/internal/finding"
 	"localirs/internal/sweep"
 )
 
@@ -21,8 +22,9 @@ const maxWebhookBytes int64 = 64 * 1024
 type Dependencies struct {
 	// Auth is reserved for operator-facing routes. It is deliberately separate
 	// from the Paimon webhook credential and is not used by /healthz.
-	Auth   auth.Validator
-	Sweeps *sweep.Service
+	Auth     auth.Validator
+	Sweeps   *sweep.Service
+	Findings finding.Repository
 	// Deliverer is the ordered synchronization path used in production. The
 	// direct Sweeps fallback keeps this handler usable by phase-1a callers and
 	// tests that do not need Paimon-wide recovery.
@@ -77,6 +79,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	}
 	h.mux.HandleFunc("POST /webhooks/paimon", h.handlePaimonWebhook)
 	h.mux.HandleFunc("GET /healthz", h.handleHealthz)
+	h.registerFindingRoutes()
 	return h
 }
 

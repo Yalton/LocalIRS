@@ -11,6 +11,7 @@ import (
 	"localirs/internal/host"
 	"localirs/internal/httpapi"
 	"localirs/internal/paimon"
+	"localirs/internal/rules"
 	"localirs/internal/storage"
 	"localirs/internal/sweep"
 	localirssync "localirs/internal/sync"
@@ -59,7 +60,8 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	paimonClient := paimon.NewClient(cfg.PaimonBaseURL, cfg.PaimonToken, nil)
 
 	hostsSvc := host.NewService(store, nil, nil)
-	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, logger)
+	rulesSvc := rules.NewService(store)
+	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, logger).WithEvaluator(rulesSvc)
 	syncSvc := localirssync.NewService(paimonClient, sweepsSvc, store, logger)
 
 	// cfg.AuthToken is validated non-empty by LoadConfig, so this cannot fail
@@ -73,6 +75,7 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	handler := httpapi.NewHandler(httpapi.Dependencies{
 		Auth:           validator,
 		Sweeps:         sweepsSvc,
+		Findings:       store,
 		Deliverer:      syncSvc,
 		WebhookSecret:  cfg.PaimonWebhookSecret,
 		SweepIntervals: SweepIntervals(),

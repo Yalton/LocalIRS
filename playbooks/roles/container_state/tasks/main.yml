@@ -48,7 +48,13 @@
   ansible.builtin.set_fact:
     localirs_check_container_state:
       status: unavailable
-      reason: "docker inspect failed: {{ (localirs_container_inspect.stderr | default('unknown error')) | trim }}"
+      # Trimmed-then-or, same reasoning as the other roles' unavailable
+      # reasons: a whitespace-only stderr must not survive as an empty
+      # reason after trimming. The literal "docker inspect failed: " prefix
+      # outside the expression already guarantees a non-empty reason even if
+      # stderr is empty, but the or-fallback keeps the message meaningful
+      # rather than just non-empty.
+      reason: "docker inspect failed: {{ (localirs_container_inspect.stderr | trim) or 'unknown error' }}"
   when: >-
     localirs_docker_info.rc == 0
     and (localirs_container_ids.stdout_lines | length > 0)
@@ -56,6 +62,20 @@
 
 # `.State.Health` is only present on containers with a HEALTHCHECK defined,
 # so it is read through `default('none', true)` rather than assumed present.
+#
+# When there are zero containers, the "Inspect containers" task above is
+# itself skipped by its own `when:` -- and a task skipped by `when:` still
+# registers its variable, but only as {skipped: true, changed: false}, with
+# no `.stdout` key at all. `loop:` is templated before this task's `when:`
+# is checked (loop mechanics need the full item list to iterate, regardless
+# of whether any iteration will end up running), so an unguarded
+# `localirs_container_inspect.stdout | from_json` here would raise a fatal
+# "no such attribute" error and abort the host -- silently losing
+# systemd_failed and oom_kill for it too, with no `unavailable` entry to
+# show for it -- even though this task's `when:` below would otherwise have
+# skipped it correctly. The `if/else` on rc short-circuits: `.stdout` and
+# `from_json` are never evaluated when inspect did not run or did not
+# succeed, in either the zero-containers or the inspect-failed case.
 - name: Build the list of containers
   ansible.builtin.set_fact:
     localirs_container_entries: "{{ (localirs_container_entries | default([])) + [{
@@ -65,7 +85,12 @@
         'health': (item.State.Health.Status | default('none', true)),
         'restart_count': item.RestartCount
       }] }}"
-  loop: "{{ localirs_container_inspect.stdout | from_json }}"
+  loop: >-
+    {{
+      (localirs_container_inspect.stdout | from_json)
+      if ((localirs_container_inspect.rc | default(1)) == 0)
+      else []
+    }}
   when: >-
     localirs_docker_info.rc == 0
     and (localirs_container_ids.stdout_lines | length > 0)

@@ -21,7 +21,12 @@
   ansible.builtin.set_fact:
     localirs_check_oom_kill:
       status: unavailable
-      reason: "{{ localirs_oom_journal.stderr | default('journalctl failed') | trim }}"
+      # Trim first, then `or` -- see systemd_failed's identical reasoning:
+      # `default(...)` only substitutes for undefined, not defined-but-empty,
+      # so a journalctl failure with empty stderr would otherwise produce an
+      # empty reason and sweep.Parse rejects the entire payload over one
+      # empty reason on one host.
+      reason: "{{ (localirs_oom_journal.stderr | trim) or 'journalctl failed' }}"
   when: localirs_oom_journal.rc != 0
 
 # journalctl -o json emits one JSON object per line (not a JSON array), so

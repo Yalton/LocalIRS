@@ -10,7 +10,16 @@
   ansible.builtin.set_fact:
     localirs_check_systemd_failed:
       status: unavailable
-      reason: "{{ localirs_failed_units.stderr | default('systemctl failed') | trim }}"
+      # Trim first, then `or`: `default('systemctl failed')` only substitutes
+      # for a genuinely undefined value, not a defined-but-empty string, so a
+      # command that fails with empty stderr (a missing systemctl binary is
+      # the plausible case) would otherwise produce reason: "" -- and
+      # sweep.Parse rejects the WHOLE payload when any single unavailable
+      # check has an empty reason, so one host's empty-stderr failure would
+      # take down ingestion of the entire fleet's sweep. `or` treats an
+      # empty (or, after trim, whitespace-only) string as falsy and falls
+      # through to the literal instead.
+      reason: "{{ (localirs_failed_units.stderr | trim) or 'systemctl failed' }}"
   when: localirs_failed_units.rc != 0
 
 # An empty array here is the healthy answer (no failed units), same as

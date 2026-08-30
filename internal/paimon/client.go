@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,6 +167,37 @@ type DatasetMetadata struct {
 	ID         uuid.UUID `json:"id"`
 	SourceID   uuid.UUID `json:"source_id"`
 	ReceivedAt time.Time `json:"received_at"`
+}
+
+// DatasetPage is one page of Paimon's source-filtered dataset listing. The
+// cursor is intentionally opaque here: Paimon owns its ordering and cursor
+// encoding, while LocalIRS only needs to pass the value to the next request.
+type DatasetPage struct {
+	Items      []DatasetMetadata `json:"items"`
+	NextCursor string            `json:"next_cursor"`
+}
+
+// ListDatasets lists one source's datasets newest first. Paimon's cursor is
+// opaque and stable across pages, so decoding it here would duplicate a
+// server-side ordering contract that LocalIRS does not own.
+func (c *Client) ListDatasets(ctx context.Context, sourceID uuid.UUID, cursor string, limit int) (DatasetPage, error) {
+	if sourceID == uuid.Nil {
+		return DatasetPage{}, errors.New("source ID must not be nil")
+	}
+	if limit < 1 {
+		return DatasetPage{}, errors.New("dataset list limit must be positive")
+	}
+
+	query := url.Values{}
+	query.Set("source_id", sourceID.String())
+	query.Set("limit", strconv.Itoa(limit))
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+
+	var page DatasetPage
+	err := c.do(ctx, http.MethodGet, "/api/v1/datasets?"+query.Encode(), nil, &page)
+	return page, err
 }
 
 // DatasetMetadata fetches a dataset's own metadata, notably ReceivedAt --

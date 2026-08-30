@@ -143,6 +143,80 @@ func TestDatasetMetadataDecodesTheDocumentedFields(t *testing.T) {
 	}
 }
 
+func TestListDatasetsSendsSourceCursorAndLimit(t *testing.T) {
+	sourceID := uuid.New()
+	datasetID := uuid.New()
+	cursor := "opaque-next-cursor"
+	var gotQuery map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/datasets" {
+			t.Fatalf("request = %s %s, want GET /api/v1/datasets", r.Method, r.URL.Path)
+		}
+		gotQuery = map[string]string{
+			"source_id": r.URL.Query().Get("source_id"),
+			"cursor":    r.URL.Query().Get("cursor"),
+			"limit":     r.URL.Query().Get("limit"),
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"items": [{
+				"id": "` + datasetID.String() + `",
+				"source_id": "` + sourceID.String() + `",
+				"received_at": "2026-08-30T08:00:00Z",
+				"media_type": "application/json",
+				"discovery_status": "complete"
+			}],
+			"next_cursor": "` + cursor + `"
+		}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "paimon-token", server.Client())
+	page, err := client.ListDatasets(context.Background(), sourceID, cursor, 37)
+	if err != nil {
+		t.Fatalf("list datasets: %v", err)
+	}
+	if gotQuery["source_id"] != sourceID.String() || gotQuery["cursor"] != cursor || gotQuery["limit"] != "37" {
+		t.Fatalf("query = %#v", gotQuery)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != datasetID || page.Items[0].SourceID != sourceID {
+		t.Fatalf("items = %#v", page.Items)
+	}
+	if page.NextCursor != cursor {
+		t.Fatalf("NextCursor = %q, want %q", page.NextCursor, cursor)
+	}
+}
+
+func TestListDatasetsRejectsInvalidArguments(t *testing.T) {
+	client := NewClient("http://example.test", "paimon-token", nil)
+	if _, err := client.ListDatasets(context.Background(), uuid.Nil, "", 10); err == nil {
+		t.Fatalf("a nil source ID must be rejected before making a request")
+	}
+	if _, err := client.ListDatasets(context.Background(), uuid.New(), "", 0); err == nil {
+		t.Fatalf("a non-positive limit must be rejected before making a request")
+	}
+}
+
+func TestListDatasetsAcceptsAnEmptyFinalPage(t *testing.T) {
+	sourceID := uuid.New()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("cursor") != "" {
+			t.Fatalf("final-page request unexpectedly carried a cursor: %q", r.URL.Query().Get("cursor"))
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "paimon-token", server.Client())
+	page, err := client.ListDatasets(context.Background(), sourceID, "", 100)
+	if err != nil {
+		t.Fatalf("list final page: %v", err)
+	}
+	if len(page.Items) != 0 || page.NextCursor != "" {
+		t.Fatalf("final page = %#v", page)
+	}
+}
+
 func TestAnUnexpectedStatusIsReportedWithItsCode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

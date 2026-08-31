@@ -116,6 +116,7 @@ def fetch_endpoint(
     config_path: str | None = None
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as config_file:
+            config_path = config_file.name
             os.fchmod(config_file.fileno(), 0o600)
             config_file.write("silent\n")
             config_file.write("fail\n")
@@ -124,7 +125,6 @@ def fetch_endpoint(
             config_file.write(f"cacert = {json.dumps(ca_file)}\n")
             config_file.write(f'header = {json.dumps(f"Authorization: PVEAPIToken={token_id}={token_secret}")}\n')
             config_file.write(f"url = {json.dumps(url)}\n")
-            config_path = config_file.name
         result = subprocess.run(
             ["curl", "--config", config_path],
             check=False,
@@ -241,11 +241,14 @@ def parse_schedule_window(schedule: str) -> int | None:
         if not separator:
             time_values.add(start_minute)
             continue
-        interval_minutes = coerce_int(repeat_every)
-        if interval_minutes is None or interval_minutes <= 0:
+        if ":" not in base_time:
             return None
+        interval_minutes = coerce_int(repeat_every)
+        if interval_minutes is None or interval_minutes <= 0 or interval_minutes >= 60:
+            return None
+        next_hour = ((start_minute // 60) + 1) * 60
         minute = start_minute
-        while minute < 24 * 60:
+        while minute < next_hour:
             time_values.add(minute)
             minute += interval_minutes
 

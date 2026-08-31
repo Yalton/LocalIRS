@@ -445,6 +445,7 @@ PY
     assert_not_contains "$stderr_file" "$token_id" "proxmox helper leaked the token id to stderr"
     assert_not_contains "$stderr_file" "$token_secret" "proxmox helper leaked the token secret to stderr"
     assert_not_contains "$stderr_file" "secret-http-stderr" "proxmox helper leaked a raw HTTP error to stderr"
+    assert_not_contains "$cmdline_file" "$token_id" "proxmox helper leaked the token id into curl argv"
     assert_not_contains "$cmdline_file" "$token_secret" "proxmox helper leaked the token secret into curl argv"
     assert_not_contains "$log_file" "$token_id" "fake curl log captured the token id"
     assert_not_contains "$log_file" "$token_secret" "fake curl log captured the token secret"
@@ -652,7 +653,7 @@ if backup["databox"] != {
         "vmid": 205,
         "node": "nexus",
         "last_success_at": "2026-08-30T19:00:00Z",
-        "expected_within_seconds": 36900,
+        "expected_within_seconds": 90900,
     },
 }:
     raise SystemExit(f"databox repeat schedule mismatch: {backup['databox']!r}")
@@ -675,6 +676,92 @@ PY
 
     assert_not_contains "$stdout_file" "controller-secret" "schedule test leaked the token secret to stdout"
     assert_not_contains "$stderr_file" "controller-secret" "schedule test leaked the token secret to stderr"
+}
+
+run_config_write_cleanup_test() {
+    test_dir="$workdir/config-write-cleanup"
+    config_dir="$test_dir/config"
+
+    mkdir -p "$config_dir"
+
+    /usr/bin/python3 - "$helper" "$config_dir" <<'PY'
+import importlib.util
+import sys
+import tempfile
+from pathlib import Path
+
+helper_path = Path(sys.argv[1])
+config_dir = Path(sys.argv[2])
+
+spec = importlib.util.spec_from_file_location("localirs_proxmox_slow", helper_path)
+module = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(module)
+
+real_named_temporary_file = tempfile.NamedTemporaryFile
+created_paths = []
+
+
+class FailingConfigFile:
+    def __init__(self, wrapped):
+        self._wrapped = wrapped
+        self.name = wrapped.name
+        self._write_count = 0
+
+    def __enter__(self):
+        self._wrapped.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return self._wrapped.__exit__(exc_type, exc, tb)
+
+    def fileno(self):
+        return self._wrapped.fileno()
+
+    def write(self, data):
+        self._write_count += 1
+        if self._write_count == 7:
+            raise OSError("simulated curl config write failure")
+        return self._wrapped.write(data)
+
+
+def failing_named_temporary_file(*args, **kwargs):
+    wrapped = real_named_temporary_file(*args, dir=config_dir, **kwargs)
+    created_paths.append(Path(wrapped.name))
+    return FailingConfigFile(wrapped)
+
+
+def unexpected_subprocess_run(*args, **kwargs):
+    raise AssertionError("curl should not run when config creation fails")
+
+
+module.tempfile.NamedTemporaryFile = failing_named_temporary_file
+module.subprocess.run = unexpected_subprocess_run
+
+try:
+    module.fetch_endpoint(
+        api_url="https://pve.example/api2/json",
+        token_id="localirs@pam!readonly",
+        token_secret="controller-secret",
+        ca_file="/tmp/proxmox-ca.pem",
+        timeout_seconds=30,
+        connect_timeout_seconds=5,
+        path="/cluster/resources",
+        query={"type": "vm"},
+        unavailable_reason=module.VMID_MAPPING_UNAVAILABLE,
+    )
+except module.EndpointUnavailable:
+    pass
+else:
+    raise SystemExit("expected EndpointUnavailable from simulated config write failure")
+
+if len(created_paths) != 1:
+    raise SystemExit(f"expected one temporary curl config, saw {len(created_paths)}")
+
+leftovers = [str(path) for path in created_paths if path.exists()]
+if leftovers:
+    raise SystemExit(f"temporary curl config leaked after write failure: {leftovers}")
+PY
 }
 
 write_paginated_history_fixtures() {
@@ -784,6 +871,7 @@ run_success_test
 run_invalid_json_test
 run_http_failure_test
 run_schedule_and_disabled_test
+run_config_write_cleanup_test
 run_paginated_history_test
 /usr/bin/python3 - "$helper" <<'PY'
 from pathlib import Path

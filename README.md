@@ -286,10 +286,13 @@ is validated as a separate integration artifact.
 
 `playbooks/inventory.yml` is the single source of truth for both what
 Ansible targets and what `LOCALIRS_INVENTORY_PATH` reconciles into the host
-registry. The offline `pi-one` and `pi-two` hosts, and the out-of-scope
-Proxmox host `proxlink`, are intentionally absent from this production
-inventory. They may still appear in test fixtures that exercise unreachable or
-unknown-node behavior. Every listed host is an active sweep target.
+registry. The offline `pi-one`, `pi-two`, `devbox`, `kasm`, and `proxbox`
+hosts, plus the out-of-scope Proxmox hosts `proxlink`, `godmachine`, and
+`nexus`, are intentionally absent from this production inventory. They may
+still appear in test fixtures that exercise unreachable or unknown-node
+behavior. `truenas` remains listed as an in-scope host, but its OpenBSD-specific
+collector is pending; both sweep playbooks skip their Linux host-local roles
+there and publish explained `unavailable` checks until that collector exists.
 
 ## Slow sweep operations contract
 

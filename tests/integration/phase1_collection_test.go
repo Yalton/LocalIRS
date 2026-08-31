@@ -524,15 +524,15 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list findings after catch-up: %v", err)
 	}
-	if len(findings) != 5 {
-		t.Fatalf("findings after fixture catch-up = %d, want 5 current findings after lifecycle collapse", len(findings))
+	if len(findings) != 8 {
+		t.Fatalf("findings after fixture catch-up = %d, want 8 current findings after lifecycle collapse", len(findings))
 	}
 	datasetsSeen := map[uuid.UUID]bool{}
 	for _, item := range findings {
 		datasetsSeen[item.DatasetID] = true
 	}
-	if len(datasetsSeen) != 1 {
-		t.Fatalf("findings cite %d datasets, want 1 current dataset after lifecycle collapse", len(datasetsSeen))
+	if len(datasetsSeen) != 2 {
+		t.Fatalf("findings cite %d datasets, want 2 current datasets after lifecycle collapse", len(datasetsSeen))
 	}
 
 	var caughtUpSweeps int
@@ -751,14 +751,13 @@ func TestPhase1CollectionSlowFixtureFindingsLinkToTheirDataset(t *testing.T) {
 	}
 
 	wantCounts := map[string]int{
-		finding.CheckOSEOL:              1,
-		finding.CheckSecurityUpdates:    3,
-		finding.CheckRebootRequired:     1,
-		finding.CheckImageStale:         1,
-		finding.CheckImageCVE:           2,
+		finding.CheckOSEOL:              2,
+		finding.CheckSecurityUpdates:    4,
+		finding.CheckRebootRequired:     2,
+		finding.CheckImageStale:         2,
+		finding.CheckImageCVE:           3,
 		finding.CheckProxmoxBackupStale: 1,
-		finding.CheckProxmoxStorage:     1,
-		finding.CheckZpoolHealth:        2,
+		finding.CheckZpoolHealth:        1,
 	}
 	if len(counts) != len(wantCounts) {
 		t.Fatalf("slow finding checks = %#v, want %#v", counts, wantCounts)
@@ -768,8 +767,8 @@ func TestPhase1CollectionSlowFixtureFindingsLinkToTheirDataset(t *testing.T) {
 			t.Fatalf("slow finding count for %s = %d, want %d (len=%d counts=%#v)", check, counts[check], want, len(findings), counts)
 		}
 	}
-	if len(findings) != 12 {
-		t.Fatalf("slow fixture findings = %d, want 12 (counts %#v)", len(findings), counts)
+	if len(findings) != 15 {
+		t.Fatalf("slow fixture findings = %d, want 15 (counts %#v)", len(findings), counts)
 	}
 
 	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)

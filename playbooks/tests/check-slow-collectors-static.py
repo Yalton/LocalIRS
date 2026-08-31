@@ -13,6 +13,7 @@ PLAYBOOK = ROOT / "playbooks/tests/slow_sweep_compat.yml"
 ASSEMBLY_INVENTORY = ROOT / "playbooks/tests/inventory-slow-compat.yml"
 ASSEMBLY_PLAYBOOK = ROOT / "playbooks/tests/slow_sweep_assembly_compat.yml"
 ASSEMBLY_RUNNER = ROOT / "playbooks/tests/run-slow-assembly-compat.sh"
+FAST_SWEEP = ROOT / "playbooks/fast_sweep.yml"
 SLOW_SWEEP = ROOT / "playbooks/slow_sweep.yml"
 INVENTORY = ROOT / "playbooks/inventory.yml"
 SLOW_FIXTURE = ROOT / "testdata/sweep-slow-fixture.json"
@@ -35,6 +36,7 @@ HARNESS_TEXT = (ROOT / "playbooks/tests/run-image-controller-fake-tool-tests.sh"
 PROXMOX_HARNESS_TEXT = (ROOT / "playbooks/tests/run-proxmox-controller-fake-api-tests.sh").read_text()
 
 COMPAT_TEXT = PLAYBOOK.read_text()
+FAST_SWEEP_TEXT = FAST_SWEEP.read_text()
 SLOW_SWEEP_TEXT = SLOW_SWEEP.read_text()
 
 
@@ -224,6 +226,9 @@ def main() -> None:
     require('"exclude":"205,206,207"' in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing exclude-string coverage")
     require("backup-history-500.json" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing paginated backup-history coverage")
     slow_text = SLOW_SWEEP.read_text()
+    require("OpenBSD fast collector pending" in FAST_SWEEP_TEXT, "fast_sweep.yml missing the pending OpenBSD collector guard")
+    require("OpenBSD slow collector pending" in slow_text, "slow_sweep.yml missing the pending OpenBSD collector guard")
+    require("localirs_platform" in FAST_SWEEP_TEXT and "localirs_platform" in slow_text, "platform guards are missing from a sweep playbook")
     require("ignore_unreachable: true" in slow_text, "slow_sweep.yml missing ignore_unreachable")
     require("groups['all']" in slow_text, "slow_sweep.yml must assemble from groups['all']")
     require("localirs.sweep.v1" in slow_text, "slow_sweep.yml missing payload schema")
@@ -273,6 +278,9 @@ def main() -> None:
     inventory_hosts: list[str] = []
     children = (((inventory.get("all") or {}).get("children")) or {})
     require(isinstance(children, dict) and children, "inventory.yml missing all.children")
+    guests = children.get("guests") or {}
+    truenas = (guests.get("hosts") or {}).get("truenas") if isinstance(guests, dict) else None
+    require(isinstance(truenas, dict) and truenas.get("localirs_platform") == "openbsd", "inventory.yml must mark truenas as openbsd")
     for group in children.values():
         if not isinstance(group, dict):
             continue

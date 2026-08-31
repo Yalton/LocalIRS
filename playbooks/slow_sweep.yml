@@ -46,6 +46,27 @@
             localirs_check_reboot_required: "{{ localirs_check_reboot_required | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
             localirs_image_inventory: "{{ localirs_image_inventory | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
             localirs_check_zpool_health: "{{ localirs_check_zpool_health | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+      when: (localirs_platform | default('linux') | lower) != 'openbsd'
+
+    - name: Report slow checks unavailable for the pending OpenBSD collector
+      become: false
+      ansible.builtin.set_fact:
+        localirs_check_os_eol:
+          status: unavailable
+          reason: "OpenBSD slow collector pending"
+        localirs_check_security_updates:
+          status: unavailable
+          reason: "OpenBSD slow collector pending"
+        localirs_check_reboot_required:
+          status: unavailable
+          reason: "OpenBSD slow collector pending"
+        localirs_image_inventory:
+          status: unavailable
+          reason: "OpenBSD slow collector pending"
+        localirs_check_zpool_health:
+          status: unavailable
+          reason: "OpenBSD slow collector pending"
+      when: (localirs_platform | default('linux') | lower) == 'openbsd'
 
 - name: Assemble the slow sweep document
   hosts: localhost

@@ -151,7 +151,7 @@ func TestTheCommittedInventoryParses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse committed inventory: %v", err)
 	}
-	if len(entries) != 17 {
-		t.Fatalf("expected 17 swept hosts (14 guests, 3 nodes), got %d", len(entries))
+	if len(entries) != 12 {
+		t.Fatalf("expected 12 swept hosts (12 guests, no nodes), got %d", len(entries))
 	}
 }

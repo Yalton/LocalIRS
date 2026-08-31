@@ -148,7 +148,7 @@ write_payload() {
     payload_file="$1"
 
     cat <<'EOF' > "$payload_file"
-{"schema":"localirs.sweep.v1","sweep":"slow","hosts":{"serviceStore":{"reachable":true,"checks":{}},"flowController":{"reachable":true,"checks":{}},"databox":{"reachable":true,"checks":{}},"mediabox":{"reachable":true,"checks":{}},"securityMonitoring":{"reachable":true,"checks":{}},"truenas":{"reachable":true,"checks":{}},"botbox":{"reachable":true,"checks":{}},"gameServers":{"reachable":true,"checks":{}},"webBox":{"reachable":true,"checks":{}},"mlbox":{"reachable":true,"checks":{}},"ansibleBox":{"reachable":true,"checks":{}},"kasm":{"reachable":true,"checks":{}},"devbox":{"reachable":true,"checks":{}},"LLCBox":{"reachable":true,"checks":{}},"godmachine":{"reachable":true,"checks":{}},"nexus":{"reachable":true,"checks":{}},"proxbox":{"reachable":true,"checks":{}},"proxlink":{"reachable":true,"checks":{}},"pi-one":{"reachable":true,"checks":{}},"pi-two":{"reachable":true,"checks":{}}}}
+{"schema":"localirs.sweep.v1","sweep":"slow","hosts":{"serviceStore":{"reachable":true,"checks":{}},"flowController":{"reachable":true,"checks":{}},"databox":{"reachable":true,"checks":{}},"mediabox":{"reachable":true,"checks":{}},"securityMonitoring":{"reachable":true,"checks":{}},"truenas":{"reachable":true,"checks":{}},"botbox":{"reachable":true,"checks":{}},"gameServers":{"reachable":true,"checks":{}},"webBox":{"reachable":true,"checks":{}},"mlbox":{"reachable":true,"checks":{}},"ansibleBox":{"reachable":true,"checks":{}},"LLCBox":{"reachable":true,"checks":{}}}}
 EOF
 }
 
@@ -395,8 +395,8 @@ run_wrapper_tests() {
     stderr_file="$wrapper_dir/stderr.txt"
     env_file="$wrapper_dir/slow.env"
     insecure_env="$wrapper_dir/slow-insecure.env"
-    expected_hosts="serviceStore flowController databox mediabox securityMonitoring truenas botbox gameServers webBox mlbox ansibleBox kasm devbox LLCBox godmachine nexus proxbox proxlink pi-one pi-two"
-    expected_host_count=20
+    expected_hosts="serviceStore flowController databox mediabox securityMonitoring truenas botbox gameServers webBox mlbox ansibleBox LLCBox"
+    expected_host_count=12
 
     mkdir -p "$bin_dir"
     write_fake_ansible "$bin_dir"

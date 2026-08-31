@@ -17,7 +17,7 @@ func TestValidateSlowCompatPayloadAcceptsUnknownNodeStorageEvidenceAndRequiresWi
 		t.Fatalf("parse fixture: %v", err)
 	}
 
-	host := payload.Hosts["godmachine"]
+	host := payload.Hosts["serviceStore"]
 	host.Checks["proxmox_storage"] = CheckResult{
 		Status: StatusOK,
 		Data: json.RawMessage(`{
@@ -30,7 +30,7 @@ func TestValidateSlowCompatPayloadAcceptsUnknownNodeStorageEvidenceAndRequiresWi
 			]
 		}`),
 	}
-	payload.Hosts["godmachine"] = host
+	payload.Hosts["serviceStore"] = host
 
 	mutated, err := json.Marshal(payload)
 	if err != nil {

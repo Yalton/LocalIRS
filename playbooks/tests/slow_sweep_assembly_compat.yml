@@ -151,6 +151,7 @@
     localirs_slow_compat_expected_hosts:
       - flowController
       - godmachine
+      - openbsd_compat
       - pi-one
       - proxbox
       - serviceStore
@@ -194,6 +195,12 @@
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_stale.data.applicable
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_cve.data.applicable
           - localirs_slow_compat_payload.hosts.truenas.checks.zpool_health.data.applicable
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.os_eol.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.security_updates.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.reboot_required.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.image_stale.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.image_cve.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.zpool_health.status == "unavailable"
           - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.datastores | length == 1
           - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.datastores[0].node == "godmachine"
           - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.datastores[0].storage == "store-84"
@@ -213,6 +220,7 @@
         - serviceStore
         - flowController
         - truenas
+        - openbsd_compat
         - godmachine
         - proxbox
         - pi-one

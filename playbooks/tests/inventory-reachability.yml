@@ -8,3 +8,6 @@ all:
     test_unreachable:
       ansible_host: 127.0.0.1
       ansible_port: 1
+    test_openbsd:
+      ansible_connection: local
+      localirs_platform: openbsd

@@ -154,6 +154,75 @@ func TestEvaluateMalformedCheckKeepsOtherChecksRunning(t *testing.T) {
 	}
 }
 
+func TestEvaluateDispatchesBySweepWithoutCrossPackBlindSpots(t *testing.T) {
+	slowHostID := uuid.MustParse("30000000-0000-0000-0000-000000000001")
+	fastHostID := uuid.MustParse("30000000-0000-0000-0000-000000000002")
+	legacyHostID := uuid.MustParse("30000000-0000-0000-0000-000000000003")
+
+	t.Run("slow input does not receive fast missing check observations", func(t *testing.T) {
+		batch := Evaluate(finding.Input{
+			Sweep:       "slow",
+			CollectedAt: slowCollectedAt,
+			Hosts:       []finding.HostInput{reachableHost(slowHostID, "slowbox", healthySlowChecks("debian", "12", "2028-06-10"))},
+		})
+		if len(batch.Observations) != 0 {
+			t.Fatalf("slow sweep must not inherit fast blind spots: %#v", batch.Observations)
+		}
+		if got := coverageKeys(batch); !reflect.DeepEqual(got, slowCoveragePairs(slowHostID)) {
+			t.Fatalf("coverage = %v, want %v", got, slowCoveragePairs(slowHostID))
+		}
+	})
+
+	t.Run("fast input does not receive slow missing check observations", func(t *testing.T) {
+		batch := Evaluate(finding.Input{Sweep: "fast", Hosts: []finding.HostInput{reachableHost(fastHostID, "fastbox", map[string]finding.CheckInput{
+			finding.CheckDiskPressure:   check(finding.StatusOK, `[]`, ""),
+			finding.CheckContainerState: check(finding.StatusOK, `[]`, ""),
+			finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
+			finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+		})}})
+		if len(batch.Observations) != 0 {
+			t.Fatalf("fast sweep must stay isolated from slow blind spots: %#v", batch.Observations)
+		}
+		wantCoverage := []string{
+			fastHostID.String() + "|" + finding.CheckHostUnreachable,
+			fastHostID.String() + "|" + finding.CheckDiskPressure,
+			fastHostID.String() + "|" + finding.CheckContainerState,
+			fastHostID.String() + "|" + finding.CheckSystemdFailed,
+			fastHostID.String() + "|" + finding.CheckOOMKill,
+		}
+		sort.Strings(wantCoverage)
+		if got := coverageKeys(batch); !reflect.DeepEqual(got, wantCoverage) {
+			t.Fatalf("coverage = %v, want %v", got, wantCoverage)
+		}
+	})
+
+	t.Run("empty sweep retains the existing fast behavior", func(t *testing.T) {
+		batch := Evaluate(finding.Input{Sweep: "", Hosts: []finding.HostInput{reachableHost(legacyHostID, "legacybox", map[string]finding.CheckInput{
+			finding.CheckDiskPressure:   check(finding.StatusOK, `[{"mount":"/","pct":85,"inode_pct":84}]`, ""),
+			finding.CheckContainerState: check(finding.StatusOK, `[]`, ""),
+			finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
+			finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+		})}})
+		wantObservations := []string{
+			finding.CheckDiskPressure + "|/|" + finding.SeverityWarning,
+		}
+		if got := observationKeys(batch); !reflect.DeepEqual(got, wantObservations) {
+			t.Fatalf("observations = %v, want %v", got, wantObservations)
+		}
+		wantCoverage := []string{
+			legacyHostID.String() + "|" + finding.CheckHostUnreachable,
+			legacyHostID.String() + "|" + finding.CheckDiskPressure,
+			legacyHostID.String() + "|" + finding.CheckContainerState,
+			legacyHostID.String() + "|" + finding.CheckSystemdFailed,
+			legacyHostID.String() + "|" + finding.CheckOOMKill,
+		}
+		sort.Strings(wantCoverage)
+		if got := coverageKeys(batch); !reflect.DeepEqual(got, wantCoverage) {
+			t.Fatalf("coverage = %v, want %v", got, wantCoverage)
+		}
+	})
+}
+
 type fakeStateRepository struct {
 	counts map[uuid.UUID]map[string]int
 	err    error

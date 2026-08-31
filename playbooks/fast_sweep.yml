@@ -11,16 +11,53 @@
   # One unreachable or failing host must not end the sweep for the other
   # twenty. Unreachable hosts are recorded as such in the document (see the
   # assembly play below), which is what lets the audit distinguish "down"
-  # from "not asked". Individual command failures inside a role never reach
-  # this level at all -- every role task sets failed_when: false and turns a
-  # nonzero rc into an `unavailable` check instead.
+  # from "not asked". Individual command failures inside a role set
+  # `failed_when: false` and turn a nonzero rc into an `unavailable` check;
+  # the block rescue below covers the separate failure mode where Ansible
+  # cannot start a privileged command at all (for example, missing sudo).
   ignore_unreachable: true
   any_errors_fatal: false
-  roles:
-    - disk_pressure
-    - container_state
-    - systemd_failed
-    - oom_kill
+  pre_tasks:
+    - name: Probe the Ansible connection without privilege escalation
+      become: false
+      ansible.builtin.command:
+        argv: [/bin/true]
+      register: localirs_connection_probe
+      changed_when: false
+      failed_when: false
+  tasks:
+    - name: Run privileged fast checks
+      block:
+        - name: Run disk pressure check
+          ansible.builtin.include_role:
+            name: disk_pressure
+
+        - name: Run container state check
+          ansible.builtin.include_role:
+            name: container_state
+
+        - name: Run failed systemd unit check
+          ansible.builtin.include_role:
+            name: systemd_failed
+
+        - name: Run OOM kill check
+          ansible.builtin.include_role:
+            name: oom_kill
+      rescue:
+        # A become failure occurs before the role task can produce its
+        # registered result, so failed_when cannot turn it into an
+        # unavailable check. Rescue it once at the role boundary, preserve any
+        # checks that completed before a later failure, and never try to
+        # become again while writing the fallback facts.
+        - name: Report checks unavailable after privileged collection failed
+          become: false
+          vars:
+            localirs_fast_failure_reason: "{{ (ansible_failed_result.msg | default('') | trim) or (ansible_failed_result.module_stderr | default('') | trim) or 'privileged fast checks failed' }}"
+          ansible.builtin.set_fact:
+            localirs_check_disk_pressure: "{{ localirs_check_disk_pressure | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
+            localirs_check_container_state: "{{ localirs_check_container_state | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
+            localirs_check_systemd_failed: "{{ localirs_check_systemd_failed | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
+            localirs_check_oom_kill: "{{ localirs_check_oom_kill | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
 
 - name: Assemble the sweep document
   hosts: localhost
@@ -53,21 +90,24 @@
         localirs_hosts: "{{ (localirs_hosts | default({})) | combine({ item: {'reachable': false, 'checks': {}} }) }}"
       loop: "{{ localirs_target_hosts }}"
 
-    # A host is reachable, for this document's purposes, exactly when at
-    # least one of its four check facts got set -- which only happens if the
-    # "Collect fast checks" play actually ran a role task on it. There is no
-    # other signal to read here: ignore_unreachable swallows the failure at
-    # the play level, so this fact-presence check is the only place that
-    # information survives into the second play.
+    # `ignore_unreachable` lets later role tasks run after an SSH failure, and
+    # their unavailable branches can therefore set check facts on a host that
+    # never connected. Use the non-privileged connection probe's explicit
+    # `unreachable` marker as the connection signal, while still treating a
+    # connected host with a failed command or failed sudo as reachable.
     - name: Mark a host reachable once it produced at least one check fact
       ansible.builtin.set_fact:
         localirs_hosts: "{{ localirs_hosts | combine({ item: {'reachable': true} }, recursive=true) }}"
       loop: "{{ localirs_target_hosts }}"
       when: >-
+        (hostvars[item]['localirs_connection_probe'] | default({}) | length > 0)
+        and not ((hostvars[item]['localirs_connection_probe'] | default({})).unreachable | default(false) | bool)
+        and (
         hostvars[item]['localirs_check_disk_pressure'] is defined
         or hostvars[item]['localirs_check_container_state'] is defined
         or hostvars[item]['localirs_check_systemd_failed'] is defined
         or hostvars[item]['localirs_check_oom_kill'] is defined
+        )
 
     # Fold in whichever check facts each reachable host actually produced.
     # `product` walks every (host, check_name) pair in one flat loop --
@@ -81,7 +121,9 @@
       ansible.builtin.set_fact:
         localirs_hosts: "{{ localirs_hosts | combine({ item.0: {'checks': {item.1: hostvars[item.0]['localirs_check_' + item.1]}} }, recursive=true) }}"
       loop: "{{ localirs_target_hosts | product(localirs_check_names) | list }}"
-      when: hostvars[item.0]['localirs_check_' + item.1] is defined
+      when: >-
+        hostvars[item.0]['localirs_check_' + item.1] is defined
+        and (localirs_hosts[item.0].reachable | default(false) | bool)
 
     # No timestamp anywhere in this document. Paimon's ingestion time is
     # authoritative, and a timestamp here would change on every sweep and

@@ -1,0 +1,59 @@
+---
+- name: Verify disk_pressure preserves comma-bearing command arguments
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-disk-pressure-test
+  environment:
+    PATH: "{{ fixture_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  tasks:
+    - name: Isolate the fake disk commands
+      block:
+        - name: Create the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a findmnt JSON fixture
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              if [ "$#" -ne 4 ] || [ "$1" != "-J" ] || [ "$2" != "-l" ] || [ "$3" != "-o" ] || [ "$4" != "TARGET,USE%" ]; then
+                printf '%s\n' 'findmnt received an incorrectly split output list' >&2
+                exit 1
+              fi
+              printf '%s\n' '{"filesystems":[{"target":"/","use%":"42%"}]}'
+            dest: "{{ fixture_dir }}/findmnt"
+            mode: "0700"
+
+        - name: Provide a df inode fixture
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              if [ "$#" -ne 1 ] || [ "$1" != "--output=target,ipcent" ]; then
+                printf '%s\n' 'df: ipcent: No such file or directory' >&2
+                exit 1
+              fi
+              printf 'Mounted on IUse%%\n/ 7%%\n'
+            dest: "{{ fixture_dir }}/df"
+            mode: "0700"
+
+        - name: Run disk_pressure against the command fixtures
+          ansible.builtin.include_role:
+            name: disk_pressure
+
+        - name: Assert both usage sources reached the role contract
+          ansible.builtin.assert:
+            that:
+              - localirs_check_disk_pressure.status == "ok"
+              - localirs_check_disk_pressure.data | length == 1
+              - localirs_check_disk_pressure.data[0].mount == "/"
+              - localirs_check_disk_pressure.data[0].pct == 42
+              - localirs_check_disk_pressure.data[0].inode_pct == 7
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent

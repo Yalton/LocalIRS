@@ -1,7 +1,11 @@
 ---
 - name: Collect failed units
   ansible.builtin.command:
-    argv: [systemctl, list-units, --state=failed, --output=json, --no-pager]
+    # systemd 245 advertises json as an output mode but still renders the
+    # list-units action as a table. The no-legend/plain form is stable across
+    # both that fleet version and newer systemd releases, and the first column
+    # is all LocalIRS needs from each failed unit.
+    argv: [systemctl, list-units, --state=failed, --no-legend, --no-pager, --plain, --full]
   register: localirs_failed_units
   changed_when: false
   failed_when: false
@@ -27,16 +31,24 @@
       reason: "{{ (localirs_failed_units.stderr | default('') | trim) or 'systemctl failed' }}"
   when: (localirs_failed_units.rc | default(1)) != 0
 
-# An empty array here is the healthy answer (no failed units), same as
-# oom_kill -- it is `status: ok` with `data: []`, never conflated with the
-# unavailable branch above. `.rc` is read through `| default(1)` here too:
-# a `become` failure on "Collect failed units" leaves no `rc` at all, and
-# treating that as failure (rather than raising a template error) is what
-# routes the host into the `unavailable` branch above instead of aborting
-# the whole host and losing every other check.
+# Normalize the first whitespace-delimited column into the small JSON shape
+# consumed by the rules package. An empty stdout is the healthy answer (no
+# failed units), just like oom_kill's empty event list. `.rc` is read through
+# `| default(1)` here too: a `become` failure on "Collect failed units" leaves
+# no `rc` at all, and treating that as failure (rather than raising a template
+# error) is what routes the host into the `unavailable` branch above instead
+# of aborting the whole host and losing every other check.
+- name: Build the list of failed unit entries
+  ansible.builtin.set_fact:
+    localirs_failed_entries: "{{ (localirs_failed_entries | default([])) + [{'unit': (item | regex_replace('^\\s*([^\\s]+).*$', '\\1'))}] }}"
+  loop: "{{ localirs_failed_units.stdout_lines | default([]) }}"
+  when:
+    - (localirs_failed_units.rc | default(1)) == 0
+    - item | trim | length > 0
+
 - name: Report systemd_failed
   ansible.builtin.set_fact:
     localirs_check_systemd_failed:
       status: ok
-      data: "{{ localirs_failed_units.stdout | from_json }}"
+      data: "{{ localirs_failed_entries | default([]) }}"
   when: (localirs_failed_units.rc | default(1)) == 0

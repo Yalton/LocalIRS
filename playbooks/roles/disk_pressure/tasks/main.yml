@@ -13,7 +13,7 @@
 # every nested entry -- confirmed by running both forms and diffing shape.
 - name: Collect block usage
   ansible.builtin.command:
-    argv: [findmnt, -J, -l, -o, TARGET,USE%]
+    argv: [findmnt, -J, -l, -o, "TARGET,USE%"]
   register: localirs_findmnt
   changed_when: false
   failed_when: false
@@ -23,7 +23,7 @@
 # `df -i --output=target,ipcent` directly.
 - name: Collect inode usage
   ansible.builtin.command:
-    argv: [df, --output=target,ipcent]
+    argv: [df, "--output=target,ipcent"]
   register: localirs_df_inodes
   changed_when: false
   failed_when: false

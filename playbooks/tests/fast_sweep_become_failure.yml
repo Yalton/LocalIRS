@@ -1,0 +1,55 @@
+---
+- name: Install a deterministic failing become command for the regression test
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Provide the failing become executable
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          rm -f /tmp/localirs-fail-become
+          printf '%s\n' 'sudo: a password is required' >&2
+          exit 1
+        dest: /tmp/localirs-fail-become
+        mode: "0700"
+
+- name: Run the production fast sweep against a connected host without sudo
+  ansible.builtin.import_playbook: ../fast_sweep.yml
+  vars:
+    localirs_sweep: fast
+    localirs_output: /tmp/localirs-become-failure.json
+
+- name: Verify a become failure becomes unavailable checks
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Assert the host remains reachable with four explained blind spots
+      block:
+        - name: Read the emitted sweep document
+          ansible.builtin.slurp:
+            src: /tmp/localirs-become-failure.json
+          register: localirs_payload_file
+
+        - name: Assert the host remains reachable with four explained blind spots
+          vars:
+            localirs_payload: "{{ localirs_payload_file.content | b64decode | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - localirs_hosts.test_become_failure.reachable | bool
+              - localirs_hosts.test_become_failure.checks | length == 4
+              - localirs_hosts.test_become_failure.checks.disk_pressure.status == "unavailable"
+              - localirs_hosts.test_become_failure.checks.container_state.status == "unavailable"
+              - localirs_hosts.test_become_failure.checks.systemd_failed.status == "unavailable"
+              - localirs_hosts.test_become_failure.checks.oom_kill.status == "unavailable"
+              - localirs_hosts.test_become_failure.checks.disk_pressure.reason | length > 0
+              - localirs_payload.schema == "localirs.sweep.v1"
+              - localirs_payload.sweep == "fast"
+              - localirs_payload.hosts | length == 1
+              - localirs_payload.hosts.test_become_failure.checks | length == 4
+      always:
+        - name: Remove the failing become executable
+          ansible.builtin.file:
+            path: /tmp/localirs-fail-become
+            state: absent

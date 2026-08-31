@@ -5,6 +5,8 @@
 # debian-template (300) is deliberately absent: it is a template, not a running
 # guest, so nothing sweeps it and its absence must never look like a failure.
 all:
+  vars:
+    ansible_user: ansible_admin
   children:
     guests:
       hosts:

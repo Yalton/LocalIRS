@@ -1,0 +1,29 @@
+---
+- name: Run the production fast sweep for the reachability regression test
+  ansible.builtin.import_playbook: ../fast_sweep.yml
+  vars:
+    localirs_sweep: fast
+    localirs_output: /tmp/localirs-reachability.json
+
+- name: Verify unreachable hosts remain unreachable in the assembled document
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read the emitted sweep document
+      ansible.builtin.slurp:
+        src: /tmp/localirs-reachability.json
+      register: localirs_payload_file
+
+    - name: Assert the failed SSH host has no check coverage
+      vars:
+        localirs_payload: "{{ localirs_payload_file.content | b64decode | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - not (localirs_hosts.test_unreachable.reachable | bool)
+          - localirs_hosts.test_unreachable.checks | length == 0
+          - localirs_payload.schema == "localirs.sweep.v1"
+          - localirs_payload.sweep == "fast"
+          - localirs_payload.hosts | length == 2
+          - not (localirs_payload.hosts.test_unreachable.reachable | bool)
+          - localirs_payload.hosts.test_unreachable.checks | length == 0

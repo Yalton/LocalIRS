@@ -1,0 +1,41 @@
+---
+- name: Verify systemd_failed accepts legacy systemctl output
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-systemd-failed-test
+  environment:
+    PATH: "{{ fixture_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  tasks:
+    - name: Isolate the fake systemctl command
+      block:
+        - name: Create the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a legacy systemctl table
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              printf '%s\n' 'postfix@-.service loaded failed failed Postfix Mail Transport Agent (instance -)'
+            dest: "{{ fixture_dir }}/systemctl"
+            mode: "0700"
+
+        - name: Run systemd_failed against the legacy output
+          ansible.builtin.include_role:
+            name: systemd_failed
+
+        - name: Assert the failed unit is normalized to the sweep contract
+          ansible.builtin.assert:
+            that:
+              - localirs_check_systemd_failed.status == "ok"
+              - localirs_check_systemd_failed.data | length == 1
+              - localirs_check_systemd_failed.data[0].unit == "postfix@-.service"
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent

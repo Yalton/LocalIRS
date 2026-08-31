@@ -268,21 +268,23 @@ collapsing a large critical set into a fleet event remains reporting work.
 ## Playbooks and the fleet inventory
 
 `playbooks/fast_sweep.yml` and its four roles (`disk_pressure`,
-`container_state`, `systemd_failed`, `oom_kill`) exist and are committed, but
-**they have never been executed.** No environment available while writing
-them has Ansible installed. The first gate they need to pass, on
-`ansibleBox` or wherever they will actually run, is:
+`container_state`, `systemd_failed`, `oom_kill`) exist and are committed. They
+were first executed against the real fleet from `ansibleBox` on 2026-08-30;
+the syntax check and fast-sweep payload gate passed there. The first gate they
+need to pass after any playbook change, on `ansibleBox` or wherever they will
+actually run, is:
 
 ```sh
 ansible-playbook --syntax-check playbooks/fast_sweep.yml
 ```
 
-Only after that passes does running it for real, checking the document it
-writes matches `internal/sweep.Parse`'s expectations, and refreshing
-`testdata/sweep-fast-fixture.json` from that real output make sense. Until
-then, both the fixture and this whole pipeline's behavior against a real
-fleet are unverified past what the syntax checker and the Go test suite
-below can prove.
+Only after that passes should it be run for real, followed by checking that the
+document it writes matches `internal/sweep.Parse`'s expectations. The focused
+Ansible regressions under `playbooks/tests/` cover legacy `systemctl` output,
+comma-bearing command arguments, unreachable hosts, and missing sudo. The
+committed fixture remains deliberately small and continues to exercise an
+unavailable check for the parser's blind-spot contract; the real fleet output
+is validated as a separate integration artifact.
 
 `playbooks/inventory.yml` is the single source of truth for both what
 Ansible targets and what `LOCALIRS_INVENTORY_PATH` reconciles into the host

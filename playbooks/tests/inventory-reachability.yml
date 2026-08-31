@@ -1,0 +1,10 @@
+---
+all:
+  vars:
+    ansible_user: ansible_admin
+  hosts:
+    test_reachable:
+      ansible_connection: local
+    test_unreachable:
+      ansible_host: 127.0.0.1
+      ansible_port: 1

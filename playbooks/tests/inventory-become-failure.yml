@@ -1,0 +1,10 @@
+---
+all:
+  hosts:
+    test_become_failure:
+      ansible_connection: ssh
+      ansible_host: 127.0.0.1
+      ansible_port: 22
+      ansible_ssh_common_args: "-o StrictHostKeyChecking=no"
+      ansible_become_method: sudo
+      ansible_become_exe: /tmp/localirs-fail-become

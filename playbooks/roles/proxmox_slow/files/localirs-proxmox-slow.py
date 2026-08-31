@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,8 @@ DAY_INDEX = {
     "sat": 5,
     "sun": 6,
 }
+DISABLED_STRINGS = {"0", "false", "no", "off", "disabled"}
+HISTORY_PAGE_SIZE = 500
 
 
 class EndpointUnavailable(Exception):
@@ -108,29 +112,33 @@ def fetch_endpoint(
     query: dict[str, Any] | None = None,
     unavailable_reason: str,
 ) -> Any:
-    command = [
-        "curl",
-        "--silent",
-        "--fail",
-        "--connect-timeout",
-        str(connect_timeout_seconds),
-        "--max-time",
-        str(timeout_seconds),
-        "--cacert",
-        ca_file,
-        "--header",
-        f"Authorization: PVEAPIToken={token_id}={token_secret}",
-        endpoint_url(api_url, path, query),
-    ]
+    url = endpoint_url(api_url, path, query)
+    config_path: str | None = None
     try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as config_file:
+            os.fchmod(config_file.fileno(), 0o600)
+            config_file.write("silent\n")
+            config_file.write("fail\n")
+            config_file.write(f"connect-timeout = {connect_timeout_seconds}\n")
+            config_file.write(f"max-time = {timeout_seconds}\n")
+            config_file.write(f"cacert = {json.dumps(ca_file)}\n")
+            config_file.write(f'header = {json.dumps(f"Authorization: PVEAPIToken={token_id}={token_secret}")}\n')
+            config_file.write(f"url = {json.dumps(url)}\n")
+            config_path = config_file.name
         result = subprocess.run(
-            command,
+            ["curl", "--config", config_path],
             check=False,
             capture_output=True,
             text=True,
         )
     except OSError as exc:
         raise EndpointUnavailable(unavailable_reason) from exc
+    finally:
+        if config_path is not None:
+            try:
+                os.unlink(config_path)
+            except OSError:
+                pass
     if result.returncode != 0:
         raise EndpointUnavailable(unavailable_reason)
     try:
@@ -155,7 +163,11 @@ def coerce_int(value: Any) -> int | None:
 
 
 def parse_time_token(raw: str) -> int | None:
-    match = re.fullmatch(r"([0-1]?[0-9]|2[0-3]):([0-5][0-9])", raw.strip())
+    token = raw.strip()
+    hour_only = re.fullmatch(r"([0-1]?[0-9]|2[0-3])", token)
+    if hour_only is not None:
+        return int(hour_only.group(1)) * 60
+    match = re.fullmatch(r"([0-1]?[0-9]|2[0-3]):([0-5][0-9])", token)
     if match is None:
         return None
     return int(match.group(1)) * 60 + int(match.group(2))
@@ -194,53 +206,52 @@ def parse_day_expr(raw: str) -> list[int] | None:
 
 
 def parse_schedule_window(schedule: str) -> int | None:
+    # Keep this evaluator intentionally narrow: it supports the Proxmox forms
+    # LocalIRS relies on in fixtures and production (`daily`/`weekly`, explicit
+    # day expressions like `mon..fri`, hour or HH:MM times, and same-day /N repeats).
     normalized = " ".join(schedule.strip().lower().split())
     if not normalized:
         return None
 
-    if normalized == "daily":
-        offsets = [0]
-    elif normalized == "weekly":
-        offsets = [0]
+    if normalized in {"daily", "weekly", "*"}:
+        day_values = parse_day_expr(normalized)
+        if day_values is None:
+            return None
+        time_specs = "0:00"
     else:
         parts = normalized.split(" ", 1)
         if len(parts) == 1:
-            time_value = parse_time_token(parts[0])
-            if time_value is None:
-                return None
             day_values = list(range(7))
-            time_values = [time_value]
+            time_specs = parts[0]
         else:
             day_values = parse_day_expr(parts[0])
             if day_values is None:
-                if parts[0] == "daily":
-                    day_values = list(range(7))
-                elif parts[0] == "weekly":
-                    day_values = [0]
-                else:
-                    return None
-            time_values = []
-            for raw_time in parts[1].split(","):
-                parsed_time = parse_time_token(raw_time)
-                if parsed_time is None:
-                    return None
-                time_values.append(parsed_time)
-        offsets = sorted({day * 24 * 60 + minute for day in day_values for minute in time_values})
-        if not offsets:
-            return None
+                return None
+            time_specs = parts[1]
 
-    if len(offsets) == 1:
-        interval_minutes = 7 * 24 * 60 if normalized == "weekly" or normalized.startswith("sat ") or normalized.startswith("sun ") or normalized.startswith("mon ") or normalized.startswith("tue ") or normalized.startswith("wed ") or normalized.startswith("thu ") or normalized.startswith("fri ") else 24 * 60
-        if normalized not in {"daily", "weekly"} and " " in normalized:
-            day_expr = normalized.split(" ", 1)[0]
-            parsed_days = parse_day_expr(day_expr)
-            if parsed_days is not None and len(parsed_days) > 1:
-                ordered = sorted(parsed_days)
-                offsets = [day * 24 * 60 for day in ordered]
-            elif parsed_days is not None and len(parsed_days) == 1:
-                interval_minutes = 7 * 24 * 60
-        if len(offsets) == 1:
-            return interval_minutes * 60 + SCHEDULE_GRACE_SECONDS
+    time_values: set[int] = set()
+    for raw_time in time_specs.split(","):
+        spec = raw_time.strip()
+        if not spec:
+            return None
+        base_time, separator, repeat_every = spec.partition("/")
+        start_minute = parse_time_token(base_time)
+        if start_minute is None:
+            return None
+        if not separator:
+            time_values.add(start_minute)
+            continue
+        interval_minutes = coerce_int(repeat_every)
+        if interval_minutes is None or interval_minutes <= 0:
+            return None
+        minute = start_minute
+        while minute < 24 * 60:
+            time_values.add(minute)
+            minute += interval_minutes
+
+    offsets = sorted({day * 24 * 60 + minute for day in day_values for minute in time_values})
+    if not offsets:
+        return None
 
     full_cycle_minutes = 7 * 24 * 60
     gaps = []
@@ -252,20 +263,50 @@ def parse_schedule_window(schedule: str) -> int | None:
     return max(gaps) * 60 + SCHEDULE_GRACE_SECONDS
 
 
-def parse_job_vmids(item: dict[str, Any], guest_vmids: set[int]) -> set[int]:
-    if item.get("all") in (1, "1", True):
-        return set(guest_vmids)
-    raw_vmid = item.get("vmid")
-    if isinstance(raw_vmid, int):
-        return {raw_vmid} if raw_vmid > 0 else set()
-    if isinstance(raw_vmid, str):
+def parse_vmid_set(value: Any) -> set[int]:
+    if isinstance(value, bool):
+        return set()
+    if isinstance(value, int):
+        return {value} if value > 0 else set()
+    if isinstance(value, str):
         matches = set()
-        for part in raw_vmid.split(","):
+        for part in re.split(r"[\s,;]+", value.strip()):
+            if not part:
+                continue
             parsed = coerce_int(part)
             if parsed is not None and parsed > 0:
                 matches.add(parsed)
         return matches
+    if isinstance(value, list):
+        matches: set[int] = set()
+        for item in value:
+            matches.update(parse_vmid_set(item))
+        return matches
     return set()
+
+
+def job_is_enabled(item: dict[str, Any]) -> bool:
+    enabled = item.get("enabled")
+    if enabled is None:
+        return True
+    if isinstance(enabled, bool):
+        return enabled
+    if isinstance(enabled, int):
+        return enabled != 0
+    if isinstance(enabled, str):
+        return enabled.strip().lower() not in DISABLED_STRINGS
+    return True
+
+
+def parse_job_vmids(item: dict[str, Any], guest_vmids: set[int]) -> set[int]:
+    if not job_is_enabled(item):
+        return set()
+
+    include_all = item.get("all") in (1, "1", True)
+    matched_vmids = set(guest_vmids) if include_all else parse_vmid_set(item.get("vmid"))
+    matched_vmids &= guest_vmids
+    excluded_vmids = parse_vmid_set(item.get("exclude"))
+    return matched_vmids - excluded_vmids
 
 
 def normalize_vm_map(data: Any) -> dict[int, str]:
@@ -350,6 +391,54 @@ def normalize_latest_backups(data: Any) -> dict[int, str]:
         if current is None or endtime > current:
             latest[vmid] = endtime
     return latest
+
+
+def fetch_latest_backups(
+    *,
+    api_url: str,
+    token_id: str,
+    token_secret: str,
+    ca_file: str,
+    timeout_seconds: int,
+    connect_timeout_seconds: int,
+) -> dict[int, str]:
+    latest: dict[int, str] = {}
+    page_start = 0
+    seen_pages: set[str] = set()
+
+    while True:
+        data = fetch_endpoint(
+            api_url=api_url,
+            token_id=token_id,
+            token_secret=token_secret,
+            ca_file=ca_file,
+            timeout_seconds=timeout_seconds,
+            connect_timeout_seconds=connect_timeout_seconds,
+            path="/cluster/tasks",
+            query={
+                "typefilter": "vzdump",
+                "statusfilter": "OK",
+                "start": page_start,
+                "limit": HISTORY_PAGE_SIZE,
+            },
+            unavailable_reason=BACKUP_HISTORY_UNAVAILABLE,
+        )
+        if not isinstance(data, list):
+            raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
+
+        page_fingerprint = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        if page_fingerprint in seen_pages:
+            raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
+        seen_pages.add(page_fingerprint)
+
+        for vmid, endtime in normalize_latest_backups(data).items():
+            current = latest.get(vmid)
+            if current is None or endtime > current:
+                latest[vmid] = endtime
+
+        if len(data) < HISTORY_PAGE_SIZE:
+            return latest
+        page_start += len(data)
 
 
 def coerce_pct(item: dict[str, Any]) -> int | None:
@@ -477,18 +566,13 @@ def collect(payload: dict[str, Any]) -> dict[str, Any]:
             backup_by_host = make_unavailable_by_host(guest_hosts, BACKUP_SCHEDULE_UNAVAILABLE)
         else:
             try:
-                latest_backups = normalize_latest_backups(
-                    fetch_endpoint(
-                        api_url=api_url,
-                        token_id=token_id,
-                        token_secret=token_secret,
-                        ca_file=ca_file,
-                        timeout_seconds=timeout_seconds,
-                        connect_timeout_seconds=connect_timeout_seconds,
-                        path="/cluster/tasks",
-                        query={"typefilter": "vzdump", "statusfilter": "OK", "limit": 500},
-                        unavailable_reason=BACKUP_HISTORY_UNAVAILABLE,
-                    )
+                latest_backups = fetch_latest_backups(
+                    api_url=api_url,
+                    token_id=token_id,
+                    token_secret=token_secret,
+                    ca_file=ca_file,
+                    timeout_seconds=timeout_seconds,
+                    connect_timeout_seconds=connect_timeout_seconds,
                 )
             except EndpointUnavailable:
                 backup_by_host = make_unavailable_by_host(guest_hosts, BACKUP_HISTORY_UNAVAILABLE)

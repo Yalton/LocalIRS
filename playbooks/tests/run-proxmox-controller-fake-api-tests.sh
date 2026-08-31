@@ -32,6 +32,15 @@ assert_not_contains() {
     fi
 }
 
+assert_file_missing() {
+    path="$1"
+    message="$2"
+
+    if [ -e "$path" ]; then
+        fail "$message"
+    fi
+}
+
 assert_line_count() {
     file="$1"
     expected="$2"
@@ -54,6 +63,7 @@ log_file="${LOCALIRS_TEST_LOG:?}"
 responses_dir="${LOCALIRS_TEST_RESPONSES:?}"
 mode="${LOCALIRS_TEST_MODE:-success}"
 target_override="${LOCALIRS_TEST_FAIL_TARGET:-}"
+cmdline_log="${LOCALIRS_TEST_CMDLINE_LOG:-}"
 
 auth_header="absent"
 cacert=""
@@ -61,10 +71,68 @@ max_time=""
 connect_timeout=""
 fail_flag="absent"
 insecure_flag="absent"
+config_path=""
+config_mode=""
 url=""
+
+if [ -n "$cmdline_log" ] && [ -r "/proc/$$/cmdline" ]; then
+    tr '\000' '\n' < "/proc/$$/cmdline" >>"$cmdline_log"
+    printf '%s\n' '---' >>"$cmdline_log"
+fi
+
+read_config_file() {
+    config_file="$1"
+
+    while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+        line="$(printf '%s' "$raw_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+        [ -n "$line" ] || continue
+        case "$line" in
+            \#*)
+                continue
+                ;;
+            header*=*)
+                value="${line#*=}"
+                value="$(printf '%s' "$value" | sed 's/^[[:space:]]*//; s/^"//; s/"$//')"
+                case "$value" in
+                    Authorization:*)
+                        auth_header="present"
+                        ;;
+                esac
+                ;;
+            cacert*=*)
+                value="${line#*=}"
+                cacert="$(printf '%s' "$value" | sed 's/^[[:space:]]*//; s/^"//; s/"$//')"
+                ;;
+            max-time*=*)
+                value="${line#*=}"
+                max_time="$(printf '%s' "$value" | sed 's/^[[:space:]]*//; s/^"//; s/"$//')"
+                ;;
+            connect-timeout*=*)
+                value="${line#*=}"
+                connect_timeout="$(printf '%s' "$value" | sed 's/^[[:space:]]*//; s/^"//; s/"$//')"
+                ;;
+            fail|fail=*)
+                fail_flag="present"
+                ;;
+            insecure|insecure=*)
+                insecure_flag="present"
+                ;;
+            url*=*)
+                value="${line#*=}"
+                url="$(printf '%s' "$value" | sed 's/^[[:space:]]*//; s/^"//; s/"$//')"
+                ;;
+        esac
+    done < "$config_file"
+}
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        -K|--config)
+            config_path="$2"
+            config_mode="$(stat -c '%a' "$config_path")"
+            read_config_file "$config_path"
+            shift 2
+            ;;
         -H|--header)
             case "$2" in
                 Authorization:*)
@@ -103,6 +171,8 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+history_start="0"
+history_limit=""
 case "$url" in
     */cluster/resources\?type=vm)
         target="vm-map"
@@ -110,8 +180,29 @@ case "$url" in
     */cluster/backup)
         target="backup-jobs"
         ;;
-    */cluster/tasks\?typefilter=vzdump\&statusfilter=OK\&limit=500)
+    */cluster/tasks\?typefilter=vzdump\&statusfilter=OK*)
         target="backup-history"
+        case "$url" in
+            *\?*)
+                query_string="${url#*\?}"
+                ;;
+            *)
+                query_string=""
+                ;;
+        esac
+        old_ifs="$IFS"
+        IFS='&'
+        for pair in $query_string; do
+            case "$pair" in
+                start=*)
+                    history_start="${pair#start=}"
+                    ;;
+                limit=*)
+                    history_limit="${pair#limit=}"
+                    ;;
+            esac
+        done
+        IFS="$old_ifs"
         ;;
     */cluster/resources\?type=storage)
         target="storage"
@@ -122,8 +213,8 @@ case "$url" in
         ;;
 esac
 
-printf 'curl AUTH_HEADER=%s CACERT=%s MAX_TIME=%s CONNECT_TIMEOUT=%s FAIL=%s INSECURE=%s URL=%s\n' \
-    "$auth_header" "$cacert" "$max_time" "$connect_timeout" "$fail_flag" "$insecure_flag" "$url" >>"$log_file"
+printf 'curl AUTH_HEADER=%s CONFIG_PATH=%s CONFIG_MODE=%s CACERT=%s MAX_TIME=%s CONNECT_TIMEOUT=%s FAIL=%s INSECURE=%s URL=%s\n' \
+    "$auth_header" "$config_path" "$config_mode" "$cacert" "$max_time" "$connect_timeout" "$fail_flag" "$insecure_flag" "$url" >>"$log_file"
 
 selected_mode="success"
 if [ -n "$target_override" ] && [ "$target" = "$target_override" ]; then
@@ -132,7 +223,11 @@ fi
 
 case "$selected_mode" in
     success)
-        cat "$responses_dir/$target.json"
+        if [ "$target" = "backup-history" ] && [ -f "$responses_dir/$target-$history_start.json" ]; then
+            cat "$responses_dir/$target-$history_start.json"
+        else
+            cat "$responses_dir/$target.json"
+        fi
         ;;
     invalid_json)
         cat "$responses_dir/$target.invalid"
@@ -223,6 +318,7 @@ run_success_test() {
     stdout_file="$test_dir/stdout.json"
     stderr_file="$test_dir/stderr.txt"
     log_file="$test_dir/commands.log"
+    cmdline_file="$test_dir/curl-cmdline.log"
     ca_file="$test_dir/proxmox-ca.pem"
     token_id="localirs@pam!readonly"
     token_secret="controller-secret"
@@ -235,6 +331,7 @@ run_success_test() {
 
     PATH="$bin_dir:$PATH" \
         LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CMDLINE_LOG="$cmdline_file" \
         LOCALIRS_TEST_RESPONSES="$responses_dir" \
         /usr/bin/python3 "$helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
 
@@ -348,10 +445,12 @@ PY
     assert_not_contains "$stderr_file" "$token_id" "proxmox helper leaked the token id to stderr"
     assert_not_contains "$stderr_file" "$token_secret" "proxmox helper leaked the token secret to stderr"
     assert_not_contains "$stderr_file" "secret-http-stderr" "proxmox helper leaked a raw HTTP error to stderr"
+    assert_not_contains "$cmdline_file" "$token_secret" "proxmox helper leaked the token secret into curl argv"
     assert_not_contains "$log_file" "$token_id" "fake curl log captured the token id"
     assert_not_contains "$log_file" "$token_secret" "fake curl log captured the token secret"
     assert_line_count "$log_file" 4 "proxmox helper command count changed unexpectedly"
     assert_contains "$log_file" "AUTH_HEADER=present" "proxmox helper did not send the Authorization header"
+    assert_contains "$log_file" "CONFIG_MODE=600" "proxmox helper did not protect the curl config file with mode 0600"
     assert_contains "$log_file" "CACERT=$ca_file" "proxmox helper did not pass the configured CA file"
     assert_contains "$log_file" "MAX_TIME=30" "proxmox helper did not bound total curl time"
     assert_contains "$log_file" "CONNECT_TIMEOUT=5" "proxmox helper did not bound curl connect time"
@@ -359,8 +458,12 @@ PY
     assert_contains "$log_file" "INSECURE=absent" "proxmox helper attempted to bypass TLS verification"
     assert_contains "$log_file" '/cluster/resources?type=vm' "proxmox helper did not query VM mappings"
     assert_contains "$log_file" '/cluster/backup' "proxmox helper did not query backup jobs"
-    assert_contains "$log_file" '/cluster/tasks?typefilter=vzdump&statusfilter=OK&limit=500' "proxmox helper did not query backup history"
+    assert_contains "$log_file" '/cluster/tasks?typefilter=vzdump&statusfilter=OK' "proxmox helper did not query backup history"
     assert_contains "$log_file" '/cluster/resources?type=storage' "proxmox helper did not query storage data"
+
+    config_path="$(sed -n 's/.*CONFIG_PATH=\([^ ]*\).*/\1/p' "$log_file" | head -n 1)"
+    [ -n "$config_path" ] || fail "proxmox helper did not invoke curl through a config file"
+    assert_file_missing "$config_path" "proxmox helper did not clean up the temporary curl config file"
 }
 
 run_invalid_json_test() {
@@ -371,6 +474,7 @@ run_invalid_json_test() {
     stdout_file="$test_dir/stdout.json"
     stderr_file="$test_dir/stderr.txt"
     log_file="$test_dir/commands.log"
+    cmdline_file="$test_dir/curl-cmdline.log"
     ca_file="$test_dir/proxmox-ca.pem"
 
     mkdir -p "$bin_dir"
@@ -381,6 +485,7 @@ run_invalid_json_test() {
 
     PATH="$bin_dir:$PATH" \
         LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CMDLINE_LOG="$cmdline_file" \
         LOCALIRS_TEST_RESPONSES="$responses_dir" \
         LOCALIRS_TEST_MODE="invalid_json" \
         LOCALIRS_TEST_FAIL_TARGET="backup-history" \
@@ -419,6 +524,7 @@ run_http_failure_test() {
     stdout_file="$test_dir/stdout.json"
     stderr_file="$test_dir/stderr.txt"
     log_file="$test_dir/commands.log"
+    cmdline_file="$test_dir/curl-cmdline.log"
     ca_file="$test_dir/proxmox-ca.pem"
 
     mkdir -p "$bin_dir"
@@ -429,6 +535,7 @@ run_http_failure_test() {
 
     PATH="$bin_dir:$PATH" \
         LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CMDLINE_LOG="$cmdline_file" \
         LOCALIRS_TEST_RESPONSES="$responses_dir" \
         LOCALIRS_TEST_MODE="http_fail" \
         LOCALIRS_TEST_FAIL_TARGET="storage" \
@@ -462,9 +569,222 @@ PY
     assert_not_contains "$stderr_file" "controller-secret" "HTTP failure run leaked the token secret to stderr"
 }
 
+write_schedule_fixtures() {
+    responses_dir="$1"
+    mkdir -p "$responses_dir"
+
+    cat <<'EOF' > "$responses_dir/vm-map.json"
+{"data":[
+  {"vmid":202,"node":"godmachine","type":"qemu"},
+  {"vmid":205,"node":"nexus","type":"qemu"},
+  {"vmid":206,"node":"proxbox","type":"qemu"},
+  {"vmid":207,"node":"proxlink","type":"qemu"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/backup-jobs.json"
+{"data":[
+  {"id":"weekday-all","schedule":"mon..fri 22","all":1,"exclude":"205,207"},
+  {"id":"repeat-databox","schedule":"8:00/15","vmid":"205"},
+  {"id":"disabled-int","schedule":"daily","vmid":"205","enabled":0},
+  {"id":"disabled-bool","schedule":"daily","vmid":"207","enabled":false},
+  {"id":"disabled-string","schedule":"daily","vmid":"207","enabled":"0"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/backup-history.json"
+{"data":[
+  {"id":"qemu/202","endtime":1788112800,"status":"OK","type":"vzdump"},
+  {"id":"qemu/205","endtime":1788116400,"status":"OK","type":"vzdump"},
+  {"id":"qemu/206","endtime":1788120000,"status":"OK","type":"vzdump"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/storage.json"
+{"data":[
+  {"node":"godmachine","storage":"store-84","disk":84,"maxdisk":100},
+  {"node":"nexus","storage":"store-91","disk":91,"maxdisk":100},
+  {"node":"proxbox","storage":"local-lvm","disk":92,"maxdisk":100},
+  {"node":"proxlink","storage":"truenas-nfs","disk":100,"maxdisk":100}
+]}
+EOF
+}
+
+run_schedule_and_disabled_test() {
+    test_dir="$workdir/schedule-disabled"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    input_file="$test_dir/input.json"
+    stdout_file="$test_dir/stdout.json"
+    stderr_file="$test_dir/stderr.txt"
+    log_file="$test_dir/commands.log"
+    cmdline_file="$test_dir/curl-cmdline.log"
+    ca_file="$test_dir/proxmox-ca.pem"
+
+    mkdir -p "$bin_dir"
+    printf '%s\n' 'ca-bytes' > "$ca_file"
+    write_fake_curl "$bin_dir"
+    write_schedule_fixtures "$responses_dir"
+    write_input "$input_file" "https://pve.example/api2/json" "localirs@pam!readonly" "controller-secret" "$ca_file"
+
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CMDLINE_LOG="$cmdline_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        /usr/bin/python3 "$helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
+
+    /usr/bin/python3 - "$stdout_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    payload = json.load(handle)
+
+backup = payload["backup_by_host"]
+
+if backup["serviceStore"]["data"]["expected_within_seconds"] != 266400:
+    raise SystemExit(f"serviceStore weekday window mismatch: {backup['serviceStore']!r}")
+
+if backup["databox"] != {
+    "status": "ok",
+    "data": {
+        "applicable": True,
+        "vmid": 205,
+        "node": "nexus",
+        "last_success_at": "2026-08-30T19:00:00Z",
+        "expected_within_seconds": 36900,
+    },
+}:
+    raise SystemExit(f"databox repeat schedule mismatch: {backup['databox']!r}")
+
+if backup["mediabox"] != {
+    "status": "ok",
+    "data": {
+        "applicable": True,
+        "vmid": 206,
+        "node": "proxbox",
+        "last_success_at": "2026-08-30T20:00:00Z",
+        "expected_within_seconds": 266400,
+    },
+}:
+    raise SystemExit(f"mediabox weekday schedule mismatch: {backup['mediabox']!r}")
+
+if backup["securityMonitoring"] != {"status": "unavailable", "reason": "proxmox backup schedule unavailable"}:
+    raise SystemExit(f"disabled securityMonitoring job should stay unavailable: {backup['securityMonitoring']!r}")
+PY
+
+    assert_not_contains "$stdout_file" "controller-secret" "schedule test leaked the token secret to stdout"
+    assert_not_contains "$stderr_file" "controller-secret" "schedule test leaked the token secret to stderr"
+}
+
+write_paginated_history_fixtures() {
+    responses_dir="$1"
+    mkdir -p "$responses_dir"
+
+    cat <<'EOF' > "$responses_dir/vm-map.json"
+{"data":[
+  {"vmid":202,"node":"godmachine","type":"qemu"},
+  {"vmid":205,"node":"nexus","type":"qemu"},
+  {"vmid":206,"node":"proxbox","type":"qemu"},
+  {"vmid":207,"node":"proxlink","type":"qemu"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/backup-jobs.json"
+{"data":[
+  {"id":"daily-all","schedule":"daily","all":1,"exclude":["207"]},
+  {"id":"security-repeat","schedule":"8:00/15","vmid":"207"}
+]}
+EOF
+
+    {
+        printf '%s\n' '{"data":['
+        index=1
+        while [ "$index" -le 500 ]; do
+            endtime=$((1787000000 + index))
+            if [ "$index" -lt 500 ]; then
+                printf '  {"id":"qemu/%s","endtime":%s,"status":"OK","type":"vzdump"},\n' "$((300 + index))" "$endtime"
+            else
+                printf '  {"id":"qemu/%s","endtime":%s,"status":"OK","type":"vzdump"}\n' "$((300 + index))" "$endtime"
+            fi
+            index=$((index + 1))
+        done
+        printf '%s\n' ']}'
+    } > "$responses_dir/backup-history-0.json"
+
+    cat <<'EOF' > "$responses_dir/backup-history-500.json"
+{"data":[
+  {"id":"qemu/202","endtime":1788112800,"status":"OK","type":"vzdump"},
+  {"id":"qemu/205","endtime":1788116400,"status":"OK","type":"vzdump"},
+  {"id":"qemu/206","endtime":1788120000,"status":"OK","type":"vzdump"},
+  {"id":"qemu/207","endtime":1788123600,"status":"OK","type":"vzdump"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/storage.json"
+{"data":[
+  {"node":"godmachine","storage":"store-84","disk":84,"maxdisk":100},
+  {"node":"nexus","storage":"store-91","disk":91,"maxdisk":100},
+  {"node":"proxbox","storage":"local-lvm","disk":92,"maxdisk":100},
+  {"node":"proxlink","storage":"truenas-nfs","disk":100,"maxdisk":100}
+]}
+EOF
+}
+
+run_paginated_history_test() {
+    test_dir="$workdir/paginated-history"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    input_file="$test_dir/input.json"
+    stdout_file="$test_dir/stdout.json"
+    stderr_file="$test_dir/stderr.txt"
+    log_file="$test_dir/commands.log"
+    cmdline_file="$test_dir/curl-cmdline.log"
+    ca_file="$test_dir/proxmox-ca.pem"
+
+    mkdir -p "$bin_dir"
+    printf '%s\n' 'ca-bytes' > "$ca_file"
+    write_fake_curl "$bin_dir"
+    write_paginated_history_fixtures "$responses_dir"
+    write_input "$input_file" "https://pve.example/api2/json" "localirs@pam!readonly" "controller-secret" "$ca_file"
+
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CMDLINE_LOG="$cmdline_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        /usr/bin/python3 "$helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
+
+    /usr/bin/python3 - "$stdout_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    payload = json.load(handle)
+
+backup = payload["backup_by_host"]
+expected_times = {
+    "serviceStore": "2026-08-30T18:00:00Z",
+    "databox": "2026-08-30T19:00:00Z",
+    "mediabox": "2026-08-30T20:00:00Z",
+    "securityMonitoring": "2026-08-30T21:00:00Z",
+}
+
+for host, expected in expected_times.items():
+    actual = backup[host]["data"]["last_success_at"]
+    if actual != expected:
+        raise SystemExit(f"{host} paginated backup history mismatch: {actual!r}")
+PY
+
+    assert_contains "$log_file" 'start=500' "proxmox helper did not request the second backup-history page"
+    assert_not_contains "$stdout_file" "controller-secret" "pagination test leaked the token secret to stdout"
+    assert_not_contains "$stderr_file" "controller-secret" "pagination test leaked the token secret to stderr"
+}
+
 run_success_test
 run_invalid_json_test
 run_http_failure_test
+run_schedule_and_disabled_test
+run_paginated_history_test
 /usr/bin/python3 - "$helper" <<'PY'
 from pathlib import Path
 import sys

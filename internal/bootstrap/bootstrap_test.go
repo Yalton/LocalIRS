@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,28 @@ import (
 )
 
 const testWebhookURL = "http://localirs.lan:8090/webhooks/paimon"
+
+type expectedSourceSpec struct {
+	Sweep           string
+	Name            string
+	IntervalSeconds int
+	TimeoutSeconds  int
+}
+
+var expectedSourceSpecs = []expectedSourceSpec{
+	{
+		Sweep:           "fast",
+		Name:            "localirs-fast-sweep",
+		IntervalSeconds: int(app.FastSweepInterval.Seconds()),
+		TimeoutSeconds:  240,
+	},
+	{
+		Sweep:           "slow",
+		Name:            "localirs-slow-sweep",
+		IntervalSeconds: int(app.SlowSweepInterval.Seconds()),
+		TimeoutSeconds:  1800,
+	},
+}
 
 // fakeClient is a fake Paimon client recording every call it receives.
 // Ensure's own tests use this instead of an httptest.Server: the wire shape
@@ -107,7 +130,7 @@ func (f *fakeClient) CreateSubscription(_ context.Context, input paimon.CreateSu
 	return subscription, nil
 }
 
-func TestEnsureCreatesTheSourceAndSubscriptionOnFirstStart(t *testing.T) {
+func TestEnsureCreatesTheSourcesAndSubscriptionsOnFirstStart(t *testing.T) {
 	fake := &fakeClient{}
 
 	result, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL})
@@ -115,18 +138,10 @@ func TestEnsureCreatesTheSourceAndSubscriptionOnFirstStart(t *testing.T) {
 		t.Fatalf("Ensure: %v", err)
 	}
 
-	if !result.SourceCreated {
-		t.Error("result.SourceCreated = false, want true")
-	}
-	if !result.SubscriptionCreated {
-		t.Error("result.SubscriptionCreated = false, want true")
-	}
-	if len(fake.createSourceCalls) != 1 {
-		t.Errorf("CreateSource called %d times, want 1", len(fake.createSourceCalls))
-	}
-	if len(fake.createSubscriptionCalls) != 1 {
-		t.Errorf("CreateSubscription called %d times, want 1", len(fake.createSubscriptionCalls))
-	}
+	assertResultKeys(t, result.Sources, "result.Sources")
+	assertResultKeys(t, result.Subscriptions, "result.Subscriptions")
+	assertCreatedSourcesMatchSpecs(t, fake.createSourceCalls)
+	assertCreatedSubscriptionsMatchResults(t, fake.createSubscriptionCalls, result, "")
 }
 
 // TestEnsureCreatesNothingOnSecondStart is the whole point of this task. It
@@ -148,89 +163,52 @@ func TestEnsureCreatesNothingOnSecondStart(t *testing.T) {
 		t.Fatalf("second Ensure: %v", err)
 	}
 
-	if second.SourceCreated {
-		t.Error("second Ensure created a source; want it to find the first one")
+	fastSourceID := first.Sources["fast"]
+	fastSubscriptionID := first.Subscriptions["fast"]
+	first.Sources["fast"] = uuid.Nil
+	first.Subscriptions["fast"] = uuid.Nil
+
+	assertResultKeys(t, second.Sources, "second.Sources")
+	assertResultKeys(t, second.Subscriptions, "second.Subscriptions")
+	if second.Sources["fast"] != fastSourceID {
+		t.Errorf("second Ensure matched fast source %s, want %s", second.Sources["fast"], fastSourceID)
 	}
-	if second.SubscriptionCreated {
-		t.Error("second Ensure created a subscription; want it to find the first one")
+	if second.Subscriptions["fast"] != fastSubscriptionID {
+		t.Errorf("second Ensure matched fast subscription %s, want %s", second.Subscriptions["fast"], fastSubscriptionID)
 	}
-	if second.SourceID != first.SourceID {
-		t.Errorf("second Ensure matched source %s, want %s", second.SourceID, first.SourceID)
+	for _, spec := range expectedSourceSpecs {
+		if second.Sources[spec.Sweep] != fake.sourcesForSweep(spec.Sweep).ID {
+			t.Errorf("second Ensure matched %s source %s, want %s", spec.Sweep, second.Sources[spec.Sweep], fake.sourcesForSweep(spec.Sweep).ID)
+		}
+		if second.Subscriptions[spec.Sweep] != fake.subscriptionForSource(fake.sourcesForSweep(spec.Sweep).ID).ID {
+			t.Errorf("second Ensure matched %s subscription %s, want %s", spec.Sweep, second.Subscriptions[spec.Sweep], fake.subscriptionForSource(fake.sourcesForSweep(spec.Sweep).ID).ID)
+		}
 	}
-	if second.SubscriptionID != first.SubscriptionID {
-		t.Errorf("second Ensure matched subscription %s, want %s", second.SubscriptionID, first.SubscriptionID)
+	if got := len(fake.createSourceCalls); got != 2 {
+		t.Errorf("CreateSource called %d times across two starts, want 2", got)
 	}
-	if got := len(fake.createSourceCalls); got != 1 {
-		t.Errorf("CreateSource called %d times across two starts, want 1", got)
-	}
-	if got := len(fake.createSubscriptionCalls); got != 1 {
-		t.Errorf("CreateSubscription called %d times across two starts, want 1", got)
+	if got := len(fake.createSubscriptionCalls); got != 2 {
+		t.Errorf("CreateSubscription called %d times across two starts, want 2", got)
 	}
 }
 
-func TestEnsureCreatedSourceCarriesTheShellConfigurationIntervalAndLabels(t *testing.T) {
+func TestEnsureCreatedSourcesCarryTheirShellConfigurationIntervalAndLabels(t *testing.T) {
 	fake := &fakeClient{}
 
 	if _, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL}); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if len(fake.createSourceCalls) != 1 {
-		t.Fatalf("CreateSource called %d times, want 1", len(fake.createSourceCalls))
-	}
-	input := fake.createSourceCalls[0]
-
-	if input.ConnectorType != "shell" {
-		t.Errorf("ConnectorType = %q, want %q", input.ConnectorType, "shell")
-	}
-	if want := int(app.FastSweepInterval.Seconds()); input.IntervalSeconds != want {
-		t.Errorf("IntervalSeconds = %d, want %d (app.FastSweepInterval)", input.IntervalSeconds, want)
-	}
-	if input.Labels["localirs"] != "sweep" || input.Labels["sweep"] != "fast" {
-		t.Errorf("Labels = %v, want localirs=sweep and sweep=fast", input.Labels)
-	}
-
-	var config shellSourceConfig
-	if err := json.Unmarshal(input.Configuration, &config); err != nil {
-		t.Fatalf("unmarshal source configuration: %v", err)
-	}
-	if config.Command != "sh" {
-		t.Errorf("Command = %q, want %q", config.Command, "sh")
-	}
-	if len(config.Args) != 2 || config.Args[0] != "-c" || config.Args[1] != "/opt/localirs/playbooks/bin/run-sweep.sh fast" {
-		t.Errorf("Args = %v, want [-c \"/opt/localirs/playbooks/bin/run-sweep.sh fast\"]", config.Args)
-	}
-	if config.TimeoutSeconds != sourceTimeoutSeconds {
-		t.Errorf("TimeoutSeconds = %d, want %d", config.TimeoutSeconds, sourceTimeoutSeconds)
-	}
-	if config.TimeoutSeconds >= input.IntervalSeconds {
-		t.Errorf("TimeoutSeconds (%d) must be less than IntervalSeconds (%d), or Paimon rejects the source", config.TimeoutSeconds, input.IntervalSeconds)
-	}
+	assertCreatedSourcesMatchSpecs(t, fake.createSourceCalls)
 }
 
-func TestEnsureFiltersTheSubscriptionToTheCreatedSource(t *testing.T) {
+func TestEnsureFiltersSubscriptionsToTheirCreatedSources(t *testing.T) {
 	fake := &fakeClient{}
 
 	result, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if len(fake.createSubscriptionCalls) != 1 {
-		t.Fatalf("CreateSubscription called %d times, want 1", len(fake.createSubscriptionCalls))
-	}
-	input := fake.createSubscriptionCalls[0]
-
-	if input.SourceID == nil {
-		t.Fatal("SourceID = nil, want it filtered to the created source")
-	}
-	if *input.SourceID != result.SourceID.String() {
-		t.Errorf("SourceID = %q, want %q", *input.SourceID, result.SourceID.String())
-	}
-	if len(input.Events) != 1 || input.Events[0] != "dataset.discovered" {
-		t.Errorf("Events = %v, want [dataset.discovered]", input.Events)
-	}
-	if input.URL != testWebhookURL {
-		t.Errorf("URL = %q, want %q", input.URL, testWebhookURL)
-	}
+	assertCreatedSubscriptionsMatchResults(t, fake.createSubscriptionCalls, result, "")
 }
 
 // TestEnsureCreatesASubscriptionWhenTheURLMatchesButTheEventDoesNot proves
@@ -248,8 +226,8 @@ func TestEnsureCreatesASubscriptionWhenTheURLMatchesButTheEventDoesNot(t *testin
 	if _, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL}); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if len(fake.createSubscriptionCalls) != 1 {
-		t.Fatalf("CreateSubscription called %d times, want 1 -- a same-URL, different-event row must not suppress creation", len(fake.createSubscriptionCalls))
+	if len(fake.createSubscriptionCalls) != 2 {
+		t.Fatalf("CreateSubscription called %d times, want 2 -- a same-URL, different-event row must not suppress creation for either sweep", len(fake.createSubscriptionCalls))
 	}
 }
 
@@ -269,8 +247,8 @@ func TestEnsureCreatesASubscriptionWhenTheEventMatchesButTheURLDoesNot(t *testin
 	if _, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL}); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if len(fake.createSubscriptionCalls) != 1 {
-		t.Fatalf("CreateSubscription called %d times, want 1 -- a same-event, stale-URL row must not suppress creation", len(fake.createSubscriptionCalls))
+	if len(fake.createSubscriptionCalls) != 2 {
+		t.Fatalf("CreateSubscription called %d times, want 2 -- a same-event, stale-URL row must not suppress creation for either sweep", len(fake.createSubscriptionCalls))
 	}
 }
 
@@ -292,33 +270,29 @@ func TestEnsureCreatesASubscriptionWhenTheURLAndEventMatchButTheSourceIDDoesNot(
 	if _, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL}); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if len(fake.createSubscriptionCalls) != 1 {
-		t.Fatalf("CreateSubscription called %d times, want 1 -- a same-URL, same-event row for a different source must not suppress creation", len(fake.createSubscriptionCalls))
+	if len(fake.createSubscriptionCalls) != 2 {
+		t.Fatalf("CreateSubscription called %d times, want 2 -- a same-URL, same-event row for a different source must not suppress creation for either sweep", len(fake.createSubscriptionCalls))
 	}
 }
 
 func TestEnsureSendsSecretEnvWhenConfigured(t *testing.T) {
 	fake := &fakeClient{}
 
-	_, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL, SecretEnv: "PAIMON_LOCALIRS_WEBHOOK_SECRET"})
+	result, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL, SecretEnv: "PAIMON_LOCALIRS_WEBHOOK_SECRET"})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if got := fake.createSubscriptionCalls[0].SecretEnv; got != "PAIMON_LOCALIRS_WEBHOOK_SECRET" {
-		t.Errorf("SecretEnv = %q, want %q", got, "PAIMON_LOCALIRS_WEBHOOK_SECRET")
-	}
+	assertCreatedSubscriptionsMatchResults(t, fake.createSubscriptionCalls, result, "PAIMON_LOCALIRS_WEBHOOK_SECRET")
 }
 
 func TestEnsureOmitsSecretEnvWhenNotConfigured(t *testing.T) {
 	fake := &fakeClient{}
 
-	_, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL})
+	result, err := Ensure(context.Background(), fake, Options{WebhookURL: testWebhookURL})
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if got := fake.createSubscriptionCalls[0].SecretEnv; got != "" {
-		t.Errorf("SecretEnv = %q, want empty", got)
-	}
+	assertCreatedSubscriptionsMatchResults(t, fake.createSubscriptionCalls, result, "")
 }
 
 func TestEnsureReturnsAPaimonFailureRatherThanSwallowingIt(t *testing.T) {
@@ -373,5 +347,151 @@ func TestEnsureRequiresAWebhookURL(t *testing.T) {
 	}
 	if len(fake.createSourceCalls) != 0 || len(fake.listSourcesCalls) != 0 {
 		t.Error("Ensure called Paimon before validating opts")
+	}
+}
+
+func (f *fakeClient) sourcesForSweep(sweep string) paimon.Source {
+	for _, source := range f.sources {
+		if source.Labels["sweep"] == sweep {
+			return source
+		}
+	}
+	return paimon.Source{}
+}
+
+func (f *fakeClient) subscriptionForSource(sourceID uuid.UUID) paimon.Subscription {
+	for _, subscription := range f.subscriptions {
+		if subscription.SourceID != nil && *subscription.SourceID == sourceID {
+			return subscription
+		}
+	}
+	return paimon.Subscription{}
+}
+
+func assertResultKeys(t *testing.T, got map[string]uuid.UUID, name string) {
+	t.Helper()
+	if len(got) != len(expectedSourceSpecs) {
+		t.Fatalf("%s has %d entries, want %d", name, len(got), len(expectedSourceSpecs))
+	}
+	keys := make([]string, 0, len(got))
+	for key, id := range got {
+		keys = append(keys, key)
+		if id == uuid.Nil {
+			t.Fatalf("%s[%q] = uuid.Nil, want a created or found ID", name, key)
+		}
+	}
+	slices.Sort(keys)
+	if !slices.Equal(keys, []string{"fast", "slow"}) {
+		t.Fatalf("%s keys = %v, want [fast slow]", name, keys)
+	}
+}
+
+func assertCreatedSourcesMatchSpecs(t *testing.T, calls []paimon.CreateSourceInput) {
+	t.Helper()
+	if len(calls) != len(expectedSourceSpecs) {
+		t.Fatalf("CreateSource called %d times, want %d", len(calls), len(expectedSourceSpecs))
+	}
+
+	for _, spec := range expectedSourceSpecs {
+		input, ok := createdSourceCallBySweep(t, calls)[spec.Sweep]
+		if !ok {
+			t.Fatalf("CreateSource never registered the %s sweep", spec.Sweep)
+		}
+		if input.Name != spec.Name {
+			t.Errorf("%s source Name = %q, want %q", spec.Sweep, input.Name, spec.Name)
+		}
+		if input.ConnectorType != "shell" {
+			t.Errorf("%s source ConnectorType = %q, want %q", spec.Sweep, input.ConnectorType, "shell")
+		}
+		if input.IntervalSeconds != spec.IntervalSeconds {
+			t.Errorf("%s source IntervalSeconds = %d, want %d", spec.Sweep, input.IntervalSeconds, spec.IntervalSeconds)
+		}
+		if got := input.Labels["localirs"]; got != "sweep" {
+			t.Errorf("%s source Labels[localirs] = %q, want %q", spec.Sweep, got, "sweep")
+		}
+		if got := input.Labels["role"]; got != "audit" {
+			t.Errorf("%s source Labels[role] = %q, want %q", spec.Sweep, got, "audit")
+		}
+		if got := input.Labels["sweep"]; got != spec.Sweep {
+			t.Errorf("%s source Labels[sweep] = %q, want %q", spec.Sweep, got, spec.Sweep)
+		}
+
+		var config shellSourceConfig
+		if err := json.Unmarshal(input.Configuration, &config); err != nil {
+			t.Fatalf("%s source config unmarshal: %v", spec.Sweep, err)
+		}
+		if config.Command != "sh" {
+			t.Errorf("%s source Command = %q, want %q", spec.Sweep, config.Command, "sh")
+		}
+		wantArgs := []string{"-c", "/opt/localirs/playbooks/bin/run-sweep.sh " + spec.Sweep}
+		if !slices.Equal(config.Args, wantArgs) {
+			t.Errorf("%s source Args = %v, want %v", spec.Sweep, config.Args, wantArgs)
+		}
+		if config.TimeoutSeconds != spec.TimeoutSeconds {
+			t.Errorf("%s source TimeoutSeconds = %d, want %d", spec.Sweep, config.TimeoutSeconds, spec.TimeoutSeconds)
+		}
+		if config.TimeoutSeconds >= input.IntervalSeconds {
+			t.Errorf("%s source TimeoutSeconds (%d) must be less than IntervalSeconds (%d)", spec.Sweep, config.TimeoutSeconds, input.IntervalSeconds)
+		}
+	}
+}
+
+func createdSourceCallBySweep(t *testing.T, calls []paimon.CreateSourceInput) map[string]paimon.CreateSourceInput {
+	t.Helper()
+	bySweep := make(map[string]paimon.CreateSourceInput, len(calls))
+	for _, input := range calls {
+		sweep := input.Labels["sweep"]
+		if _, exists := bySweep[sweep]; exists {
+			t.Fatalf("CreateSource registered duplicate sweep %q", sweep)
+		}
+		bySweep[sweep] = input
+	}
+	return bySweep
+}
+
+func assertCreatedSubscriptionsMatchResults(t *testing.T, calls []paimon.CreateSubscriptionInput, result Result, wantSecretEnv string) {
+	t.Helper()
+	if len(calls) != len(expectedSourceSpecs) {
+		t.Fatalf("CreateSubscription called %d times, want %d", len(calls), len(expectedSourceSpecs))
+	}
+
+	seenSourceIDs := make(map[string]bool, len(calls))
+	for _, input := range calls {
+		if input.SourceID == nil {
+			t.Fatal("CreateSubscription SourceID = nil, want a source-filtered subscription")
+		}
+		if input.URL != testWebhookURL {
+			t.Errorf("CreateSubscription URL = %q, want %q", input.URL, testWebhookURL)
+		}
+		if !slices.Equal(input.Events, []string{"dataset.discovered"}) {
+			t.Errorf("CreateSubscription Events = %v, want [dataset.discovered]", input.Events)
+		}
+		if input.SecretEnv != wantSecretEnv {
+			t.Errorf("CreateSubscription SecretEnv = %q, want %q", input.SecretEnv, wantSecretEnv)
+		}
+
+		sourceID, err := uuid.Parse(*input.SourceID)
+		if err != nil {
+			t.Fatalf("CreateSubscription SourceID %q does not parse: %v", *input.SourceID, err)
+		}
+
+		matchedSweep := ""
+		for _, spec := range expectedSourceSpecs {
+			if result.Sources[spec.Sweep] == sourceID {
+				matchedSweep = spec.Sweep
+				break
+			}
+		}
+		if matchedSweep == "" {
+			t.Fatalf("CreateSubscription source %s does not match any result.Sources entry", sourceID)
+		}
+		if seenSourceIDs[matchedSweep] {
+			t.Fatalf("CreateSubscription duplicated source binding for sweep %q", matchedSweep)
+		}
+		seenSourceIDs[matchedSweep] = true
+	}
+
+	if len(seenSourceIDs) != len(expectedSourceSpecs) {
+		t.Fatalf("CreateSubscription covered %d sweeps, want %d", len(seenSourceIDs), len(expectedSourceSpecs))
 	}
 }

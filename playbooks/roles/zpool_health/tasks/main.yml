@@ -78,63 +78,158 @@
             item.scrub_errors
             if (item.scrub_errors is defined and item.scrub_errors is number and item.scrub_errors >= 0)
             else (
-              item.value.scrub_errors
+              (item.scrub_errors | int)
               if (
-                item.value is defined
-                and item.value.scrub_errors is defined
-                and item.value.scrub_errors is number
-                and item.value.scrub_errors >= 0
+                item.scrub_errors is defined
+                and item.scrub_errors is string
+                and (item.scrub_errors is match('^[0-9]+$'))
               )
               else (
-                item.scan.errors
+                item.value.scrub_errors
                 if (
-                  item.scan is defined
-                  and item.scan.errors is defined
-                  and item.scan.errors is number
-                  and item.scan.errors >= 0
+                  item.value is defined
+                  and item.value.scrub_errors is defined
+                  and item.value.scrub_errors is number
+                  and item.value.scrub_errors >= 0
                 )
                 else (
-                  item.scan.stats.errors
+                  (item.value.scrub_errors | int)
                   if (
-                    item.scan is defined
-                    and item.scan.stats is defined
-                    and item.scan.stats.errors is defined
-                    and item.scan.stats.errors is number
-                    and item.scan.stats.errors >= 0
+                    item.value is defined
+                    and item.value.scrub_errors is defined
+                    and item.value.scrub_errors is string
+                    and (item.value.scrub_errors is match('^[0-9]+$'))
                   )
                   else (
-                    item.value.scan.errors
+                    item.scan.errors
                     if (
-                      item.value is defined
-                      and item.value.scan is defined
-                      and item.value.scan.errors is defined
-                      and item.value.scan.errors is number
-                      and item.value.scan.errors >= 0
+                      item.scan is defined
+                      and item.scan.errors is defined
+                      and item.scan.errors is number
+                      and item.scan.errors >= 0
                     )
                     else (
-                      item.value.scan.stats.errors
+                      (item.scan.errors | int)
                       if (
-                        item.value is defined
-                        and item.value.scan is defined
-                        and item.value.scan.stats is defined
-                        and item.value.scan.stats.errors is defined
-                        and item.value.scan.stats.errors is number
-                        and item.value.scan.stats.errors >= 0
+                        item.scan is defined
+                        and item.scan.errors is defined
+                        and item.scan.errors is string
+                        and (item.scan.errors is match('^[0-9]+$'))
                       )
                       else (
-                        ((
-                          item.scan
-                          | default(item.value.scan | default(item.scrub | default(item.value.scrub | default(''))))
-                          | regex_replace('^.* with ([0-9]+) errors .*$', '\\1')
-                        ) | int)
+                        item.scan.stats.errors
                         if (
-                          (
-                            item.scan
-                            | default(item.value.scan | default(item.scrub | default(item.value.scrub | default(''))))
-                            | string
-                          ) is search('with [0-9]+ errors')
+                          item.scan is defined
+                          and item.scan.stats is defined
+                          and item.scan.stats.errors is defined
+                          and item.scan.stats.errors is number
+                          and item.scan.stats.errors >= 0
                         )
-                        else 0
+                        else (
+                          (item.scan.stats.errors | int)
+                          if (
+                            item.scan is defined
+                            and item.scan.stats is defined
+                            and item.scan.stats.errors is defined
+                            and item.scan.stats.errors is string
+                            and (item.scan.stats.errors is match('^[0-9]+$'))
+                          )
+                          else (
+                            item.scan_stats.errors
+                            if (
+                              item.scan_stats is defined
+                              and item.scan_stats.errors is defined
+                              and item.scan_stats.errors is number
+                              and item.scan_stats.errors >= 0
+                            )
+                            else (
+                              (item.scan_stats.errors | int)
+                              if (
+                                item.scan_stats is defined
+                                and item.scan_stats.errors is defined
+                                and item.scan_stats.errors is string
+                                and (item.scan_stats.errors is match('^[0-9]+$'))
+                              )
+                              else (
+                                item.value.scan.errors
+                                if (
+                                  item.value is defined
+                                  and item.value.scan is defined
+                                  and item.value.scan.errors is defined
+                                  and item.value.scan.errors is number
+                                  and item.value.scan.errors >= 0
+                                )
+                                else (
+                                  (item.value.scan.errors | int)
+                                  if (
+                                    item.value is defined
+                                    and item.value.scan is defined
+                                    and item.value.scan.errors is defined
+                                    and item.value.scan.errors is string
+                                    and (item.value.scan.errors is match('^[0-9]+$'))
+                                  )
+                                  else (
+                                    item.value.scan.stats.errors
+                                    if (
+                                      item.value is defined
+                                      and item.value.scan is defined
+                                      and item.value.scan.stats is defined
+                                      and item.value.scan.stats.errors is defined
+                                      and item.value.scan.stats.errors is number
+                                      and item.value.scan.stats.errors >= 0
+                                    )
+                                    else (
+                                      (item.value.scan.stats.errors | int)
+                                      if (
+                                        item.value is defined
+                                        and item.value.scan is defined
+                                        and item.value.scan.stats is defined
+                                        and item.value.scan.stats.errors is defined
+                                        and item.value.scan.stats.errors is string
+                                        and (item.value.scan.stats.errors is match('^[0-9]+$'))
+                                      )
+                                      else (
+                                        item.value.scan_stats.errors
+                                        if (
+                                          item.value is defined
+                                          and item.value.scan_stats is defined
+                                          and item.value.scan_stats.errors is defined
+                                          and item.value.scan_stats.errors is number
+                                          and item.value.scan_stats.errors >= 0
+                                        )
+                                        else (
+                                          (item.value.scan_stats.errors | int)
+                                          if (
+                                            item.value is defined
+                                            and item.value.scan_stats is defined
+                                            and item.value.scan_stats.errors is defined
+                                            and item.value.scan_stats.errors is string
+                                            and (item.value.scan_stats.errors is match('^[0-9]+$'))
+                                          )
+                                          else (
+                                            ((
+                                              item.scan
+                                              | default(item.value.scan | default(item.scrub | default(item.value.scrub | default(''))))
+                                              | regex_replace('^.* with ([0-9]+) errors .*$', '\\1')
+                                            ) | int)
+                                            if (
+                                              (
+                                                item.scan
+                                                | default(item.value.scan | default(item.scrub | default(item.value.scrub | default(''))))
+                                                | string
+                                              ) is search('with [0-9]+ errors')
+                                            )
+                                            else 0
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
                       )
                     )
                   )

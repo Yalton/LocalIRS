@@ -264,7 +264,7 @@
   vars:
     fixture_dir: /tmp/localirs-reboot-required-failure-test
     tool_dir: "{{ fixture_dir }}/bin"
-    locked_dir: "{{ fixture_dir }}/locked"
+    failing_marker_component: "{{ 'x' * 300 }}"
   environment:
     PATH: "{{ tool_dir }}"
   tasks:
@@ -284,17 +284,11 @@
             dest: "{{ tool_dir }}/apt"
             mode: "0700"
 
-        - name: Create an unreadable parent directory
-          ansible.builtin.file:
-            path: "{{ locked_dir }}"
-            state: directory
-            mode: "0000"
-
-        - name: Run reboot_required with an unreadable marker path
+        - name: Run reboot_required with an overlong marker path
           ansible.builtin.include_role:
             name: reboot_required
           vars:
-            localirs_reboot_required_marker_path: "{{ locked_dir }}/reboot-required"
+            localirs_reboot_required_marker_path: "{{ fixture_dir }}/{{ failing_marker_component }}/reboot-required"
 
         - name: Assert marker probe failure becomes unavailable
           ansible.builtin.assert:
@@ -302,12 +296,6 @@
               - localirs_check_reboot_required.status == "unavailable"
               - localirs_check_reboot_required.reason == "reboot marker check failed"
       always:
-        - name: Restore directory permissions for cleanup
-          ansible.builtin.file:
-            path: "{{ locked_dir }}"
-            mode: "0700"
-          failed_when: false
-
         - name: Remove the fixture directory
           ansible.builtin.file:
             path: "{{ fixture_dir }}"
@@ -521,7 +509,7 @@
                 printf '%s\n' 'zpool received unexpected arguments' >&2
                 exit 1
               fi
-              printf '%s\n' '{"pools":{"tank":{"name":"tank","state":"DEGRADED","scan":{"function":"scrub","state":"finished","errors":3}}}}'
+              printf '%s\n' '{"pools":{"tank":{"name":"tank","state":"DEGRADED","scan":{"function":"scrub","state":"finished"},"scan_stats":{"errors":"3"}}}}'
             dest: "{{ tool_dir }}/zpool"
             mode: "0700"
 

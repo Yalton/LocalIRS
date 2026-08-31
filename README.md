@@ -286,11 +286,10 @@ is validated as a separate integration artifact.
 
 `playbooks/inventory.yml` is the single source of truth for both what
 Ansible targets and what `LOCALIRS_INVENTORY_PATH` reconciles into the host
-registry. **`pi-one` and `pi-two`, under the `standalone` group, are
-placeholder hostnames** -- they are not real hosts in this fleet -- and must
-be replaced with the actual standalone machines before this inventory is run
-against it. Every other host listed (the `guests` and `nodes` groups) is a
-real name from the fleet this was written against.
+registry. The offline `pi-one` and `pi-two` hosts, and the out-of-scope
+Proxmox host `proxlink`, are intentionally absent from this production
+inventory. They may still appear in test fixtures that exercise unreachable or
+unknown-node behavior. Every listed host is an active sweep target.
 
 ## Slow sweep operations contract
 
@@ -478,8 +477,9 @@ prerequisites on the actual Paimon/LocalIRS hosts:
   LocalIRS runs `bootstrap.Ensure`.
 - Paimon can execute `/opt/localirs/playbooks/bin/run-sweep.sh fast` and
   `/opt/localirs/playbooks/bin/run-sweep.sh slow` from the deployed path.
-- `pi-one` and `pi-two` in `playbooks/inventory.yml` have been replaced with
-  the real standalone hostnames.
+- Offline or intentionally out-of-scope hosts remain absent from
+  `playbooks/inventory.yml` until they are explicitly brought into the sweep
+  scope.
 - If `LOCALIRS_PAIMON_WEBHOOK_SECRET` is configured, Paimon's environment also
   contains the variable named by `LOCALIRS_PAIMON_WEBHOOK_SECRET_ENV` with the
   same value.

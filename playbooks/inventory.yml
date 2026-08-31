@@ -10,20 +10,35 @@ all:
   children:
     guests:
       hosts:
-        serviceStore: {}
-        flowController: {}
-        databox: {}
-        mediabox: {}
-        securityMonitoring: {}
-        truenas: {}
-        botbox: {}
-        gameServers: {}
-        webBox: {}
-        mlbox: {}
-        ansibleBox: {}
-        kasm: {}
-        devbox: {}
-        LLCBox: {}
+        serviceStore:
+          localirs_vmid: 202
+        flowController:
+          localirs_vmid: 203
+        databox:
+          localirs_vmid: 205
+        mediabox:
+          localirs_vmid: 206
+        securityMonitoring:
+          localirs_vmid: 207
+        truenas:
+          localirs_vmid: 208
+          localirs_zpool_health: true
+        botbox:
+          localirs_vmid: 209
+        gameServers:
+          localirs_vmid: 210
+        webBox:
+          localirs_vmid: 212
+        mlbox:
+          localirs_vmid: 220
+        ansibleBox:
+          localirs_vmid: 230
+        kasm:
+          localirs_vmid: 245
+        devbox:
+          localirs_vmid: 250
+        LLCBox:
+          localirs_vmid: 275
     nodes:
       hosts:
         godmachine: {}

@@ -15,6 +15,15 @@
 set -eu
 
 sweep="${1:?usage: run-sweep.sh <fast|slow>}"
+case "$sweep" in
+    fast|slow)
+        ;;
+    *)
+        echo "usage: run-sweep.sh <fast|slow>" >&2
+        exit 1
+        ;;
+esac
+
 playbook_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 output="$(mktemp)"
 trap 'rm -f "$output"' EXIT

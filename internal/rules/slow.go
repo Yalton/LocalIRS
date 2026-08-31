@@ -118,9 +118,17 @@ type datastore struct {
 	Pct     int    `json:"pct"`
 }
 
+type storageUnavailable struct {
+	Check   string `json:"check,omitempty"`
+	Node    string `json:"node,omitempty"`
+	Storage string `json:"storage,omitempty"`
+	Reason  string `json:"reason"`
+}
+
 type storageData struct {
-	Applicable bool
-	Datastores []datastore
+	Applicable  bool
+	Datastores  []datastore
+	Unavailable []storageUnavailable
 }
 
 type poolHealth struct {
@@ -686,6 +694,7 @@ func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, er
 			Storage string `json:"storage"`
 			Pct     *int   `json:"pct"`
 		} `json:"datastores"`
+		Unavailable *[]storageUnavailable `json:"unavailable"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -700,7 +709,16 @@ func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, er
 		return slowCheckResult{}, fmt.Errorf("proxmox_storage data missing datastores")
 	}
 
-	data := storageData{Applicable: true, Datastores: make([]datastore, 0, len(*payload.Datastores))}
+	unavailableDatastores, err := normalizeStorageUnavailable(payload.Unavailable)
+	if err != nil {
+		return slowCheckResult{}, err
+	}
+
+	data := storageData{
+		Applicable:  true,
+		Datastores:  make([]datastore, 0, len(*payload.Datastores)),
+		Unavailable: unavailableDatastores,
+	}
 	for _, item := range *payload.Datastores {
 		name := strings.TrimSpace(item.Storage)
 		if name == "" {
@@ -716,7 +734,7 @@ func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, er
 		data.Datastores = append(data.Datastores, datastore{Node: node, Storage: name, Pct: *item.Pct})
 	}
 
-	result := slowCheckResult{covered: true}
+	result := slowCheckResult{covered: len(data.Unavailable) == 0}
 	for _, item := range data.Datastores {
 		if severity := pressureSeverity(item.Pct); severity != "" {
 			result.observations = append(result.observations, finding.Observation{
@@ -728,7 +746,38 @@ func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, er
 			})
 		}
 	}
+	if len(data.Unavailable) != 0 {
+		result.observations = append(result.observations, finding.Observation{
+			HostID:   hostID,
+			Check:    finding.CheckProxmoxStorage,
+			Subject:  finding.UnavailableSubject,
+			Severity: finding.SeverityWarning,
+			Evidence: evidence(map[string]any{"unavailable": data.Unavailable}),
+		})
+	}
 	return result, nil
+}
+
+func normalizeStorageUnavailable(payload *[]storageUnavailable) ([]storageUnavailable, error) {
+	if payload == nil {
+		return nil, nil
+	}
+
+	unavailable := make([]storageUnavailable, 0, len(*payload))
+	for index, item := range *payload {
+		item.Check = strings.TrimSpace(item.Check)
+		item.Node = strings.TrimSpace(item.Node)
+		item.Storage = strings.TrimSpace(item.Storage)
+		item.Reason = strings.TrimSpace(item.Reason)
+		if item.Reason == "" {
+			return nil, fmt.Errorf("storage unavailable entry %d missing reason", index)
+		}
+		if item.Check == "" && item.Node == "" && item.Storage == "" {
+			return nil, fmt.Errorf("storage unavailable entry %d missing location", index)
+		}
+		unavailable = append(unavailable, item)
+	}
+	return unavailable, nil
 }
 
 func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {

@@ -557,6 +557,23 @@ func TestEvaluateSlowInvalidStoragePercentagesWithholdCoverage(t *testing.T) {
 	}
 }
 
+func TestEvaluateSlowProxmoxStorageUnavailableEvidenceWithholdsCoverage(t *testing.T) {
+	hostID := uuid.MustParse("21000000-0000-0000-0000-000000000005")
+
+	batch := EvaluateSlow(slowInput(
+		slowCollectedAt,
+		reachableHost(hostID, "partial-storage-box", withSlowChecks(
+			healthySlowChecks("debian", "12", "2028-06-10"),
+			finding.CheckProxmoxStorage, check(finding.StatusOK, `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":84}],"unavailable":[{"check":"proxmox_storage","node":"roguebox","storage":"mystery-store","reason":"proxmox storage node missing from inventory"}]}`, ""),
+		)),
+	))
+
+	assertSlowObservations(t, batch, []expectedSlowObservation{
+		{hostID: hostID, check: finding.CheckProxmoxStorage, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"unavailable":[{"check":"proxmox_storage","node":"roguebox","storage":"mystery-store","reason":"proxmox storage node missing from inventory"}]}`},
+	})
+	assertSlowCoverage(t, batch, slowCoveragePairsExcept(hostID, finding.CheckProxmoxStorage))
+}
+
 func TestEvaluateSlowSecurityUpdateEvidenceTruncatesAfterFirstHundred(t *testing.T) {
 	hostID := uuid.MustParse("21000000-0000-0000-0000-000000000004")
 	updates := make([]map[string]any, 101)

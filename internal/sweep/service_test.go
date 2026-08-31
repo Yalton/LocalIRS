@@ -436,3 +436,32 @@ func TestIngestWithReceivedAtUsesTheListingTimestampWhenMetadataFetchFails(t *te
 		t.Fatalf("CollectedAt = %v, want listing timestamp %v", record.CollectedAt, listedAt)
 	}
 }
+
+func TestIngestWithSourceUsesTheSourceHintAndListingTimestampWhenMetadataFetchFails(t *testing.T) {
+	repo := &fakeSweeps{}
+	fixedIngestAt := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	listedAt := fixedIngestAt.Add(-45 * time.Minute)
+	sourceHint := uuid.New()
+	payload := `{
+  "schema": "localirs.sweep.v1",
+  "sweep": "slow",
+  "hosts": {
+    "serviceStore": {"reachable": true, "checks": {"systemd_failed": {"status": "ok"}}}
+  }
+}`
+	service := NewService(fakeFetcher{
+		raw:     []byte(payload),
+		metaErr: errors.New("metadata endpoint unavailable"),
+	}, registry("serviceStore"), repo, func() time.Time { return fixedIngestAt }, uuid.New, nil)
+
+	record, err := service.IngestWithSource(context.Background(), uuid.New(), sourceHint, listedAt)
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if record.SourceID != sourceHint {
+		t.Fatalf("SourceID = %v, want source hint %v", record.SourceID, sourceHint)
+	}
+	if record.CollectedAt == nil || !record.CollectedAt.Equal(listedAt) {
+		t.Fatalf("CollectedAt = %v, want listing timestamp %v", record.CollectedAt, listedAt)
+	}
+}

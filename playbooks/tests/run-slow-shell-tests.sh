@@ -13,6 +13,8 @@ mkdir -p "$bin_dir"
 log_file="$workdir/commands.log"
 ansible_args="$workdir/ansible-args.txt"
 payload_file="$workdir/payload.json"
+expected_hosts="serviceStore flowController databox mediabox securityMonitoring truenas botbox gameServers webBox mlbox ansibleBox kasm devbox LLCBox godmachine nexus proxbox proxlink pi-one pi-two"
+expected_host_count=20
 
 cat <<'EOF' > "$bin_dir/ansible-playbook"
 #!/bin/sh
@@ -64,7 +66,7 @@ EOF
 chmod +x "$bin_dir/python3"
 
 cat <<'EOF' > "$payload_file"
-{"schema":"localirs.sweep.v1","sweep":"slow","hosts":{"ansibleBox":{"reachable":true,"checks":{}}}}
+{"schema":"localirs.sweep.v1","sweep":"slow","hosts":{"serviceStore":{"reachable":true,"checks":{}},"flowController":{"reachable":true,"checks":{}},"databox":{"reachable":true,"checks":{}},"mediabox":{"reachable":true,"checks":{}},"securityMonitoring":{"reachable":true,"checks":{}},"truenas":{"reachable":true,"checks":{}},"botbox":{"reachable":true,"checks":{}},"gameServers":{"reachable":true,"checks":{}},"webBox":{"reachable":true,"checks":{}},"mlbox":{"reachable":true,"checks":{}},"ansibleBox":{"reachable":true,"checks":{}},"kasm":{"reachable":true,"checks":{}},"devbox":{"reachable":true,"checks":{}},"LLCBox":{"reachable":true,"checks":{}},"godmachine":{"reachable":true,"checks":{}},"nexus":{"reachable":true,"checks":{}},"proxbox":{"reachable":true,"checks":{}},"proxlink":{"reachable":true,"checks":{}},"pi-one":{"reachable":true,"checks":{}},"pi-two":{"reachable":true,"checks":{}}}}
 EOF
 
 stderr_bad="$workdir/bad.stderr"
@@ -100,6 +102,19 @@ if ! cmp -s "$payload_file" "$stdout_slow"; then
     exit 1
 fi
 
+actual_host_count="$(grep -o '"reachable":true' "$stdout_slow" | wc -l | tr -d ' ')"
+if [ "$actual_host_count" -ne "$expected_host_count" ]; then
+    echo "slow payload had $actual_host_count hosts, expected $expected_host_count" >&2
+    exit 1
+fi
+
+for host in $expected_hosts; do
+    if ! grep -q "\"$host\":{\"reachable\":true,\"checks\":{}}" "$stdout_slow"; then
+        echo "slow payload omitted inventory target $host" >&2
+        exit 1
+    fi
+done
+
 if ! grep -q "ansible progress" "$stderr_slow"; then
     echo "slow sweep did not preserve ansible stderr" >&2
     exit 1
@@ -112,6 +127,11 @@ fi
 
 if grep -q "bad_sweep.yml" "$ansible_args"; then
     echo "invalid sweep reached ansible arguments" >&2
+    exit 1
+fi
+
+if ! grep -q '^localirs_sweep=slow$' "$ansible_args"; then
+    echo "slow sweep did not pass localirs_sweep=slow to ansible" >&2
     exit 1
 fi
 

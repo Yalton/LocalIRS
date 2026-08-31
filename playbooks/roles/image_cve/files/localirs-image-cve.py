@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ TRIVY_MALFORMED_REASON = "trivy image scan returned malformed JSON"
 TRIVY_LIMIT_REASON = "trivy image payload exceeded 2000 vulnerabilities"
 LIMIT = 2000
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
+TIMEOUT_KILL_GRACE_SECONDS = 0.2
 
 
 def normalize_severity(raw: object) -> str:
@@ -76,6 +78,38 @@ def normalize_vulnerabilities(payload: dict[str, object]) -> tuple[list[dict[str
     return vulnerabilities, None
 
 
+def run_command(command: list[str], env: dict[str, str], timeout_seconds: int) -> subprocess.CompletedProcess[str] | None:
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+
+    try:
+        stdout, stderr = process.communicate(timeout=timeout_seconds)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = process.communicate(timeout=TIMEOUT_KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            stdout, stderr = process.communicate()
+        return subprocess.CompletedProcess(command, 124, stdout or "", stderr or "")
+
+
 def run_trivy(target: str, auth_file: str, ca_file: str, timeout_seconds: int) -> dict[str, object]:
     env = os.environ.copy()
     auth_dir = None
@@ -88,8 +122,6 @@ def run_trivy(target: str, auth_file: str, ca_file: str, timeout_seconds: int) -
             env["DOCKER_CONFIG"] = auth_dir
 
         command = [
-            "timeout",
-            str(timeout_seconds),
             "trivy",
             "image",
             "--quiet",
@@ -101,19 +133,15 @@ def run_trivy(target: str, auth_file: str, ca_file: str, timeout_seconds: int) -
             "remote",
             target,
         ]
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
+        result = run_command(command, env, timeout_seconds)
     except OSError:
         return {"reason": TRIVY_FAILED_REASON}
     finally:
         if auth_dir:
             shutil.rmtree(auth_dir, ignore_errors=True)
 
+    if result is None:
+        return {"reason": TRIVY_FAILED_REASON}
     if result.returncode == 124:
         return {"reason": TRIVY_TIMEOUT_REASON}
     if result.returncode != 0:
@@ -122,6 +150,8 @@ def run_trivy(target: str, auth_file: str, ca_file: str, timeout_seconds: int) -
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError:
+        return {"reason": TRIVY_MALFORMED_REASON}
+    if not isinstance(payload, dict):
         return {"reason": TRIVY_MALFORMED_REASON}
 
     vulnerabilities, error = normalize_vulnerabilities(payload)
@@ -151,6 +181,8 @@ def main() -> int:
     try:
         input_path = Path(sys.argv[1])
         payload = json.loads(input_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return 2
         hosts = payload.get("hosts", {})
         auth_file = str(payload.get("auth_file", "") or "")
         ca_file = str(payload.get("ca_file", "") or "")

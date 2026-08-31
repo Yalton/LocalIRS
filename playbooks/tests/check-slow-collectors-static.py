@@ -23,6 +23,7 @@ HELPER_TEXTS = {
     "image_stale": (ROOT / "playbooks/roles/image_stale/files/localirs-image-stale.py").read_text(),
     "image_cve": (ROOT / "playbooks/roles/image_cve/files/localirs-image-cve.py").read_text(),
 }
+HARNESS_TEXT = (ROOT / "playbooks/tests/run-image-controller-fake-tool-tests.sh").read_text()
 
 COMPAT_TEXT = PLAYBOOK.read_text()
 
@@ -73,12 +74,22 @@ def main() -> None:
     require('localirs_check_zpool_health.reason == "zpool status failed"' in COMPAT_TEXT, "slow_sweep_compat.yml missing zpool failure assertion")
     require("image inventory unavailable" in HELPER_TEXTS["image_stale"], "image_stale missing inventory passthrough reason")
     require("skopeo inspect failed" in HELPER_TEXTS["image_stale"], "image_stale helper missing fixed skopeo failure reason")
+    require('"timeout",' not in HELPER_TEXTS["image_stale"], "image_stale helper still shells out through timeout")
+    require("start_new_session=True" in HELPER_TEXTS["image_stale"], "image_stale helper missing isolated process-group timeout handling")
+    require("signal.SIGKILL" in HELPER_TEXTS["image_stale"], "image_stale helper missing forced timeout termination")
+    require("if not isinstance(payload, dict):" in HELPER_TEXTS["image_stale"], "image_stale helper missing top-level payload shape validation")
     require("image stale controller processing failed" in ROLE_TEXTS["image_stale"], "image_stale missing controller failure reason")
     require("image inventory unavailable" in HELPER_TEXTS["image_cve"], "image_cve missing inventory passthrough reason")
     require("trivy image payload exceeded 2000 vulnerabilities" in HELPER_TEXTS["image_cve"], "image_cve helper missing payload cap reason")
+    require('"timeout",' not in HELPER_TEXTS["image_cve"], "image_cve helper still shells out through timeout")
+    require("start_new_session=True" in HELPER_TEXTS["image_cve"], "image_cve helper missing isolated process-group timeout handling")
+    require("signal.SIGKILL" in HELPER_TEXTS["image_cve"], "image_cve helper missing forced timeout termination")
+    require("if not isinstance(payload, dict):" in HELPER_TEXTS["image_cve"], "image_cve helper missing top-level payload shape validation")
     require("image CVE controller processing failed" in ROLE_TEXTS["image_cve"], "image_cve missing controller failure reason")
     require("'architecture'" in ROLE_TEXTS["image_inventory"], "image_inventory missing architecture normalization")
     require("'variant'" in ROLE_TEXTS["image_inventory"], "image_inventory missing variant normalization")
+    require("termhang" in HARNESS_TEXT, "fake tool harness missing SIGTERM-resistant timeout coverage")
+    require("ghcr.io/example/array" in HARNESS_TEXT, "fake tool harness missing malformed top-level payload coverage")
 
     print("slow collector static checks passed")
 

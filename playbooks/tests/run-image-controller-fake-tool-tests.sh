@@ -13,6 +13,20 @@ fail() {
     exit 1
 }
 
+assert_process_gone() {
+    pid_file="$1"
+    message="$2"
+
+    if [ ! -s "$pid_file" ]; then
+        fail "$message: missing pid file"
+    fi
+
+    pid="$(cat "$pid_file")"
+    if kill -0 "$pid" 2>/dev/null; then
+        fail "$message"
+    fi
+}
+
 assert_contains() {
     file="$1"
     pattern="$2"
@@ -63,8 +77,11 @@ done
 printf 'timeout %s %s %s\n' "$duration" "$tool_name" "$target" >>"$log_file"
 
 case "$target" in
+    *termhang* )
+        exit 9
+        ;;
     *timeout* )
-        printf '%s\n' 'controller-secret-on-stdout' 
+        printf '%s\n' 'controller-secret-on-stdout'
         printf '%s\n' 'controller-secret-on-stderr' >&2
         exit 124
         ;;
@@ -84,7 +101,7 @@ write_fake_skopeo() {
 set -eu
 
 log_file="${LOCALIRS_TEST_LOG:?}"
-printf 'skopeo %s\n' "$*" >>"$log_file"
+printf 'skopeo SSL_CERT_FILE=%s %s\n' "${SSL_CERT_FILE-}" "$*" >>"$log_file"
 
 target=""
 for arg in "$@"; do
@@ -95,9 +112,25 @@ case "$target" in
     docker://ghcr.io/example/app:latest)
         printf '%s\n' '{"Digest":"sha256:222"}'
         ;;
+    docker://ghcr.io/example/array:latest)
+        printf '%s\n' '[]'
+        ;;
     docker://ghcr.io/example/bad:latest)
         printf '%s\n' 'controller-secret-on-stderr' >&2
         exit 9
+        ;;
+    docker://ghcr.io/example/timeout:latest|docker://ghcr.io/example/termhang:latest)
+        child_pid_file="${LOCALIRS_TEST_CHILD_PID_FILE:?}"
+        (
+            trap '' TERM INT HUP
+            while :; do
+                sleep 10
+            done
+        ) &
+        child_pid="$!"
+        printf '%s\n' "$child_pid" >"$child_pid_file"
+        trap '' TERM INT HUP
+        wait "$child_pid"
         ;;
     *)
         printf '%s\n' "unexpected skopeo target: $target" >&2
@@ -116,7 +149,11 @@ write_fake_trivy() {
 set -eu
 
 log_file="${LOCALIRS_TEST_LOG:?}"
-printf 'trivy %s\n' "$*" >>"$log_file"
+config_state="missing"
+if [ -n "${DOCKER_CONFIG-}" ] && [ -f "${DOCKER_CONFIG}/config.json" ]; then
+    config_state="present"
+fi
+printf 'trivy SSL_CERT_FILE=%s DOCKER_CONFIG=%s AUTH_CONFIG=%s %s\n' "${SSL_CERT_FILE-}" "${DOCKER_CONFIG-}" "$config_state" "$*" >>"$log_file"
 
 target=""
 for arg in "$@"; do
@@ -143,9 +180,25 @@ entries = [
 print(json.dumps({"Results": [{"Vulnerabilities": entries}]}))
 PY
         ;;
+    ghcr.io/example/array@sha256:array)
+        printf '%s\n' '[]'
+        ;;
     ghcr.io/example/error@sha256:error)
         printf '%s\n' 'controller-secret-on-stderr' >&2
         exit 12
+        ;;
+    ghcr.io/example/timeout@sha256:timeout|ghcr.io/example/termhang@sha256:termhang)
+        child_pid_file="${LOCALIRS_TEST_CHILD_PID_FILE:?}"
+        (
+            trap '' TERM INT HUP
+            while :; do
+                sleep 10
+            done
+        ) &
+        child_pid="$!"
+        printf '%s\n' "$child_pid" >"$child_pid_file"
+        trap '' TERM INT HUP
+        wait "$child_pid"
         ;;
     *)
         printf '%s\n' "unexpected trivy target: $target" >&2
@@ -160,9 +213,10 @@ write_stale_input() {
     input_file="$1"
     auth_file="$2"
     ca_file="$3"
+    timeout_seconds="$4"
 
     cat <<EOF > "$input_file"
-{"auth_file":"$auth_file","ca_file":"$ca_file","timeout_seconds":300,"hosts":{"alpha":{"status":"ok","data":{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","os":"linux","architecture":"amd64"},{"reference":"ghcr.io/example/timeout:latest","local_digest":"sha256:333","os":"linux","architecture":"amd64"},{"reference":"ghcr.io/example/bad:latest","local_digest":"sha256:444","os":"linux","architecture":"amd64"}]}},"beta":{"status":"ok","data":{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","os":"linux","architecture":"amd64"}]}},"gamma":{"status":"ok","data":{"applicable":false,"images":[]}},"delta":{"status":"unavailable","reason":"docker daemon probe failed"}}}
+{"auth_file":"$auth_file","ca_file":"$ca_file","timeout_seconds":$timeout_seconds,"hosts":{"alpha":{"status":"ok","data":{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","os":"linux","architecture":"amd64"},{"reference":"ghcr.io/example/array:latest","local_digest":"sha256:222","os":"linux","architecture":"amd64"},{"reference":"ghcr.io/example/timeout:latest","local_digest":"sha256:333","os":"linux","architecture":"amd64"},{"reference":"ghcr.io/example/termhang:latest","local_digest":"sha256:555","os":"linux","architecture":"amd64"},{"reference":"ghcr.io/example/bad:latest","local_digest":"sha256:444","os":"linux","architecture":"amd64"}]}},"beta":{"status":"ok","data":{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","os":"linux","architecture":"amd64"}]}},"gamma":{"status":"ok","data":{"applicable":false,"images":[]}},"delta":{"status":"unavailable","reason":"docker daemon probe failed"}}}
 EOF
 }
 
@@ -170,9 +224,10 @@ write_cve_input() {
     input_file="$1"
     auth_file="$2"
     ca_file="$3"
+    timeout_seconds="$4"
 
     cat <<EOF > "$input_file"
-{"auth_file":"$auth_file","ca_file":"$ca_file","timeout_seconds":300,"hosts":{"alpha":{"status":"ok","data":{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111"},{"reference":"ghcr.io/example/huge:latest","local_digest":"sha256:huge"},{"reference":"ghcr.io/example/error:latest","local_digest":"sha256:error"},{"reference":"ghcr.io/example/timeout:latest","local_digest":"sha256:timeout"}]}},"beta":{"status":"ok","data":{"applicable":true,"images":[{"reference":"mirror.local/example/app:stable","local_digest":"sha256:111"}]}},"gamma":{"status":"ok","data":{"applicable":false,"images":[]}},"delta":{"status":"unavailable","reason":"docker daemon probe failed"}}}
+{"auth_file":"$auth_file","ca_file":"$ca_file","timeout_seconds":$timeout_seconds,"hosts":{"alpha":{"status":"ok","data":{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111"},{"reference":"ghcr.io/example/huge:latest","local_digest":"sha256:huge"},{"reference":"ghcr.io/example/error:latest","local_digest":"sha256:error"},{"reference":"ghcr.io/example/array:latest","local_digest":"sha256:array"},{"reference":"ghcr.io/example/timeout:latest","local_digest":"sha256:timeout"},{"reference":"ghcr.io/example/termhang:latest","local_digest":"sha256:termhang"}]}},"beta":{"status":"ok","data":{"applicable":true,"images":[{"reference":"mirror.local/example/app:stable","local_digest":"sha256:111"}]}},"gamma":{"status":"ok","data":{"applicable":false,"images":[]}},"delta":{"status":"unavailable","reason":"docker daemon probe failed"}}}
 EOF
 }
 
@@ -183,18 +238,21 @@ run_stale_test() {
     stdout_file="$test_dir/stdout.json"
     stderr_file="$test_dir/stderr.txt"
     log_file="$test_dir/commands.log"
+    child_pid_file="$test_dir/child.pid"
     auth_file="$test_dir/auth.json"
     ca_file="$test_dir/registry-ca.pem"
+    timeout_seconds=1
 
     mkdir -p "$bin_dir"
     printf '%s\n' 'controller-auth-secret' > "$auth_file"
     printf '%s\n' 'controller-ca-secret' > "$ca_file"
     write_fake_timeout "$bin_dir"
     write_fake_skopeo "$bin_dir"
-    write_stale_input "$input_file" "$auth_file" "$ca_file"
+    write_stale_input "$input_file" "$auth_file" "$ca_file" "$timeout_seconds"
 
     PATH="$bin_dir:$PATH" \
         LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CHILD_PID_FILE="$child_pid_file" \
         /usr/bin/python3 "$stale_helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
 
     /usr/bin/python3 - "$stdout_file" <<'PY'
@@ -218,7 +276,9 @@ if alpha["data"]["images"][0] != {
     raise SystemExit("alpha successful image mismatch")
 
 expected_unavailable = [
+    {"reference": "ghcr.io/example/array:latest", "reason": "skopeo inspect returned malformed JSON"},
     {"reference": "ghcr.io/example/bad:latest", "reason": "skopeo inspect failed"},
+    {"reference": "ghcr.io/example/termhang:latest", "reason": "skopeo inspect timed out"},
     {"reference": "ghcr.io/example/timeout:latest", "reason": "skopeo inspect timed out"},
 ]
 if alpha["data"]["unavailable"] != expected_unavailable:
@@ -244,13 +304,16 @@ PY
 
     assert_not_contains "$stdout_file" "controller-secret" "image_stale leaked controller secrets to stdout"
     assert_not_contains "$stderr_file" "controller-secret" "image_stale leaked controller secrets to stderr"
-    assert_contains "$log_file" 'timeout 300 skopeo docker://ghcr.io/example/app:latest' "image_stale did not bound skopeo with 300 seconds"
-    assert_contains "$log_file" 'timeout 300 skopeo docker://ghcr.io/example/timeout:latest' "image_stale did not apply the timeout to the timed-out image"
-    assert_contains "$log_file" 'timeout 300 skopeo docker://ghcr.io/example/bad:latest' "image_stale did not continue after a failing image"
+    assert_contains "$log_file" "SSL_CERT_FILE=$ca_file" "image_stale did not pass the configured CA file"
+    assert_contains "$log_file" '--tls-verify=true --authfile' "image_stale did not invoke skopeo inspect"
+    assert_contains "$log_file" 'docker://ghcr.io/example/timeout:latest' "image_stale did not apply the timeout to the timed-out image"
+    assert_contains "$log_file" 'docker://ghcr.io/example/termhang:latest' "image_stale did not reach the SIGTERM-resistant image"
+    assert_contains "$log_file" 'docker://ghcr.io/example/bad:latest' "image_stale did not continue after a failing image"
     assert_contains "$log_file" '--authfile' "image_stale did not pass the configured auth file to skopeo"
     assert_contains "$log_file" '--override-os linux --override-arch amd64' "image_stale did not pass platform overrides to skopeo"
     assert_line_count "$log_file" 5 "image_stale command count changed unexpectedly"
-    if [ "$(grep -c 'skopeo inspect .* docker://ghcr.io/example/app:latest' "$log_file")" -ne 1 ]; then
+    assert_process_gone "$child_pid_file" "image_stale left the SIGTERM-resistant child running"
+    if [ "$(grep -c 'docker://ghcr.io/example/app:latest$' "$log_file")" -ne 1 ]; then
         fail "image_stale inspected the shared tag more than once"
     fi
 }
@@ -262,18 +325,21 @@ run_cve_test() {
     stdout_file="$test_dir/stdout.json"
     stderr_file="$test_dir/stderr.txt"
     log_file="$test_dir/commands.log"
+    child_pid_file="$test_dir/child.pid"
     auth_file="$test_dir/auth.json"
     ca_file="$test_dir/registry-ca.pem"
+    timeout_seconds=1
 
     mkdir -p "$bin_dir"
     printf '%s\n' 'controller-auth-secret' > "$auth_file"
     printf '%s\n' 'controller-ca-secret' > "$ca_file"
     write_fake_timeout "$bin_dir"
     write_fake_trivy "$bin_dir"
-    write_cve_input "$input_file" "$auth_file" "$ca_file"
+    write_cve_input "$input_file" "$auth_file" "$ca_file" "$timeout_seconds"
 
     PATH="$bin_dir:$PATH" \
         LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CHILD_PID_FILE="$child_pid_file" \
         /usr/bin/python3 "$cve_helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
 
     /usr/bin/python3 - "$stdout_file" <<'PY'
@@ -297,8 +363,10 @@ if alpha["data"]["images"] != [{
     raise SystemExit("alpha successful scan mismatch")
 
 expected_unavailable = [
+    {"reference": "ghcr.io/example/array:latest", "digest": "sha256:array", "reason": "trivy image scan returned malformed JSON"},
     {"reference": "ghcr.io/example/error:latest", "digest": "sha256:error", "reason": "trivy image scan failed"},
     {"reference": "ghcr.io/example/huge:latest", "digest": "sha256:huge", "reason": "trivy image payload exceeded 2000 vulnerabilities"},
+    {"reference": "ghcr.io/example/termhang:latest", "digest": "sha256:termhang", "reason": "trivy image scan timed out"},
     {"reference": "ghcr.io/example/timeout:latest", "digest": "sha256:timeout", "reason": "trivy image scan timed out"},
 ]
 if alpha["data"]["unavailable"] != expected_unavailable:
@@ -326,10 +394,14 @@ PY
 
     assert_not_contains "$stdout_file" "controller-secret" "image_cve leaked controller secrets to stdout"
     assert_not_contains "$stderr_file" "controller-secret" "image_cve leaked controller secrets to stderr"
-    assert_contains "$log_file" 'timeout 300 trivy ghcr.io/example/app@sha256:111' "image_cve did not bound trivy with 300 seconds"
-    assert_contains "$log_file" 'timeout 300 trivy ghcr.io/example/timeout@sha256:timeout' "image_cve did not apply the timeout to the timed-out image"
-    assert_contains "$log_file" 'timeout 300 trivy ghcr.io/example/error@sha256:error' "image_cve did not continue after a failing scan"
-    if [ "$(grep -c 'trivy image --quiet --format json --timeout 5m0s --image-src remote ghcr.io/example/app@sha256:111' "$log_file")" -ne 1 ]; then
+    assert_contains "$log_file" "SSL_CERT_FILE=$ca_file" "image_cve did not pass the configured CA file"
+    assert_contains "$log_file" 'AUTH_CONFIG=present' "image_cve did not stage the configured auth file"
+    assert_contains "$log_file" 'ghcr.io/example/timeout@sha256:timeout' "image_cve did not apply the timeout to the timed-out image"
+    assert_contains "$log_file" 'ghcr.io/example/termhang@sha256:termhang' "image_cve did not reach the SIGTERM-resistant image"
+    assert_contains "$log_file" 'ghcr.io/example/error@sha256:error' "image_cve did not continue after a failing scan"
+    assert_line_count "$log_file" 6 "image_cve command count changed unexpectedly"
+    assert_process_gone "$child_pid_file" "image_cve left the SIGTERM-resistant child running"
+    if [ "$(grep -c 'ghcr.io/example/app@sha256:111$' "$log_file")" -ne 1 ]; then
         fail "image_cve scanned the shared digest more than once"
     fi
 }

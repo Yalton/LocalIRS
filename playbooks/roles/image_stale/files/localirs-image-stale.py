@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from collections import OrderedDict
@@ -16,6 +17,7 @@ SKOPEO_FAILED_REASON = "skopeo inspect failed"
 SKOPEO_TIMEOUT_REASON = "skopeo inspect timed out"
 SKOPEO_MALFORMED_REASON = "skopeo inspect returned malformed JSON"
 SKOPEO_MISSING_DIGEST_REASON = "skopeo inspect missing remote digest"
+TIMEOUT_KILL_GRACE_SECONDS = 0.2
 
 
 def normalize_platform(entry: dict[str, object]) -> tuple[str, str, str]:
@@ -26,11 +28,41 @@ def normalize_platform(entry: dict[str, object]) -> tuple[str, str, str]:
     )
 
 
+def run_command(command: list[str], env: dict[str, str], timeout_seconds: int) -> subprocess.CompletedProcess[str] | None:
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+
+    try:
+        stdout, stderr = process.communicate(timeout=timeout_seconds)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = process.communicate(timeout=TIMEOUT_KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            stdout, stderr = process.communicate()
+        return subprocess.CompletedProcess(command, 124, stdout or "", stderr or "")
+
+
 def run_skopeo(reference: str, platform: tuple[str, str, str], auth_file: str, ca_file: str, timeout_seconds: int) -> dict[str, str]:
     target = f"docker://{reference}"
     command = [
-        "timeout",
-        str(timeout_seconds),
         "skopeo",
         "inspect",
         "--tls-verify=true",
@@ -50,15 +82,8 @@ def run_skopeo(reference: str, platform: tuple[str, str, str], auth_file: str, c
     if ca_file:
         env["SSL_CERT_FILE"] = ca_file
 
-    try:
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=env,
-        )
-    except OSError:
+    result = run_command(command, env, timeout_seconds)
+    if result is None:
         return {"reason": SKOPEO_FAILED_REASON}
 
     if result.returncode == 124:
@@ -69,6 +94,8 @@ def run_skopeo(reference: str, platform: tuple[str, str, str], auth_file: str, c
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError:
+        return {"reason": SKOPEO_MALFORMED_REASON}
+    if not isinstance(payload, dict):
         return {"reason": SKOPEO_MALFORMED_REASON}
 
     remote_digest = str(payload.get("Digest", "") or "").strip()
@@ -98,6 +125,8 @@ def main() -> int:
     try:
         input_path = Path(sys.argv[1])
         payload = json.loads(input_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return 2
         hosts = payload.get("hosts", {})
         auth_file = str(payload.get("auth_file", "") or "")
         ca_file = str(payload.get("ca_file", "") or "")

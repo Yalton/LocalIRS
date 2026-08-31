@@ -10,6 +10,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAYBOOK = ROOT / "playbooks/tests/slow_sweep_compat.yml"
+SLOW_SWEEP = ROOT / "playbooks/slow_sweep.yml"
+INVENTORY = ROOT / "playbooks/inventory.yml"
+SLOW_FIXTURE = ROOT / "testdata/sweep-slow-fixture.json"
 
 ROLE_TEXTS = {
     "security_updates": (ROOT / "playbooks/roles/security_updates/tasks/main.yml").read_text(),
@@ -42,8 +45,11 @@ def require(condition: bool, message: str) -> None:
 
 
 def main() -> None:
+    require(SLOW_SWEEP.is_file(), "slow_sweep.yml is missing")
     plays = yaml.safe_load(COMPAT_TEXT)
     require(isinstance(plays, list) and plays, "slow_sweep_compat.yml did not parse as a play list")
+    slow_plays = yaml.safe_load(SLOW_SWEEP.read_text())
+    require(isinstance(slow_plays, list) and len(slow_plays) == 2, "slow_sweep.yml did not parse as a two-play list")
     for role_name in ("image_stale", "image_cve", "proxmox_slow"):
         tasks = yaml.safe_load(ROLE_TEXTS[role_name])
         require(isinstance(tasks, list) and tasks, f"{role_name} tasks did not parse as a task list")
@@ -133,6 +139,80 @@ def main() -> None:
     require('"exclude":["207"]' in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing exclude-list coverage")
     require('"exclude":"205,206,207"' in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing exclude-string coverage")
     require("backup-history-500.json" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing paginated backup-history coverage")
+    slow_text = SLOW_SWEEP.read_text()
+    require("ignore_unreachable: true" in slow_text, "slow_sweep.yml missing ignore_unreachable")
+    require("groups['all']" in slow_text, "slow_sweep.yml must assemble from groups['all']")
+    require("localirs.sweep.v1" in slow_text, "slow_sweep.yml missing payload schema")
+    require("to_json" in slow_text, "slow_sweep.yml missing JSON payload encoding")
+    require('mode: "0600"' in slow_text, "slow_sweep.yml missing 0600 output mode")
+    require("collected_at" not in slow_text, "slow_sweep.yml must not emit a generated collection timestamp")
+    require("generated_at" not in slow_text, "slow_sweep.yml must not emit a generated collection timestamp")
+    require("localirs_proxmox_backup_by_host" in slow_text, "slow_sweep.yml missing proxmox backup join")
+    require("localirs_proxmox_storage_by_host" in slow_text, "slow_sweep.yml missing proxmox storage join")
+    require("localirs_image_stale_by_host" in slow_text, "slow_sweep.yml missing image_stale join")
+    require("localirs_image_cve_by_host" in slow_text, "slow_sweep.yml missing image_cve join")
+    require("LOCALIRS_SLOW_EOL_CACHE" in slow_text, "slow_sweep.yml missing EOL cache input")
+    require("LOCALIRS_SLOW_EOL_PRODUCTS" in slow_text, "slow_sweep.yml missing EOL products input")
+
+    inventory = yaml.safe_load(INVENTORY.read_text())
+    require(isinstance(inventory, dict), "inventory.yml did not parse as a mapping")
+    fixture = yaml.safe_load(SLOW_FIXTURE.read_text())
+    require(isinstance(fixture, dict), "sweep-slow-fixture.json did not parse as an object")
+    hosts = fixture.get("hosts")
+    require(isinstance(hosts, dict) and hosts, "sweep-slow-fixture.json missing hosts")
+
+    inventory_hosts: list[str] = []
+    children = (((inventory.get("all") or {}).get("children")) or {})
+    require(isinstance(children, dict) and children, "inventory.yml missing all.children")
+    for group in children.values():
+        if not isinstance(group, dict):
+            continue
+        group_hosts = group.get("hosts", {})
+        if not isinstance(group_hosts, dict):
+            continue
+        inventory_hosts.extend(group_hosts.keys())
+
+    inventory_hosts = sorted(set(inventory_hosts))
+    require(sorted(hosts.keys()) == inventory_hosts, "slow fixture hosts do not match inventory hosts")
+
+    slow_check_names = sorted(
+        [
+            "os_eol",
+            "security_updates",
+            "reboot_required",
+            "image_stale",
+            "image_cve",
+            "proxmox_backup_stale",
+            "proxmox_storage",
+            "zpool_health",
+        ]
+    )
+    unreachable_seen = False
+    not_applicable_seen = False
+    for host_name, result in hosts.items():
+        require(isinstance(result, dict), f"{host_name} result is not an object")
+        reachable = result.get("reachable")
+        checks = result.get("checks")
+        require(isinstance(reachable, bool), f"{host_name} reachable is not a boolean")
+        require(isinstance(checks, dict), f"{host_name} checks is not an object")
+        if not reachable:
+            unreachable_seen = True
+            require(checks == {}, f"{host_name} is unreachable but still reports checks")
+            continue
+        require(sorted(checks.keys()) == slow_check_names, f"{host_name} reachable checks do not match the eight-check contract")
+        for check_name, check_result in checks.items():
+            require(isinstance(check_result, dict), f"{host_name}/{check_name} is not an object")
+            require(check_result.get("status") == "ok" or check_result.get("status") == "unavailable", f"{host_name}/{check_name} has invalid status")
+            if check_result.get("status") == "ok":
+                data = check_result.get("data")
+                require(isinstance(data, dict), f"{host_name}/{check_name} ok result missing object data")
+                applicable = data.get("applicable")
+                require(isinstance(applicable, bool), f"{host_name}/{check_name} missing applicable boolean")
+                if not applicable:
+                    not_applicable_seen = True
+
+    require(unreachable_seen, "slow fixture must exercise at least one unreachable host")
+    require(not_applicable_seen, "slow fixture must exercise at least one not-applicable slow check")
 
     print("slow collector static checks passed")
 

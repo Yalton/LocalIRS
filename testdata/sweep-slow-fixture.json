@@ -2,7 +2,7 @@
   "schema": "localirs.sweep.v1",
   "sweep": "slow",
   "hosts": {
-    "healthybox": {
+    "serviceStore": {
       "reachable": true,
       "checks": {
         "os_eol": {
@@ -50,7 +50,7 @@
           "data": {
             "applicable": true,
             "vmid": 202,
-            "node": "pve1",
+            "node": "godmachine",
             "last_success_at": "2026-08-29T02:00:00Z",
             "expected_within_seconds": 93600
           }
@@ -58,32 +58,78 @@
         "proxmox_storage": {
           "status": "ok",
           "data": {
-            "applicable": true,
-            "datastores": [
-              {
-                "node": "pve1",
-                "storage": "local-lvm",
-                "pct": 41
-              }
-            ]
+            "applicable": false
           }
         },
         "zpool_health": {
           "status": "ok",
           "data": {
-            "applicable": true,
-            "pools": [
-              {
-                "pool": "tank",
-                "health": "ONLINE",
-                "scrub_errors": 0
-              }
-            ]
+            "applicable": false
           }
         }
       }
     },
-    "problembox": {
+    "flowController": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "unavailable",
+          "reason": "apt security query failed"
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 203,
+            "node": "godmachine",
+            "last_success_at": "2026-08-29T02:30:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "databox": {
       "reachable": true,
       "checks": {
         "os_eol": {
@@ -169,8 +215,8 @@
           "status": "ok",
           "data": {
             "applicable": true,
-            "vmid": 303,
-            "node": "pve1",
+            "vmid": 205,
+            "node": "nexus",
             "last_success_at": "2026-08-20T02:00:00Z",
             "expected_within_seconds": 93600
           }
@@ -178,14 +224,196 @@
         "proxmox_storage": {
           "status": "ok",
           "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "mediabox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
             "applicable": true,
-            "datastores": [
-              {
-                "node": "pve1",
-                "storage": "local-lvm",
-                "pct": 95
-              }
-            ]
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 206,
+            "node": "nexus",
+            "last_success_at": "2026-08-29T03:00:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "securityMonitoring": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 207,
+            "node": "nexus",
+            "last_success_at": "2026-08-29T03:30:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "truenas": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "freebsd",
+            "version_id": "13.3",
+            "eol": "2027-01-31"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 208,
+            "node": "proxbox",
+            "last_success_at": "2026-08-29T04:00:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
           }
         },
         "zpool_health": {
@@ -203,7 +431,775 @@
         }
       }
     },
-    "nonslowbox": {
+    "botbox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 209,
+            "node": "proxbox",
+            "last_success_at": "2026-08-29T04:30:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "gameServers": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 210,
+            "node": "proxbox",
+            "last_success_at": "2026-08-29T05:00:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "webBox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "ubuntu",
+            "version_id": "24.04",
+            "eol": "2029-04-25"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 212,
+            "node": "proxbox",
+            "last_success_at": "2026-08-29T05:30:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "mlbox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "ubuntu",
+            "version_id": "24.04",
+            "eol": "2029-04-25"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 220,
+            "node": "proxlink",
+            "last_success_at": "2026-08-29T06:00:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "ansibleBox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 230,
+            "node": "proxlink",
+            "last_success_at": "2026-08-29T06:30:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "kasm": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 245,
+            "node": "proxlink",
+            "last_success_at": "2026-08-29T07:00:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "devbox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "ubuntu",
+            "version_id": "24.04",
+            "eol": "2029-04-25"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 250,
+            "node": "proxlink",
+            "last_success_at": "2026-08-29T07:30:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "LLCBox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "ubuntu",
+            "version_id": "24.04",
+            "eol": "2029-04-25"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "vmid": 275,
+            "node": "proxlink",
+            "last_success_at": "2026-08-29T08:00:00Z",
+            "expected_within_seconds": 93600
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "godmachine": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "datastores": [
+              {
+                "node": "godmachine",
+                "storage": "local-lvm",
+                "pct": 95
+              }
+            ]
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "nexus": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "datastores": [
+              {
+                "node": "nexus",
+                "storage": "local-zfs",
+                "pct": 41
+              }
+            ]
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "proxbox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "datastores": [
+              {
+                "node": "proxbox",
+                "storage": "local-lvm",
+                "pct": 44
+              }
+            ]
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "proxlink": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "debian",
+            "version_id": "12",
+            "eol": "2028-06-10"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "datastores": [
+              {
+                "node": "proxlink",
+                "storage": "truenas-nfs",
+                "pct": 52
+              }
+            ]
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
+    },
+    "pi-one": {
       "reachable": true,
       "checks": {
         "os_eol": {
@@ -262,63 +1258,7 @@
         }
       }
     },
-    "blindspotbox": {
-      "reachable": true,
-      "checks": {
-        "os_eol": {
-          "status": "ok",
-          "data": {
-            "applicable": true,
-            "os_id": "debian",
-            "version_id": "12",
-            "eol": "2028-06-10"
-          }
-        },
-        "security_updates": {
-          "status": "unavailable",
-          "reason": "security metadata query failed"
-        },
-        "reboot_required": {
-          "status": "ok",
-          "data": {
-            "applicable": true,
-            "required": false,
-            "reasons": []
-          }
-        },
-        "image_stale": {
-          "status": "ok",
-          "data": {
-            "applicable": false
-          }
-        },
-        "image_cve": {
-          "status": "ok",
-          "data": {
-            "applicable": false
-          }
-        },
-        "proxmox_backup_stale": {
-          "status": "ok",
-          "data": {
-            "applicable": false
-          }
-        },
-        "proxmox_storage": {
-          "status": "ok",
-          "data": {
-            "applicable": false
-          }
-        },
-        "zpool_health": {
-          "status": "ok",
-          "data": {
-            "applicable": false
-          }
-        }
-      }
-    },
-    "offlinebox": {
+    "pi-two": {
       "reachable": false,
       "checks": {}
     }

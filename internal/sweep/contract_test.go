@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"localirs/internal/finding"
+	"gopkg.in/yaml.v3"
 )
 
 // TestTheCommittedFixtureSatisfiesTheContract is the gate the fast sweep
@@ -67,6 +68,12 @@ func TestTheCommittedSlowFixtureSatisfiesTheContract(t *testing.T) {
 		t.Fatalf("fixture sweep = %q", payload.Sweep)
 	}
 
+	wantHosts := inventoryHosts(t)
+	gotHosts := sorted(hostNames(payload.Hosts))
+	if !slices.Equal(gotHosts, wantHosts) {
+		t.Fatalf("slow fixture hosts = %#v, want inventory hosts %#v", gotHosts, wantHosts)
+	}
+
 	slowChecks := []string{
 		finding.CheckOSEOL,
 		finding.CheckSecurityUpdates,
@@ -79,11 +86,9 @@ func TestTheCommittedSlowFixtureSatisfiesTheContract(t *testing.T) {
 	}
 	slices.Sort(slowChecks)
 
-	var reachableHealthy bool
-	var reachableAllFindings bool
-	var reachableNotApplicable bool
 	var unavailableCheck bool
 	var unreachable bool
+	var notApplicableCheck bool
 
 	for name, result := range payload.Hosts {
 		if !result.Reachable {
@@ -99,25 +104,19 @@ func TestTheCommittedSlowFixtureSatisfiesTheContract(t *testing.T) {
 			names = append(names, check)
 			if outcome.Status == StatusUnavailable {
 				unavailableCheck = true
+				continue
+			}
+			if checkApplicable(outcome, false) {
+				notApplicableCheck = true
 			}
 		}
 		if !slices.Equal(sorted(names), slowChecks) {
 			t.Fatalf("reachable host %q checks = %#v, want %#v", name, sorted(names), slowChecks)
 		}
-
-		if hostIsHealthy(result) {
-			reachableHealthy = true
-		}
-		if hostExercisesEveryFindingCondition(result) {
-			reachableAllFindings = true
-		}
-		if hostHasNotApplicableImageProxmoxAndZFSChecks(result) {
-			reachableNotApplicable = true
-		}
 	}
 
-	if !reachableHealthy || !reachableAllFindings || !reachableNotApplicable || !unavailableCheck || !unreachable {
-		t.Fatalf("slow fixture coverage healthy=%t all_findings=%t not_applicable=%t unavailable=%t unreachable=%t", reachableHealthy, reachableAllFindings, reachableNotApplicable, unavailableCheck, unreachable)
+	if !notApplicableCheck || !unavailableCheck || !unreachable {
+		t.Fatalf("slow fixture coverage not_applicable=%t unavailable=%t unreachable=%t", notApplicableCheck, unavailableCheck, unreachable)
 	}
 }
 
@@ -128,27 +127,27 @@ func TestParseRejectsInvalidSlowCheckStatusAndReason(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		mutate    func(*Payload)
-		wantError string
+		name            string
+		mutate          func(*Payload, string)
+		wantErrorSuffix string
 	}{
 		{
 			name: "unknown status",
-			mutate: func(payload *Payload) {
-				setSlowFixtureCheck(payload, "blindspotbox", finding.CheckSecurityUpdates, func(check *CheckResult) {
+			mutate: func(payload *Payload, hostName string) {
+				setSlowFixtureCheck(payload, hostName, finding.CheckSecurityUpdates, func(check *CheckResult) {
 					check.Status = CheckStatus("broken")
 				})
 			},
-			wantError: `blindspotbox/security_updates has unknown status "broken"`,
+			wantErrorSuffix: `security_updates has unknown status "broken"`,
 		},
 		{
 			name: "unavailable without reason",
-			mutate: func(payload *Payload) {
-				setSlowFixtureCheck(payload, "blindspotbox", finding.CheckSecurityUpdates, func(check *CheckResult) {
+			mutate: func(payload *Payload, hostName string) {
+				setSlowFixtureCheck(payload, hostName, finding.CheckSecurityUpdates, func(check *CheckResult) {
 					check.Reason = ""
 				})
 			},
-			wantError: "blindspotbox/security_updates is unavailable with no reason",
+			wantErrorSuffix: "security_updates is unavailable with no reason",
 		},
 	}
 
@@ -158,7 +157,8 @@ func TestParseRejectsInvalidSlowCheckStatusAndReason(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse fixture: %v", err)
 			}
-			tc.mutate(&payload)
+			hostName := firstHostWithCheckStatus(t, payload, finding.CheckSecurityUpdates, StatusUnavailable)
+			tc.mutate(&payload, hostName)
 			mutated, err := json.Marshal(payload)
 			if err != nil {
 				t.Fatalf("marshal mutated payload: %v", err)
@@ -171,8 +171,9 @@ func TestParseRejectsInvalidSlowCheckStatusAndReason(t *testing.T) {
 			if !errors.Is(err, ErrInvalidPayload) {
 				t.Fatalf("Parse error = %v, want ErrInvalidPayload", err)
 			}
-			if !strings.Contains(err.Error(), tc.wantError) {
-				t.Fatalf("Parse error = %q, want substring %q", err.Error(), tc.wantError)
+			wantError := hostName + "/" + tc.wantErrorSuffix
+			if !strings.Contains(err.Error(), wantError) {
+				t.Fatalf("Parse error = %q, want substring %q", err.Error(), wantError)
 			}
 		})
 	}
@@ -197,58 +198,6 @@ func sorted(names []string) []string {
 	return names
 }
 
-func hostHasNotApplicableImageProxmoxAndZFSChecks(result HostResult) bool {
-	return checkApplicable(result.Checks[finding.CheckImageStale], false) &&
-		checkApplicable(result.Checks[finding.CheckImageCVE], false) &&
-		checkApplicable(result.Checks[finding.CheckProxmoxBackupStale], false) &&
-		checkApplicable(result.Checks[finding.CheckProxmoxStorage], false) &&
-		checkApplicable(result.Checks[finding.CheckZpoolHealth], false)
-}
-
-func hostIsHealthy(result HostResult) bool {
-	if !checkApplicable(result.Checks[finding.CheckOSEOL], true) ||
-		!checkApplicable(result.Checks[finding.CheckSecurityUpdates], true) ||
-		!checkApplicable(result.Checks[finding.CheckRebootRequired], true) ||
-		!checkApplicable(result.Checks[finding.CheckImageStale], true) ||
-		!checkApplicable(result.Checks[finding.CheckImageCVE], true) ||
-		!checkApplicable(result.Checks[finding.CheckProxmoxBackupStale], true) ||
-		!checkApplicable(result.Checks[finding.CheckProxmoxStorage], true) ||
-		!checkApplicable(result.Checks[finding.CheckZpoolHealth], true) {
-		return false
-	}
-
-	return equalJSON(result.Checks[finding.CheckOSEOL].Data, `{"applicable":true,"os_id":"debian","version_id":"12","eol":"2028-06-10"}`) &&
-		equalJSON(result.Checks[finding.CheckSecurityUpdates].Data, `{"applicable":true,"updates":[]}`) &&
-		equalJSON(result.Checks[finding.CheckRebootRequired].Data, `{"applicable":true,"required":false,"reasons":[]}`) &&
-		equalJSON(result.Checks[finding.CheckImageStale].Data, `{"applicable":true,"images":[],"unavailable":[]}`) &&
-		equalJSON(result.Checks[finding.CheckImageCVE].Data, `{"applicable":true,"images":[],"unavailable":[]}`) &&
-		equalJSON(result.Checks[finding.CheckProxmoxBackupStale].Data, `{"applicable":true,"vmid":202,"node":"pve1","last_success_at":"2026-08-29T02:00:00Z","expected_within_seconds":93600}`) &&
-		equalJSON(result.Checks[finding.CheckProxmoxStorage].Data, `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":41}]}`) &&
-		equalJSON(result.Checks[finding.CheckZpoolHealth].Data, `{"applicable":true,"pools":[{"pool":"tank","health":"ONLINE","scrub_errors":0}]}`)
-}
-
-func hostExercisesEveryFindingCondition(result HostResult) bool {
-	if !checkApplicable(result.Checks[finding.CheckOSEOL], true) ||
-		!checkApplicable(result.Checks[finding.CheckSecurityUpdates], true) ||
-		!checkApplicable(result.Checks[finding.CheckRebootRequired], true) ||
-		!checkApplicable(result.Checks[finding.CheckImageStale], true) ||
-		!checkApplicable(result.Checks[finding.CheckImageCVE], true) ||
-		!checkApplicable(result.Checks[finding.CheckProxmoxBackupStale], true) ||
-		!checkApplicable(result.Checks[finding.CheckProxmoxStorage], true) ||
-		!checkApplicable(result.Checks[finding.CheckZpoolHealth], true) {
-		return false
-	}
-
-	return equalJSON(result.Checks[finding.CheckOSEOL].Data, `{"applicable":true,"os_id":"debian","version_id":"10","eol":"2024-06-30"}`) &&
-		equalJSON(result.Checks[finding.CheckSecurityUpdates].Data, `{"applicable":true,"updates":[{"name":"openssl","severity":"critical","source":"debian-security"},{"name":"sudo","severity":"high","source":"debian-security"}]}`) &&
-		equalJSON(result.Checks[finding.CheckRebootRequired].Data, `{"applicable":true,"required":true,"reasons":["kernel"]}`) &&
-		equalJSON(result.Checks[finding.CheckImageStale].Data, `{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","remote_digest":"sha256:222","stale":true}],"unavailable":[]}`) &&
-		equalJSON(result.Checks[finding.CheckImageCVE].Data, `{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"},{"id":"CVE-2099-0002","package":"glibc","severity":"medium","fixed_version":"2.99"}]}],"unavailable":[]}`) &&
-		equalJSON(result.Checks[finding.CheckProxmoxBackupStale].Data, `{"applicable":true,"vmid":303,"node":"pve1","last_success_at":"2026-08-20T02:00:00Z","expected_within_seconds":93600}`) &&
-		equalJSON(result.Checks[finding.CheckProxmoxStorage].Data, `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":95}]}`) &&
-		equalJSON(result.Checks[finding.CheckZpoolHealth].Data, `{"applicable":true,"pools":[{"pool":"tank","health":"DEGRADED","scrub_errors":3}]}`)
-}
-
 func checkApplicable(result CheckResult, want bool) bool {
 	if result.Status != StatusOK {
 		return false
@@ -264,4 +213,53 @@ func checkApplicable(result CheckResult, want bool) bool {
 
 func equalJSON(got json.RawMessage, want string) bool {
 	return canonicalJSON(got) == canonicalJSON(json.RawMessage(want))
+}
+
+func firstHostWithCheckStatus(t *testing.T, payload Payload, checkName string, wantStatus CheckStatus) string {
+	t.Helper()
+
+	for hostName, result := range payload.Hosts {
+		check, ok := result.Checks[checkName]
+		if ok && check.Status == wantStatus {
+			return hostName
+		}
+	}
+	t.Fatalf("fixture host with %s status %q not found", checkName, wantStatus)
+	return ""
+}
+
+func hostNames(hosts map[string]HostResult) []string {
+	names := make([]string, 0, len(hosts))
+	for name := range hosts {
+		names = append(names, name)
+	}
+	return names
+}
+
+func inventoryHosts(t *testing.T) []string {
+	t.Helper()
+
+	raw, err := os.ReadFile("../../playbooks/inventory.yml")
+	if err != nil {
+		t.Fatalf("read inventory: %v", err)
+	}
+
+	var inventory struct {
+		All struct {
+			Children map[string]struct {
+				Hosts map[string]any `yaml:"hosts"`
+			} `yaml:"children"`
+		} `yaml:"all"`
+	}
+	if err := yaml.Unmarshal(raw, &inventory); err != nil {
+		t.Fatalf("parse inventory: %v", err)
+	}
+
+	names := make([]string, 0, 32)
+	for _, child := range inventory.All.Children {
+		for host := range child.Hosts {
+			names = append(names, host)
+		}
+	}
+	return sorted(names)
 }

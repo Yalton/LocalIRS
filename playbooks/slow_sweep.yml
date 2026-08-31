@@ -1,0 +1,199 @@
+---
+- name: Collect slow host-local checks
+  hosts: all
+  gather_facts: false
+  become: true
+  ignore_unreachable: true
+  any_errors_fatal: false
+  pre_tasks:
+    - name: Probe the Ansible connection without privilege escalation
+      become: false
+      ansible.builtin.command:
+        argv: [/bin/true]
+      register: localirs_connection_probe
+      changed_when: false
+      failed_when: false
+  tasks:
+    - name: Run privileged slow host-local checks
+      block:
+        - name: Run os_eol check
+          ansible.builtin.include_role:
+            name: os_eol
+
+        - name: Run security_updates check
+          ansible.builtin.include_role:
+            name: security_updates
+
+        - name: Run reboot_required check
+          ansible.builtin.include_role:
+            name: reboot_required
+
+        - name: Run image_inventory check
+          ansible.builtin.include_role:
+            name: image_inventory
+
+        - name: Run zpool_health check
+          ansible.builtin.include_role:
+            name: zpool_health
+      rescue:
+        - name: Report host-local slow checks unavailable after privileged collection failed
+          become: false
+          vars:
+            localirs_slow_failure_reason: "{{ (ansible_failed_result.msg | default('') | trim) or (ansible_failed_result.module_stderr | default('') | trim) or 'privileged slow checks failed' }}"
+          ansible.builtin.set_fact:
+            localirs_check_os_eol: "{{ localirs_check_os_eol | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_check_security_updates: "{{ localirs_check_security_updates | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_check_reboot_required: "{{ localirs_check_reboot_required | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_image_inventory: "{{ localirs_image_inventory | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_check_zpool_health: "{{ localirs_check_zpool_health | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+
+- name: Assemble the slow sweep document
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  vars:
+    localirs_check_names:
+      - os_eol
+      - security_updates
+      - reboot_required
+      - image_stale
+      - image_cve
+      - proxmox_backup_stale
+      - proxmox_storage
+      - zpool_health
+    localirs_target_hosts: "{{ groups['all'] | difference(['localhost']) }}"
+    localirs_slow_eol_cache_file: "{{ localirs_eol_cache_path | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_EOL_CACHE'), true) }}"
+    localirs_slow_eol_products_file: "{{ localirs_eol_products_path | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_EOL_PRODUCTS'), true) }}"
+  tasks:
+    - name: Reset slow assembly scratch facts
+      ansible.builtin.set_fact:
+        localirs_hosts: {}
+        localirs_os_eol_by_host: {}
+        localirs_os_eol_cache: {}
+        localirs_os_eol_controller_ready: false
+        localirs_os_eol_product_by_os_id: {}
+        localirs_os_eol_products: {}
+
+    - name: Load os_eol controller inputs
+      block:
+        - name: Read the EOL products mapping
+          ansible.builtin.slurp:
+            path: "{{ localirs_slow_eol_products_file }}"
+          register: localirs_os_eol_products_raw
+
+        - name: Read the cached EOL data
+          ansible.builtin.slurp:
+            path: "{{ localirs_slow_eol_cache_file }}"
+          register: localirs_os_eol_cache_raw
+
+        - name: Decode os_eol controller inputs
+          ansible.builtin.set_fact:
+            localirs_os_eol_products: "{{ localirs_os_eol_products_raw.content | b64decode | from_yaml }}"
+            localirs_os_eol_cache: "{{ localirs_os_eol_cache_raw.content | b64decode | from_yaml }}"
+
+        - name: Build the os_eol product map by os-release ID
+          ansible.builtin.set_fact:
+            localirs_os_eol_product_by_os_id: "{{ localirs_os_eol_product_by_os_id | combine({ item.1: item.0.product }) }}"
+          loop: "{{ localirs_os_eol_products.products | default([]) | subelements('os_ids') }}"
+          when: >-
+            localirs_os_eol_products is mapping
+            and localirs_os_eol_products.products is defined
+            and localirs_os_eol_products.products is sequence
+
+        - name: Mark os_eol controller inputs ready
+          ansible.builtin.set_fact:
+            localirs_os_eol_controller_ready: "{{ localirs_os_eol_products is mapping and localirs_os_eol_products.products is defined and localirs_os_eol_products.products is sequence and localirs_os_eol_cache is mapping }}"
+      rescue:
+        - name: Leave os_eol controller inputs unavailable
+          ansible.builtin.set_fact:
+            localirs_os_eol_controller_ready: false
+
+    - name: Run image_stale controller enrichment on localhost
+      ansible.builtin.include_role:
+        name: image_stale
+
+    - name: Run image_cve controller enrichment on localhost
+      ansible.builtin.include_role:
+        name: image_cve
+
+    - name: Run proxmox_slow controller enrichment on localhost
+      ansible.builtin.include_role:
+        name: proxmox_slow
+
+    - name: Seed every targeted host as unreachable with no checks
+      ansible.builtin.set_fact:
+        localirs_hosts: "{{ (localirs_hosts | default({})) | combine({ item: {'reachable': false, 'checks': {}} }) }}"
+      loop: "{{ localirs_target_hosts }}"
+
+    - name: Mark each connected inventory host reachable
+      ansible.builtin.set_fact:
+        localirs_hosts: "{{ localirs_hosts | combine({ item: {'reachable': true} }, recursive=true) }}"
+      loop: "{{ localirs_target_hosts }}"
+      when: >-
+        (hostvars[item]['localirs_connection_probe'] | default({}) | length > 0)
+        and not ((hostvars[item]['localirs_connection_probe'] | default({})).unreachable | default(false) | bool)
+
+    - name: Join os_eol cache data for reachable hosts
+      ansible.builtin.set_fact:
+        localirs_os_eol_by_host: "{{ localirs_os_eol_by_host | combine({ item: localirs_os_eol_result }) }}"
+      loop: "{{ localirs_target_hosts }}"
+      when: localirs_hosts[item].reachable | default(false) | bool
+      vars:
+        localirs_os_eol_host_check: "{{ hostvars[item].localirs_check_os_eol | default({}) }}"
+        localirs_os_eol_host_data: "{{ localirs_os_eol_host_check.data | default({}) }}"
+        localirs_os_eol_os_id: "{{ localirs_os_eol_host_data.os_id | default('') | trim | lower }}"
+        localirs_os_eol_version_id: "{{ localirs_os_eol_host_data.version_id | default('') | trim }}"
+        localirs_os_eol_product: "{{ localirs_os_eol_product_by_os_id[localirs_os_eol_os_id] | default('') }}"
+        localirs_os_eol_cycle: "{{ (localirs_os_eol_cache[localirs_os_eol_product] | default([]) | selectattr('cycle', 'equalto', localirs_os_eol_version_id) | list | first | default({})) }}"
+        localirs_os_eol_date: "{{ localirs_os_eol_cycle.eol if (localirs_os_eol_cycle is mapping and localirs_os_eol_cycle.eol is defined and localirs_os_eol_cycle.eol is string) else '' }}"
+        localirs_os_eol_result: >-
+          {{
+            localirs_os_eol_host_check
+            if (localirs_os_eol_host_check.status | default('')) == 'unavailable'
+            else {'status': 'unavailable', 'reason': 'os lifecycle collector output unavailable'}
+            if (localirs_os_eol_host_check.status | default('')) != 'ok'
+            else {'status': 'unavailable', 'reason': 'os lifecycle data unavailable'}
+            if not (localirs_os_eol_controller_ready | default(false) | bool)
+            else {'status': 'unavailable', 'reason': 'os lifecycle product unavailable'}
+            if (localirs_os_eol_product | length) == 0
+            else {'status': 'unavailable', 'reason': 'os lifecycle date unavailable'}
+            if (localirs_os_eol_date | trim | length) == 0
+            else {
+              'status': 'ok',
+              'data': {
+                'applicable': true,
+                'os_id': localirs_os_eol_os_id,
+                'version_id': localirs_os_eol_version_id,
+                'eol': localirs_os_eol_date | trim
+              }
+            }
+          }}
+
+    - name: Assemble the eight slow checks for each reachable host
+      ansible.builtin.set_fact:
+        localirs_hosts: "{{ localirs_hosts | combine({ item: {'checks': localirs_host_checks} }, recursive=true) }}"
+      loop: "{{ localirs_target_hosts }}"
+      when: localirs_hosts[item].reachable | default(false) | bool
+      vars:
+        localirs_host_checks:
+          os_eol: "{{ localirs_os_eol_by_host[item] | default({'status': 'unavailable', 'reason': 'os lifecycle result unavailable'}) }}"
+          security_updates: "{{ hostvars[item].localirs_check_security_updates | default({'status': 'unavailable', 'reason': 'security updates result unavailable'}) }}"
+          reboot_required: "{{ hostvars[item].localirs_check_reboot_required | default({'status': 'unavailable', 'reason': 'reboot required result unavailable'}) }}"
+          image_stale: "{{ localirs_image_stale_by_host[item] | default({'status': 'unavailable', 'reason': 'image stale result unavailable'}) }}"
+          image_cve: "{{ localirs_image_cve_by_host[item] | default({'status': 'unavailable', 'reason': 'image CVE result unavailable'}) }}"
+          proxmox_backup_stale: "{{ localirs_proxmox_backup_by_host[item] | default({'status': 'ok', 'data': {'applicable': false}}) }}"
+          proxmox_storage: "{{ localirs_proxmox_storage_by_host[item] | default({'status': 'ok', 'data': {'applicable': false}}) }}"
+          zpool_health: "{{ hostvars[item].localirs_check_zpool_health | default({'status': 'unavailable', 'reason': 'zpool health result unavailable'}) }}"
+
+    - name: Build the payload
+      ansible.builtin.set_fact:
+        localirs_payload:
+          schema: localirs.sweep.v1
+          sweep: "{{ localirs_sweep }}"
+          hosts: "{{ localirs_hosts }}"
+
+    - name: Write the payload
+      ansible.builtin.copy:
+        content: "{{ localirs_payload | to_json }}"
+        dest: "{{ localirs_output }}"
+        mode: "0600"

@@ -1,0 +1,68 @@
+---
+- name: Reset image_stale scratch facts
+  ansible.builtin.set_fact:
+    localirs_image_stale_input_hosts: {}
+
+- name: Collect image inventory facts for image_stale
+  ansible.builtin.set_fact:
+    localirs_image_stale_input_hosts: "{{ localirs_image_stale_input_hosts | combine({ item: hostvars[item].localirs_image_inventory }) }}"
+  loop: "{{ groups['all'] | difference(['localhost']) }}"
+  when: hostvars[item].localirs_image_inventory is defined
+
+- name: Report no image_stale results when no image inventory facts exist
+  ansible.builtin.set_fact:
+    localirs_image_stale_by_host: {}
+  when: (localirs_image_stale_input_hosts | default({}) | length) == 0
+
+- name: Run image_stale controller enrichment
+  when: (localirs_image_stale_input_hosts | default({}) | length) > 0
+  block:
+    - name: Create the image_stale controller input file
+      ansible.builtin.tempfile:
+        state: file
+        suffix: -image-stale-input.json
+      register: localirs_image_stale_input_file
+
+    - name: Write the image_stale controller input file
+      ansible.builtin.copy:
+        content: "{{ {
+          'auth_file': (localirs_image_registry_auth_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_REGISTRY_AUTH_FILE'), true)),
+          'ca_file': (localirs_image_registry_ca_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_REGISTRY_CA_FILE') | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_CA_FILE'), true), true)),
+          'timeout_seconds': (localirs_image_tool_timeout_seconds | default(300)),
+          'hosts': localirs_image_stale_input_hosts
+        } | to_json }}"
+        dest: "{{ localirs_image_stale_input_file.path }}"
+        mode: "0600"
+
+    - name: Execute the image_stale helper
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - "{{ role_path }}/files/localirs-image-stale.py"
+          - "{{ localirs_image_stale_input_file.path }}"
+      register: localirs_image_stale_helper
+      changed_when: false
+      failed_when: false
+
+    - name: Report image_stale unavailable when the helper failed
+      ansible.builtin.set_fact:
+        localirs_image_stale_by_host: "{{ localirs_image_stale_by_host | default({}) | combine({ item: {'status': 'unavailable', 'reason': 'image stale controller processing failed'} }) }}"
+      loop: "{{ localirs_image_stale_input_hosts.keys() | list }}"
+      when: (localirs_image_stale_helper.rc | default(1)) != 0
+
+    - name: Decode the image_stale helper output
+      ansible.builtin.set_fact:
+        localirs_image_stale_by_host: "{{ localirs_image_stale_helper.stdout | from_json }}"
+      when: (localirs_image_stale_helper.rc | default(1)) == 0
+  rescue:
+    - name: Report image_stale unavailable when helper output is malformed
+      ansible.builtin.set_fact:
+        localirs_image_stale_by_host: "{{ localirs_image_stale_by_host | default({}) | combine({ item: {'status': 'unavailable', 'reason': 'image stale controller processing failed'} }) }}"
+      loop: "{{ localirs_image_stale_input_hosts.keys() | list }}"
+  always:
+    - name: Remove the image_stale controller input file
+      ansible.builtin.file:
+        path: "{{ localirs_image_stale_input_file.path }}"
+        state: absent
+      when: localirs_image_stale_input_file is defined
+      failed_when: false

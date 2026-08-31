@@ -15,7 +15,13 @@ ROLE_TEXTS = {
     "security_updates": (ROOT / "playbooks/roles/security_updates/tasks/main.yml").read_text(),
     "reboot_required": (ROOT / "playbooks/roles/reboot_required/tasks/main.yml").read_text(),
     "image_inventory": (ROOT / "playbooks/roles/image_inventory/tasks/main.yml").read_text(),
+    "image_stale": (ROOT / "playbooks/roles/image_stale/tasks/main.yml").read_text(),
+    "image_cve": (ROOT / "playbooks/roles/image_cve/tasks/main.yml").read_text(),
     "zpool_health": (ROOT / "playbooks/roles/zpool_health/tasks/main.yml").read_text(),
+}
+HELPER_TEXTS = {
+    "image_stale": (ROOT / "playbooks/roles/image_stale/files/localirs-image-stale.py").read_text(),
+    "image_cve": (ROOT / "playbooks/roles/image_cve/files/localirs-image-cve.py").read_text(),
 }
 
 COMPAT_TEXT = PLAYBOOK.read_text()
@@ -34,6 +40,9 @@ def require(condition: bool, message: str) -> None:
 def main() -> None:
     plays = yaml.safe_load(COMPAT_TEXT)
     require(isinstance(plays, list) and plays, "slow_sweep_compat.yml did not parse as a play list")
+    for role_name in ("image_stale", "image_cve"):
+        tasks = yaml.safe_load(ROLE_TEXTS[role_name])
+        require(isinstance(tasks, list) and tasks, f"{role_name} tasks did not parse as a task list")
 
     for idx, play in enumerate(plays, start=1):
         env = play.get("environment", {})
@@ -62,6 +71,14 @@ def main() -> None:
     require('localirs_check_security_updates.reason == "apt security query failed"' in COMPAT_TEXT, "slow_sweep_compat.yml missing apt failure reason assertion")
     require('localirs_image_inventory.reason == "docker daemon probe failed"' in COMPAT_TEXT, "slow_sweep_compat.yml missing Docker probe failure assertion")
     require('localirs_check_zpool_health.reason == "zpool status failed"' in COMPAT_TEXT, "slow_sweep_compat.yml missing zpool failure assertion")
+    require("image inventory unavailable" in HELPER_TEXTS["image_stale"], "image_stale missing inventory passthrough reason")
+    require("skopeo inspect failed" in HELPER_TEXTS["image_stale"], "image_stale helper missing fixed skopeo failure reason")
+    require("image stale controller processing failed" in ROLE_TEXTS["image_stale"], "image_stale missing controller failure reason")
+    require("image inventory unavailable" in HELPER_TEXTS["image_cve"], "image_cve missing inventory passthrough reason")
+    require("trivy image payload exceeded 2000 vulnerabilities" in HELPER_TEXTS["image_cve"], "image_cve helper missing payload cap reason")
+    require("image CVE controller processing failed" in ROLE_TEXTS["image_cve"], "image_cve missing controller failure reason")
+    require("'architecture'" in ROLE_TEXTS["image_inventory"], "image_inventory missing architecture normalization")
+    require("'variant'" in ROLE_TEXTS["image_inventory"], "image_inventory missing variant normalization")
 
     print("slow collector static checks passed")
 

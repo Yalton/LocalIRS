@@ -106,7 +106,10 @@
       ansible.builtin.set_fact:
         localirs_image_inventory_entries: "{{ (localirs_image_inventory_entries | default([])) + [{
           'reference': item.item,
-          'local_digest': ((((item.stdout | from_json) | first).RepoDigests | default([], true) | first | default('')) | regex_replace('^.*@', ''))
+          'local_digest': ((((item.stdout | from_json) | first).RepoDigests | default([], true) | first | default('')) | regex_replace('^.*@', '')),
+          'os': (((item.stdout | from_json) | first).Os | default('', true) | lower),
+          'architecture': (((item.stdout | from_json) | first).Architecture | default('', true) | lower),
+          'variant': (((item.stdout | from_json) | first).Variant | default('', true) | lower)
         }] }}"
       loop: "{{ localirs_docker_image_inspects.results | default([]) }}"
       when: >-

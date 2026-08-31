@@ -7,32 +7,26 @@ at each sweep. It shares its database instance with Paimon but keeps its own
 schema, and it depends on Paimon for storage and delivery the same way any
 other Paimon subscriber would -- there is no private channel between them.
 
-## What phase 1b is, and what it is not
+## What phase 1c is, and what it is not
 
 This phase ships the collection spine plus the first finding-producing rule
 pack: an Ansible playbook produces a sweep document, Paimon stores it and
 delivers a webhook, and LocalIRS parses it, resolves its hosts against the
 registry, evaluates the four fast checks, and persists the sweep, findings,
-events, and rule state atomically. `GET /healthz` reports whether the
-collection pipeline is still alive.
+events, and rule state atomically. Startup registers two source-labeled shell
+collectors (`fast` and `slow`), catches up both before the HTTP listener
+starts, and `GET /healthz` reports each sweep's freshness independently.
 
 Findings have stable identities based on host UUID, check, and subject. They
 move through `new`, `ongoing`, `resolved`, `acked`, and `suppressed` states;
 missing or unavailable data never resolves an existing issue. Startup lists
-Paimon's retained datasets and catches up anything newer than the durable
-checkpoint before the HTTP listener starts, so a LocalIRS restart does not
-silently lose sweeps.
+Paimon's retained datasets for both registered sweep sources and catches up
+anything newer than the durable checkpoint before the HTTP listener starts,
+so a LocalIRS restart does not silently lose either cadence's sweeps.
 
-Phase 1b still has no generated report, notification channel, or Kuma
+Phase 1c still has no generated report, notification channel, or Kuma
 trigger. Volume capping and prose reporting are later work; this phase keeps
 all underlying findings durable and queryable.
-
-Phase 1b also collects only the **fast** sweep. `internal/app.SweepIntervals`
-already carries a `slow` entry, and `/healthz` reports it, because the health
-endpoint's shape needs to be right before there is anything to report on --
-but no playbook, role, or Paimon source exists for it yet. `/healthz` will
-report `slow` as stale, always, until that lands. That is correct output for
-what is actually deployed, not a bug.
 
 ## Prerequisites
 
@@ -71,11 +65,12 @@ go run ./cmd/localirs
 `main` applies every embedded migration on startup (`internal/storage`'s
 `ApplyMigrations`, under a Postgres advisory lock, so two instances starting
 at once cannot race each other), reconciles the host registry against
-`LOCALIRS_INVENTORY_PATH`, registers LocalIRS's Paimon source and
-subscription (`bootstrap.Ensure`), and catches up retained datasets before it
-starts listening. All four steps are fatal on failure and none are optional:
-a service that started having failed to register or recover its collection
-would sit there looking healthy while receiving nothing, forever.
+`LOCALIRS_INVENTORY_PATH`, registers LocalIRS's Paimon sources and
+subscriptions (`bootstrap.Ensure`), and catches up retained datasets for both
+sweeps before it starts listening. All four steps are fatal on failure and
+none are optional: a service that started having failed to register or
+recover its collection would sit there looking healthy while receiving
+nothing, forever.
 
 ## Configuration
 
@@ -145,18 +140,21 @@ same list with working defaults):
 ## Paimon bootstrap
 
 On every start, `bootstrap.Ensure` makes Paimon's configuration match what
-LocalIRS needs: a `shell` source running
-`/opt/localirs/playbooks/bin/run-sweep.sh fast` on a 300-second interval
-with a 240-second timeout, labeled `localirs=sweep, sweep=fast`, and a
-subscription to `dataset.discovered` pointed at
-`LOCALIRS_PAIMON_WEBHOOK_URL`. It matches by label and by URL-plus-event
-rather than by a remembered id -- LocalIRS's own database can be rebuilt
-from scratch while Paimon keeps its rows, and an id remembered locally would
-be wrong exactly then -- so a second start finds what the first one created
-and registers nothing new. `/opt/localirs/playbooks/bin/run-sweep.sh` is a
-fixed path: this repository's `playbooks/` directory, `run-sweep.sh`
-included, is expected to be deployed there on the Paimon host (`ansibleBox`
-in this fleet) so the shell connector can find it.
+LocalIRS needs: two `shell` sources running
+`/opt/localirs/playbooks/bin/run-sweep.sh <sweep>`, one for `fast` on a
+300-second interval with a 240-second timeout and one for `slow` on a
+24-hour interval with an 1800-second timeout. They are labeled
+`localirs=sweep, role=audit, sweep=<sweep>`, and each gets a
+`dataset.discovered` subscription pointed at `LOCALIRS_PAIMON_WEBHOOK_URL`
+and filtered to that source. Matching is by source labels and by
+URL-plus-event-plus-source rather than by a remembered id -- LocalIRS's own
+database can be rebuilt from scratch while Paimon keeps its rows, and an id
+remembered locally would be wrong exactly then -- so a second start finds
+what the first one created and registers nothing new.
+`/opt/localirs/playbooks/bin/run-sweep.sh` is a fixed path: this
+repository's `playbooks/` directory, `run-sweep.sh` included, is expected to
+be deployed there on the Paimon host (`ansibleBox` in this fleet) so the
+shell connector can find it.
 
 **Paimon must be started with `PAIMON_ENABLE_EXEC_CONNECTORS=true` or source
 creation fails outright.** LocalIRS's fast-sweep source is a `shell`
@@ -318,12 +316,13 @@ LOCALIRS_TEST_DATABASE_URL='postgres://localirs:localirs@127.0.0.1:55433/localir
 
 `tests/integration` stands up a fake Paimon (`httptest.Server`) and the real
 LocalIRS handler against a freshly migrated, per-test Postgres schema. It
-proves: bootstrap registers a source and subscription on the first run and
-nothing on the second; startup catch-up evaluates the committed fixture into
-five dataset-linked findings; the later webhook redelivery is idempotent; a
-delivery that fails to parse is still recorded, with a non-empty `error`,
-answering `204` rather than `500`; and `/healthz` reports `fast` as fresh
-right after ingestion and `slow` as stale, because it has never run.
+proves: bootstrap registers both sources and both source-filtered
+subscriptions on the first run and nothing on the second; startup catch-up
+evaluates retained datasets for both sources before the listener starts; the
+later webhook redelivery is idempotent; a delivery that fails to parse is
+still recorded, with a non-empty `error`, answering `204` rather than `500`;
+and `/healthz` reports `fast` and `slow` independently, with both fresh
+right after their catch-up datasets land.
 
 Stop the local database while keeping its named volume:
 

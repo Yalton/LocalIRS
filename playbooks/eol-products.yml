@@ -1,0 +1,7 @@
+{
+  "products": [
+    {"product": "debian", "os_ids": ["debian"]},
+    {"product": "ubuntu", "os_ids": ["ubuntu"]},
+    {"product": "centos", "os_ids": ["centos", "centos-stream"]}
+  ]
+}

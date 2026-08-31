@@ -1,0 +1,121 @@
+---
+- name: Reset normalized security update entries
+  ansible.builtin.set_fact:
+    localirs_security_update_entries: []
+
+- name: Detect apt
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, "command -v apt >/dev/null 2>&1"]
+  register: localirs_security_has_apt
+  changed_when: false
+  failed_when: false
+
+- name: Detect dnf
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, "command -v dnf >/dev/null 2>&1"]
+  register: localirs_security_has_dnf
+  changed_when: false
+  failed_when: false
+
+- name: Query apt security updates
+  ansible.builtin.command:
+    argv: [apt, list, --upgradable]
+  register: localirs_apt_security_updates
+  changed_when: false
+  failed_when: false
+  when: (localirs_security_has_apt.rc | default(1)) == 0
+
+- name: Query dnf security updates
+  ansible.builtin.command:
+    argv: [dnf, updateinfo, list, --security]
+  register: localirs_dnf_security_updates
+  changed_when: false
+  failed_when: false
+  when: >-
+    (localirs_security_has_apt.rc | default(1)) != 0
+    and (localirs_security_has_dnf.rc | default(1)) == 0
+
+- name: Report security_updates as unavailable when no supported manager exists
+  ansible.builtin.set_fact:
+    localirs_check_security_updates:
+      status: unavailable
+      reason: "unsupported package manager"
+  when: >-
+    (localirs_security_has_apt.rc | default(1)) != 0
+    and (localirs_security_has_dnf.rc | default(1)) != 0
+
+- name: Report security_updates as unavailable when apt query failed
+  ansible.builtin.set_fact:
+    localirs_check_security_updates:
+      status: unavailable
+      reason: "apt security query failed"
+  when: >-
+    (localirs_security_has_apt.rc | default(1)) == 0
+    and (localirs_apt_security_updates.rc | default(1)) != 0
+
+- name: Report security_updates as unavailable when dnf query failed
+  ansible.builtin.set_fact:
+    localirs_check_security_updates:
+      status: unavailable
+      reason: "dnf security query failed"
+  when: >-
+    (localirs_security_has_apt.rc | default(1)) != 0
+    and (localirs_security_has_dnf.rc | default(1)) == 0
+    and (localirs_dnf_security_updates.rc | default(1)) != 0
+
+- name: Normalize apt security updates
+  ansible.builtin.set_fact:
+    localirs_security_update_entries: "{{ (localirs_security_update_entries | default([])) + [{
+      'name': (item.split()[0] | regex_replace('/.*$', '')),
+      'severity': 'unknown',
+      'source': (item.split()[0] | regex_replace('^[^/]+/', ''))
+    }] }}"
+  loop: "{{ localirs_apt_security_updates.stdout_lines | default([]) }}"
+  when: >-
+    (localirs_security_has_apt.rc | default(1)) == 0
+    and (localirs_apt_security_updates.rc | default(1)) == 0
+    and '/' in item
+    and (item | lower is search('security'))
+
+- name: Normalize dnf security updates
+  ansible.builtin.set_fact:
+    localirs_security_update_entries: "{{ (localirs_security_update_entries | default([])) + [{
+      'name': (item.split()[2:] | join(' ')),
+      'severity': (
+        'critical'
+        if ((item.split()[1] | regex_replace('/.*$', '') | lower) == 'critical')
+        else 'high'
+        if ((item.split()[1] | regex_replace('/.*$', '') | lower) == 'important')
+        else 'medium'
+        if ((item.split()[1] | regex_replace('/.*$', '') | lower) in ['moderate', 'medium'])
+        else 'low'
+        if ((item.split()[1] | regex_replace('/.*$', '') | lower) == 'low')
+        else 'unknown'
+      ),
+      'source': item.split()[0]
+    }] }}"
+  loop: "{{ localirs_dnf_security_updates.stdout_lines | default([]) }}"
+  when: >-
+    (localirs_security_has_apt.rc | default(1)) != 0
+    and (localirs_security_has_dnf.rc | default(1)) == 0
+    and (localirs_dnf_security_updates.rc | default(1)) == 0
+    and (item.split() | length) >= 3
+
+- name: Report security_updates
+  ansible.builtin.set_fact:
+    localirs_check_security_updates:
+      status: ok
+      data:
+        applicable: true
+        updates: "{{ localirs_security_update_entries | default([]) }}"
+  when: >-
+    (
+      (localirs_security_has_apt.rc | default(1)) == 0
+      and (localirs_apt_security_updates.rc | default(1)) == 0
+    )
+    or
+    (
+      (localirs_security_has_apt.rc | default(1)) != 0
+      and (localirs_security_has_dnf.rc | default(1)) == 0
+      and (localirs_dnf_security_updates.rc | default(1)) == 0
+    )

@@ -159,7 +159,7 @@ func (s *Service) configuredSourceID() uuid.UUID {
 // resolution is not something that can be truthfully recorded as any of the
 // three outcomes above.
 func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, error) {
-	return s.ingest(ctx, datasetID, nil)
+	return s.ingest(ctx, datasetID, uuid.Nil, nil)
 }
 
 // IngestWithReceivedAt is the recovery-aware form of Ingest. Paimon's list
@@ -167,10 +167,18 @@ func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, erro
 // metadata-failure fallback preserves checkpoint ordering when the individual
 // metadata endpoint is temporarily unavailable.
 func (s *Service) IngestWithReceivedAt(ctx context.Context, datasetID uuid.UUID, receivedAt time.Time) (Record, error) {
-	return s.ingest(ctx, datasetID, &receivedAt)
+	return s.IngestWithSource(ctx, datasetID, uuid.Nil, receivedAt)
 }
 
-func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, receivedAtHint *time.Time) (Record, error) {
+// IngestWithSource is the recovery-aware form of Ingest that accepts both the
+// source identity and collection timestamp already present in Paimon's list
+// response. Metadata remains authoritative when available; these hints exist
+// only for the metadata-failure recovery path.
+func (s *Service) IngestWithSource(ctx context.Context, datasetID uuid.UUID, sourceID uuid.UUID, receivedAt time.Time) (Record, error) {
+	return s.ingest(ctx, datasetID, sourceID, &receivedAt)
+}
+
+func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, sourceHint uuid.UUID, receivedAtHint *time.Time) (Record, error) {
 	raw, err := s.fetcher.DatasetRaw(ctx, datasetID)
 	if err != nil {
 		return Record{}, fmt.Errorf("fetch dataset %s: %w", datasetID, err)
@@ -187,18 +195,24 @@ func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, receivedAtHin
 	// not from whenever this delivery happened to reach LocalIRS -- see
 	// Record.CollectedAt. A metadata fetch failure does not fail the whole
 	// ingestion: the payload itself was fetched successfully and is real
-	// data, so falling back to the ingest time and logging the fallback
-	// with a stable error_class is what keeps the failure visible without
-	// discarding a sweep that is otherwise perfectly good.
+	// data, so falling back to the best available collected_at value and
+	// logging the fallback with a stable error_class is what keeps the
+	// failure visible without discarding a sweep that is otherwise perfectly
+	// good.
 	metadata, metaErr := s.fetcher.DatasetMetadata(ctx, datasetID)
 	if metaErr != nil {
-		s.logger.Error("dataset metadata fetch failed; falling back to ingest time for collected_at",
-			"error_class", "dataset_metadata_fetch_failed", "dataset_id", datasetID, "error", metaErr)
-		record.SourceID = s.configuredSourceID()
+		record.SourceID = sourceHint
+		if record.SourceID == uuid.Nil {
+			record.SourceID = s.configuredSourceID()
+		}
 		fallback := record.ReceivedAt
+		fallbackSource := "ingest time"
 		if receivedAtHint != nil && !receivedAtHint.IsZero() {
 			fallback = receivedAtHint.UTC()
+			fallbackSource = "supplied listing timestamp"
 		}
+		s.logger.Error("dataset metadata fetch failed; falling back to alternate collected_at source",
+			"error_class", "dataset_metadata_fetch_failed", "dataset_id", datasetID, "fallback_source", fallbackSource, "error", metaErr)
 		record.CollectedAt = &fallback
 	} else {
 		record.SourceID = metadata.SourceID
@@ -284,7 +298,7 @@ func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, receivedAtHin
 	record.Error = strings.Join(reasons, "; ")
 
 	if s.evaluator != nil {
-		input := finding.Input{DatasetID: datasetID, CollectedAt: record.ReceivedAt, Hosts: make([]finding.HostInput, 0, len(registryHosts))}
+		input := finding.Input{Sweep: payload.Sweep, DatasetID: datasetID, CollectedAt: record.ReceivedAt, Hosts: make([]finding.HostInput, 0, len(registryHosts))}
 		if record.CollectedAt != nil {
 			input.CollectedAt = *record.CollectedAt
 		}

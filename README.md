@@ -7,34 +7,28 @@ at each sweep. It shares its database instance with Paimon but keeps its own
 schema, and it depends on Paimon for storage and delivery the same way any
 other Paimon subscriber would -- there is no private channel between them.
 
-## What phase 1b is, and what it is not
+## What phase 1c is, and what it is not
 
 This phase ships the collection spine plus the first finding-producing rule
 pack: an Ansible playbook produces a sweep document, Paimon stores it and
 delivers a webhook, and LocalIRS parses it, resolves its hosts against the
 registry, evaluates the four fast checks, and persists the sweep, findings,
-events, and rule state atomically. `GET /healthz` reports whether sweeps are
-still being delivered recently enough to satisfy each sweep's freshness
-window; it does not prove that the latest remote checks succeeded or that the
-latest payload contained no `unavailable` blind spots.
+events, and rule state atomically. Startup registers two source-labeled shell
+collectors (`fast` and `slow`), catches up both before the HTTP listener
+starts, and `GET /healthz` reports each sweep's freshness independently. It
+does not prove that the latest remote checks succeeded or that the latest
+payload contained no `unavailable` blind spots.
 
 Findings have stable identities based on host UUID, check, and subject. They
 move through `new`, `ongoing`, `resolved`, `acked`, and `suppressed` states;
 missing or unavailable data never resolves an existing issue. Startup lists
-Paimon's retained datasets and catches up anything newer than the durable
-checkpoint before the HTTP listener starts, so a LocalIRS restart does not
-silently lose sweeps.
+Paimon's retained datasets for both registered sweep sources and catches up
+anything newer than the durable checkpoint before the HTTP listener starts,
+so a LocalIRS restart does not silently lose either cadence's sweeps.
 
-Phase 1b still has no generated report, notification channel, or Kuma
+Phase 1c still has no generated report, notification channel, or Kuma
 trigger. Volume capping and prose reporting are later work; this phase keeps
 all underlying findings durable and queryable.
-
-Phase 1b also collects only the **fast** sweep. `internal/app.SweepIntervals`
-already carries a `slow` entry, and `/healthz` reports it, because the health
-endpoint's shape needs to be right before there is anything to report on --
-but no playbook, role, or Paimon source exists for it yet. `/healthz` will
-report `slow` as stale, always, until that lands. That is correct output for
-what is actually deployed, not a bug.
 
 ## Prerequisites
 
@@ -84,11 +78,12 @@ go run ./cmd/localirs
 `main` applies every embedded migration on startup (`internal/storage`'s
 `ApplyMigrations`, under a Postgres advisory lock, so two instances starting
 at once cannot race each other), reconciles the host registry against
-`LOCALIRS_INVENTORY_PATH`, registers LocalIRS's Paimon source and
-subscription (`bootstrap.Ensure`), and catches up retained datasets before it
-starts listening. All four steps are fatal on failure and none are optional:
-a service that started having failed to register or recover its collection
-would sit there looking healthy while receiving nothing, forever.
+`LOCALIRS_INVENTORY_PATH`, registers LocalIRS's Paimon sources and
+subscriptions (`bootstrap.Ensure`), and catches up retained datasets for both
+sweeps before it starts listening. All four steps are fatal on failure and
+none are optional: a service that started having failed to register or
+recover its collection would sit there looking healthy while receiving
+nothing, forever.
 
 ## Configuration
 
@@ -158,18 +153,21 @@ same list with working defaults):
 ## Paimon bootstrap
 
 On every start, `bootstrap.Ensure` makes Paimon's configuration match what
-LocalIRS needs: a `shell` source running
-`/opt/localirs/playbooks/bin/run-sweep.sh fast` on a 300-second interval
-with a 240-second timeout, labeled `localirs=sweep, sweep=fast`, and a
-subscription to `dataset.discovered` pointed at
-`LOCALIRS_PAIMON_WEBHOOK_URL`. It matches by label and by URL-plus-event
-rather than by a remembered id -- LocalIRS's own database can be rebuilt
-from scratch while Paimon keeps its rows, and an id remembered locally would
-be wrong exactly then -- so a second start finds what the first one created
-and registers nothing new. `/opt/localirs/playbooks/bin/run-sweep.sh` is a
-fixed path: this repository's `playbooks/` directory, `run-sweep.sh`
-included, is expected to be deployed there on the Paimon host (`ansibleBox`
-in this fleet) so the shell connector can find it.
+LocalIRS needs: two `shell` sources running
+`/opt/localirs/playbooks/bin/run-sweep.sh <sweep>`, one for `fast` on a
+300-second interval with a 240-second timeout and one for `slow` on a
+24-hour interval with an 1800-second timeout. They are labeled
+`localirs=sweep, role=audit, sweep=<sweep>`, and each gets a
+`dataset.discovered` subscription pointed at `LOCALIRS_PAIMON_WEBHOOK_URL`
+and filtered to that source. Matching is by source labels and by
+URL-plus-event-plus-source rather than by a remembered id -- LocalIRS's own
+database can be rebuilt from scratch while Paimon keeps its rows, and an id
+remembered locally would be wrong exactly then -- so a second start finds
+what the first one created and registers nothing new.
+`/opt/localirs/playbooks/bin/run-sweep.sh` is a fixed path: this
+repository's `playbooks/` directory, `run-sweep.sh` included, is expected to
+be deployed there on the Paimon host (`ansibleBox` in this fleet) so the
+shell connector can find it.
 
 **Paimon must be started with `PAIMON_ENABLE_EXEC_CONNECTORS=true` or source
 creation fails outright.** LocalIRS's fast-sweep source is a `shell`
@@ -353,11 +351,227 @@ artifact.
 
 `playbooks/inventory.yml` is the single source of truth for both what
 Ansible targets and what `LOCALIRS_INVENTORY_PATH` reconciles into the host
-registry. **`pi-one` and `pi-two`, under the `standalone` group, are
-placeholder hostnames** -- they are not real hosts in this fleet -- and must
-be replaced with the actual standalone machines before this inventory is run
-against it. Every other host listed (the `guests` and `nodes` groups) is a
-real name from the fleet this was written against.
+registry. The offline `pi-one`, `pi-two`, `devbox`, `kasm`, and `proxbox`
+hosts, plus the out-of-scope Proxmox hosts `proxlink`, `godmachine`, and
+`nexus`, are intentionally absent from this production inventory. They may
+still appear in test fixtures that exercise unreachable or unknown-node
+behavior. `truenas` remains listed as an in-scope host, but its OpenBSD-specific
+collector is pending; both sweep playbooks skip their Linux host-local roles
+there and publish explained `unavailable` checks until that collector exists.
+
+## Slow sweep operations contract
+
+The slow sweep is a deployment-only collector path. It is authored from a dev
+checkout, but the real playbook run, wrapper run, secret handling, and Paimon
+source activation all happen on `ansibleBox`, from the deployed repository at
+`/opt/localirs`. Do not point Paimon's shell source at a workstation checkout,
+and do not pass controller secrets through Ansible `-e` arguments, inventory,
+or Git-tracked files.
+
+`ansibleBox` must provide these controller-side tools where Paimon's service
+account can execute them: `ansible-playbook`, POSIX `sh`, `curl`,
+`/usr/bin/python3`, `skopeo`, and `trivy`. The remote hosts provide the
+check-local tools as applicable: `apt` or `dnf` plus `needs-restarting` for
+package/reboot checks, `docker` for image inventory on hosts expected to have
+Docker workloads, and `zpool` only on hosts marked
+`localirs_zpool_health: true`. The slow wrapper and controller helpers do not
+run Docker or `zpool` on `ansibleBox`; they consume remote facts and then run
+controller-local registry, Trivy, EOL, and Proxmox enrichment there.
+Those are separate prerequisite sets: controller binaries live on
+`ansibleBox`; target binaries and privileged collection paths live on the
+inventory hosts themselves.
+
+`ansibleBox` also needs the real inventory to be operational before the slow
+path is trusted: every target in `playbooks/inventory.yml` must be reachable
+from the controller over Ansible, each target needs a working remote Python
+interpreter for Ansible modules, and `ansible_admin` must be able to use
+noninteractive `become`/`sudo` on every host whose checks require privilege.
+If a host is reachable but `sudo -n` fails, that does not turn the host into
+`reachable: false`; it localizes the affected privileged checks as
+`unavailable` while the host remains reachable, which is why missing sudo is a
+degraded collection result rather than a transport failure.
+
+`playbooks/bin/run-sweep.sh` accepts only `fast` or `slow`. It must emit the
+final JSON payload on stdout and nothing else; Ansible progress and failure
+text stay on stderr. The slow playbook writes its assembled payload to the
+temporary `localirs_output` path with mode `0600`, and the wrapper exits
+non-zero when no document was produced. The slow source timeout is 1,800
+seconds. `image_stale` and `image_cve` clamp every single Skopeo or Trivy
+operation to 300 seconds; one timed-out image becomes `unavailable` evidence
+for that image and does not abort the rest of the sweep.
+
+The protected controller file is `/etc/localirs/slow.env`. The wrapper rejects
+the run unless the file exists, is readable by the current Paimon/collector
+service account, is owned by that same account, and has no group or other
+permission bits set. In practice that means an owner-only mode such as `0400`
+or `0600`; the repo tests pin `0600`. The required variable names are:
+
+- `LOCALIRS_SLOW_EOL_CACHE`
+- `LOCALIRS_SLOW_EOL_PRODUCTS`
+- `LOCALIRS_SLOW_PROXMOX_API_URL`
+- `LOCALIRS_SLOW_PROXMOX_TOKEN_ID`
+- `LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET`
+- `LOCALIRS_SLOW_PROXMOX_CA_FILE`
+- `LOCALIRS_SLOW_REGISTRY_AUTH_FILE`
+
+If the registry uses a different trust root than Proxmox, the image helpers
+also honor `LOCALIRS_SLOW_REGISTRY_CA_FILE`; otherwise they fall back to
+`LOCALIRS_SLOW_PROXMOX_CA_FILE`. `LOCALIRS_SLOW_ENV_FILE` and
+`LOCALIRS_UPDATE_EOL_CACHE_BIN` are test/developer overrides, not production
+configuration.
+
+The EOL inputs stay controller-local. `LOCALIRS_SLOW_EOL_PRODUCTS` points at
+the non-secret product map in `playbooks/eol-products.yml`, and
+`LOCALIRS_SLOW_EOL_CACHE` points at the controller-local JSON cache that
+`playbooks/bin/update-eol-cache.sh` refreshes atomically before a slow run.
+The helper fetches only configured `endoflife.date` products, validates the
+downloaded JSON, and replaces the cache only after every configured product
+passes validation. If refresh fails but the existing cache is still valid and
+no more than 14 days old, the run continues with that cache. Missing, corrupt,
+or older cache data makes `os_eol` unavailable for the affected hosts instead
+of silently treating unknown lifecycle data as current.
+
+Proxmox and registry TLS verification are mandatory. The Proxmox helper writes
+the token header into a temporary mode-`0600` curl config file, passes the CA
+file with `cacert`, enables `curl` fail-fast behavior, and removes the config
+file afterward. No `--insecure` path is supported. The Proxmox token must stay
+read-only and scoped only to the cluster data LocalIRS reads:
+`/cluster/resources?type=vm`, `/cluster/backup`,
+`/cluster/tasks?typefilter=vzdump&statusfilter=OK`, and
+`/cluster/resources?type=storage`. Do not grant write, allocate, power, or
+admin rights. The registry auth file named by
+`LOCALIRS_SLOW_REGISTRY_AUTH_FILE` is also a secret: keep it outside the repo
+and readable only by the same service account. The Trivy helper copies it into
+a temporary `DOCKER_CONFIG` directory and removes that directory after the
+scan.
+
+The secret boundary is strict. Controller secrets and raw API error bodies do
+not belong in `README.md`, Git, inventory, Paimon source configuration,
+command-line `-e` arguments, payload JSON, fixture payloads, or operator logs.
+Credential-bearing Ansible tasks are marked `no_log: true`, the wrapper passes
+only non-secret booleans and output paths through `-e`, and the committed slow
+fixture remains sanitized rather than a copy of a real deployment payload.
+
+Commands below are split by where they are safe to run.
+
+Commands safe from a local checkout, without Ansible or remote access:
+
+```sh
+sh -n playbooks/bin/run-sweep.sh
+sh -n playbooks/bin/update-eol-cache.sh
+sh -n playbooks/tests/run-slow-shell-tests.sh
+python3 playbooks/tests/check-slow-collectors-static.py
+python3 - <<'PY'
+from pathlib import Path
+import yaml
+
+for path in sorted(Path("playbooks").rglob("*.yml")):
+    yaml.safe_load(path.read_text(encoding="utf-8"))
+    print(path)
+PY
+git diff --check
+```
+
+Commands that must run on the protected `ansibleBox` deployment, from
+`/opt/localirs` with the real `playbooks/` tree present:
+
+```sh
+cd /opt/localirs
+ansible-playbook --syntax-check playbooks/fast_sweep.yml
+ansible-playbook --syntax-check playbooks/slow_sweep.yml
+ansible-playbook -i playbooks/tests/inventory-reachability.yml playbooks/tests/fast_sweep_reachability.yml
+ansible-playbook -i playbooks/tests/inventory-become-failure.yml playbooks/tests/fast_sweep_become_failure.yml
+ansible-playbook playbooks/tests/disk_pressure_compat.yml
+ansible-playbook playbooks/tests/systemd_failed_compat.yml
+ansible-playbook -i playbooks/tests/inventory-slow-compat.yml playbooks/tests/slow_sweep_compat.yml
+playbooks/tests/run-slow-shell-tests.sh
+playbooks/tests/run-slow-assembly-compat.sh
+playbooks/tests/run-image-controller-fake-tool-tests.sh
+playbooks/tests/run-proxmox-controller-fake-api-tests.sh
+```
+
+Real wrapper runs and payload capture also belong on `ansibleBox`, because the
+real slow path depends on Ansible, the deployed inventory, and
+`/etc/localirs/slow.env`:
+
+```sh
+cd /opt/localirs
+umask 077
+capture_dir="$(mktemp -d /tmp/localirs-capture.XXXXXX)"
+trap 'rm -rf "$capture_dir"' EXIT
+playbooks/bin/run-sweep.sh fast >"$capture_dir/localirs-fast.json" 2>"$capture_dir/localirs-fast.stderr"
+playbooks/bin/run-sweep.sh slow >"$capture_dir/localirs-slow.json" 2>"$capture_dir/localirs-slow.stderr"
+GOWORK=off go run ./cmd/slow-compat-validate "$capture_dir/localirs-slow.json"
+```
+
+If an operator wants an explicit parser smoke check rather than only the slow
+compat validator, use the repository unit test for the parser from a local or
+ansibleBox checkout:
+
+```sh
+go test ./internal/sweep -run TestParse -count=1
+```
+
+After a real capture, scan the payload artifacts and stderr captures for known
+secret-bearing values on `ansibleBox`. Do not put real secrets on the shell
+command line or in shell history: argv is visible to process inspection, and
+interactive shells often retain command text. Instead, create a protected
+pattern file under `umask 077`, fill it interactively or copy it from an
+already protected source, and pass that file to `rg -F -f`:
+
+```sh
+cd /opt/localirs
+umask 077
+capture_dir="$(mktemp -d /tmp/localirs-capture.XXXXXX)"
+trap 'rm -rf "$capture_dir"' EXIT
+playbooks/bin/run-sweep.sh slow >"$capture_dir/localirs-slow.json" 2>"$capture_dir/localirs-slow.stderr"
+pattern_file="$capture_dir/secret-patterns.txt"
+: >"$pattern_file"
+chmod 600 "$pattern_file"
+$EDITOR "$pattern_file"
+rg -n -F -f "$pattern_file" \
+  "$capture_dir/localirs-slow.json" \
+  "$capture_dir/localirs-slow.stderr"
+```
+
+If the patterns already live in a protected file outside the repo, copy or
+install that file into `"$pattern_file"` without echoing the secret values onto
+the command line first.
+
+Before activating the slow source for real, confirm these deployment
+prerequisites on the actual Paimon/LocalIRS hosts:
+
+- `PAIMON_ENABLE_EXEC_CONNECTORS=true` is set in Paimon's environment before
+  LocalIRS runs `bootstrap.Ensure`.
+- Paimon can execute `/opt/localirs/playbooks/bin/run-sweep.sh fast` and
+  `/opt/localirs/playbooks/bin/run-sweep.sh slow` from the deployed path.
+- Offline or intentionally out-of-scope hosts remain absent from
+  `playbooks/inventory.yml` until they are explicitly brought into the sweep
+  scope.
+- If `LOCALIRS_PAIMON_WEBHOOK_SECRET` is configured, Paimon's environment also
+  contains the variable named by `LOCALIRS_PAIMON_WEBHOOK_SECRET_ENV` with the
+  same value.
+
+After the fast and slow datasets land, `/healthz` should report both sweeps
+with `stale: false` and `status: "ok"`. That proves LocalIRS received fresh
+datasets for both cadences; it does not prove the remote checks all succeeded
+or that the payloads contain no `unavailable` evidence. Treat this as a
+delivery/freshness gate only, and separately review the captured payloads or
+persisted check results before calling the deployment healthy:
+
+```sh
+curl -fsS http://127.0.0.1:8090/healthz | python3 -c '
+import json
+import sys
+
+body = json.load(sys.stdin)
+assert body["status"] == "ok", body
+by_sweep = {item["sweep"]: item for item in body["sweeps"]}
+assert "fast" in by_sweep and not by_sweep["fast"]["stale"], body
+assert "slow" in by_sweep and not by_sweep["slow"]["stale"], body
+print(json.dumps(body, indent=2, sort_keys=True))
+'
+```
 
 ## Verify
 
@@ -383,16 +597,19 @@ LOCALIRS_TEST_DATABASE_URL='postgres://localirs:localirs@127.0.0.1:55433/localir
 
 `tests/integration` stands up a fake Paimon (`httptest.Server`) and the real
 LocalIRS handler against a freshly migrated, per-test Postgres schema. It
-proves: bootstrap registers a source and subscription on the first run and
-nothing on the second; startup catch-up evaluates the committed fixture into
-five dataset-linked findings; the later webhook redelivery is idempotent; a
-delivery that fails to parse is still recorded, with a non-empty `error`,
-answering `204` rather than `500`; and `/healthz` reports `fast` as fresh
-right after ingestion and `slow` as stale, because it has never run. That
-`/healthz` assertion proves delivery freshness only; it is not evidence that
-the latest remote checks succeeded or that the latest sweep contained no
-`unavailable` blind spots, so payload/check-result review remains a separate
-step.
+proves: bootstrap registers both sources and both source-filtered
+subscriptions on the first run and nothing on the second; startup catch-up
+evaluates retained datasets for both sources before any later webhook
+redelivery is handled; the listener-order proof itself lives in the
+`internal/app` startup seam (`PrepareStartupCatchUp`), whose tests assert
+catch-up completes before `startListener` runs; the
+later webhook redelivery is idempotent; a delivery that fails to parse is
+still recorded, with a non-empty `error`, answering `204` rather than `500`;
+and `/healthz` reports `fast` and `slow` independently, with both fresh
+right after their catch-up datasets land. Those `/healthz` assertions prove
+delivery freshness only; they are not evidence that the latest remote checks
+succeeded or that the latest sweep contained no `unavailable` blind spots, so
+payload/check-result review remains a separate step.
 
 Stop the local database while keeping its named volume:
 

@@ -16,12 +16,20 @@ import (
 )
 
 const (
-	CheckHostUnreachable = "host_unreachable"
-	CheckDiskPressure    = "disk_pressure"
-	CheckContainerState  = "container_state"
-	CheckSystemdFailed   = "systemd_failed"
-	CheckOOMKill         = "oom_kill"
-	UnavailableSubject   = "__unavailable__"
+	CheckHostUnreachable    = "host_unreachable"
+	CheckDiskPressure       = "disk_pressure"
+	CheckContainerState     = "container_state"
+	CheckSystemdFailed      = "systemd_failed"
+	CheckOOMKill            = "oom_kill"
+	CheckOSEOL              = "os_eol"
+	CheckSecurityUpdates    = "security_updates"
+	CheckRebootRequired     = "reboot_required"
+	CheckImageStale         = "image_stale"
+	CheckImageCVE           = "image_cve"
+	CheckProxmoxBackupStale = "proxmox_backup_stale"
+	CheckProxmoxStorage     = "proxmox_storage"
+	CheckZpoolHealth        = "zpool_health"
+	UnavailableSubject      = "__unavailable__"
 
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
@@ -61,6 +69,7 @@ type CheckInput struct {
 }
 
 type Input struct {
+	Sweep       string
 	DatasetID   uuid.UUID
 	CollectedAt time.Time
 	Hosts       []HostInput

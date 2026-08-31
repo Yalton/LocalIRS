@@ -24,6 +24,13 @@
           - localirs_hosts.test_unreachable.checks | length == 0
           - localirs_payload.schema == "localirs.sweep.v1"
           - localirs_payload.sweep == "fast"
-          - localirs_payload.hosts | length == 2
+          - localirs_payload.hosts | length == 3
           - not (localirs_payload.hosts.test_unreachable.reachable | bool)
           - localirs_payload.hosts.test_unreachable.checks | length == 0
+          - localirs_hosts.test_openbsd.reachable | bool
+          - localirs_hosts.test_openbsd.checks | length == 4
+          - localirs_hosts.test_openbsd.checks.disk_pressure.status == "unavailable"
+          - localirs_hosts.test_openbsd.checks.container_state.status == "unavailable"
+          - localirs_hosts.test_openbsd.checks.systemd_failed.status == "unavailable"
+          - localirs_hosts.test_openbsd.checks.oom_kill.status == "unavailable"
+          - localirs_payload.hosts.test_openbsd.checks | length == 4

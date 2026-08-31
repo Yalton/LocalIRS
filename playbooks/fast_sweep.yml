@@ -1,15 +1,16 @@
 ---
-# Every host runs its checks; a final localhost play assembles one document.
+# Every Linux-compatible host runs its checks; platform exceptions publish
+# explicit unavailable evidence and a final localhost play assembles one document.
 #
 # gather_facts is off: nothing here needs Ansible's fact set (no os family,
-# no interfaces, no mounts-via-facts), and gathering it on twenty hosts costs
+# no interfaces, no mounts-via-facts), and gathering it on twelve hosts costs
 # more than every check in this sweep combined.
 - name: Collect fast checks
   hosts: all
   gather_facts: false
   become: true
   # One unreachable or failing host must not end the sweep for the other
-  # twenty. Unreachable hosts are recorded as such in the document (see the
+  # twelve. Unreachable hosts are recorded as such in the document (see the
   # assembly play below), which is what lets the audit distinguish "down"
   # from "not asked". Individual command failures inside a role set
   # `failed_when: false` and turn a nonzero rc into an `unavailable` check;
@@ -58,6 +59,24 @@
             localirs_check_container_state: "{{ localirs_check_container_state | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
             localirs_check_systemd_failed: "{{ localirs_check_systemd_failed | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
             localirs_check_oom_kill: "{{ localirs_check_oom_kill | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
+      when: (localirs_platform | default('linux') | lower) != 'openbsd'
+
+    - name: Report fast checks unavailable for the pending OpenBSD collector
+      become: false
+      ansible.builtin.set_fact:
+        localirs_check_disk_pressure:
+          status: unavailable
+          reason: "OpenBSD fast collector pending"
+        localirs_check_container_state:
+          status: unavailable
+          reason: "OpenBSD fast collector pending"
+        localirs_check_systemd_failed:
+          status: unavailable
+          reason: "OpenBSD fast collector pending"
+        localirs_check_oom_kill:
+          status: unavailable
+          reason: "OpenBSD fast collector pending"
+      when: (localirs_platform | default('linux') | lower) == 'openbsd'
 
 - name: Assemble the sweep document
   hosts: localhost

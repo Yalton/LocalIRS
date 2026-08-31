@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	stdsync "sync"
 	"testing"
 	"time"
@@ -28,11 +29,28 @@ func findingRecord(seeded host.Host, sourceID, datasetID uuid.UUID, at time.Time
 	}
 }
 
+func slowFindingRecord(seeded host.Host, sourceID, datasetID uuid.UUID, at time.Time, batch finding.Batch) sweep.Record {
+	record := findingRecord(seeded, sourceID, datasetID, at, batch)
+	record.Sweep = "slow"
+	return record
+}
+
 func diskObservation(hostID uuid.UUID, subject string) finding.Observation {
 	return finding.Observation{
 		HostID: hostID, Check: finding.CheckDiskPressure, Subject: subject,
 		Severity: finding.SeverityWarning, Evidence: json.RawMessage(`{"pct":92}`),
 	}
+}
+
+func slowSecurityObservation(hostID uuid.UUID, severity, evidence string) finding.Observation {
+	return finding.Observation{
+		HostID: hostID, Check: finding.CheckSecurityUpdates, Subject: "high",
+		Severity: severity, Evidence: json.RawMessage(evidence),
+	}
+}
+
+func slowCoverage(hostID uuid.UUID) []finding.Coverage {
+	return []finding.Coverage{{HostID: hostID, Check: finding.CheckSecurityUpdates}}
 }
 
 func fullCoverage(hostID uuid.UUID) []finding.Coverage {
@@ -120,6 +138,101 @@ func TestUnavailableCoverageLeavesExistingFindingOngoing(t *testing.T) {
 	}
 	if statuses[finding.UnavailableSubject] != string(finding.LifecycleNew) {
 		t.Fatalf("unavailable finding status = %q, want new", statuses[finding.UnavailableSubject])
+	}
+}
+
+func TestSlowFindingPersistsThroughGenericRepository(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "slowStore")
+	sourceID := uuid.New()
+	datasetID := uuid.New()
+	at := time.Date(2026, 8, 30, 9, 15, 0, 0, time.UTC)
+	evidence := `{"severity":"high","count":2,"updates":[{"name":"sudo","severity":"high","source":"debian-security"},{"name":"curl","severity":"high","source":"debian-security"}],"truncated":false}`
+	batch := finding.Batch{
+		Observations: []finding.Observation{slowSecurityObservation(seeded.ID, finding.SeverityWarning, evidence)},
+		Coverage:     slowCoverage(seeded.ID),
+	}
+
+	if err := store.Record(ctx, slowFindingRecord(seeded, sourceID, datasetID, at, batch)); err != nil {
+		t.Fatalf("record slow finding: %v", err)
+	}
+
+	items, err := store.ListFindings(ctx, finding.Query{Check: finding.CheckSecurityUpdates}, at.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("list slow findings: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("slow finding count = %d, want 1", len(items))
+	}
+	if items[0].Check != finding.CheckSecurityUpdates {
+		t.Fatalf("slow finding check = %q, want %q", items[0].Check, finding.CheckSecurityUpdates)
+	}
+	var gotEvidence any
+	if err := json.Unmarshal(items[0].Evidence, &gotEvidence); err != nil {
+		t.Fatalf("unmarshal stored slow evidence: %v", err)
+	}
+	var wantEvidence any
+	if err := json.Unmarshal([]byte(evidence), &wantEvidence); err != nil {
+		t.Fatalf("unmarshal wanted slow evidence: %v", err)
+	}
+	if !reflect.DeepEqual(gotEvidence, wantEvidence) {
+		t.Fatalf("slow finding evidence = %#v, want %#v", gotEvidence, wantEvidence)
+	}
+	if items[0].DatasetID != datasetID {
+		t.Fatalf("slow finding dataset = %v, want %v", items[0].DatasetID, datasetID)
+	}
+	if got := items[0].EffectiveStatus(at.Add(time.Minute)); got != string(finding.LifecycleNew) {
+		t.Fatalf("slow finding effective status = %q, want %q", got, finding.LifecycleNew)
+	}
+}
+
+func TestSlowUnavailableObservationDoesNotResolveExistingFinding(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "slowStore")
+	sourceID := uuid.New()
+	base := time.Date(2026, 8, 30, 9, 45, 0, 0, time.UTC)
+	initialEvidence := `{"severity":"high","count":1,"updates":[{"name":"sudo","severity":"high","source":"debian-security"}],"truncated":false}`
+	initial := finding.Batch{
+		Observations: []finding.Observation{slowSecurityObservation(seeded.ID, finding.SeverityWarning, initialEvidence)},
+		Coverage:     slowCoverage(seeded.ID),
+	}
+	if err := store.Record(ctx, slowFindingRecord(seeded, sourceID, uuid.New(), base, initial)); err != nil {
+		t.Fatalf("record initial slow finding: %v", err)
+	}
+	if err := store.Record(ctx, slowFindingRecord(seeded, sourceID, uuid.New(), base.Add(30*time.Second), initial)); err != nil {
+		t.Fatalf("record ongoing slow finding: %v", err)
+	}
+
+	unavailableEvidence := `{"reason":"security metadata query failed"}`
+	unavailable := finding.Batch{
+		Observations: []finding.Observation{{
+			HostID: seeded.ID, Check: finding.CheckSecurityUpdates, Subject: finding.UnavailableSubject,
+			Severity: finding.SeverityWarning, Evidence: json.RawMessage(unavailableEvidence),
+		}},
+	}
+	if err := store.Record(ctx, slowFindingRecord(seeded, sourceID, uuid.New(), base.Add(time.Minute), unavailable)); err != nil {
+		t.Fatalf("record unavailable slow observation: %v", err)
+	}
+
+	items, err := store.ListFindings(ctx, finding.Query{Check: finding.CheckSecurityUpdates}, base.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("list slow findings after unavailable: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("slow finding count after unavailable = %d, want 2", len(items))
+	}
+
+	statuses := map[string]string{}
+	for _, item := range items {
+		statuses[item.Subject] = item.EffectiveStatus(base.Add(2 * time.Minute))
+	}
+	if statuses["high"] != string(finding.LifecycleOngoing) {
+		t.Fatalf("existing slow finding status = %q, want ongoing", statuses["high"])
+	}
+	if statuses[finding.UnavailableSubject] != string(finding.LifecycleNew) {
+		t.Fatalf("slow unavailable status = %q, want new", statuses[finding.UnavailableSubject])
 	}
 }
 

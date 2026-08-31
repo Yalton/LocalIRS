@@ -1,0 +1,232 @@
+---
+- name: Prepare mocked slow sweep fixtures
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    localirs_slow_compat_root: "{{ localirs_slow_compat_root | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_COMPAT_ROOT'), true) }}"
+  tasks:
+    - name: Assert the compat root exists
+      ansible.builtin.assert:
+        that:
+          - localirs_slow_compat_root | trim | length > 0
+          - localirs_output | trim | length > 0
+
+    - name: Read the local os-release identifiers for the compat cache
+      ansible.builtin.command:
+        argv:
+          - /bin/sh
+          - -c
+          - . /etc/os-release 2>/dev/null || exit 97; printf '%s\n%s\n' "${ID-}" "${VERSION_ID-}"
+      register: localirs_slow_compat_os_release
+      changed_when: false
+
+    - name: Normalize the local os-release identifiers for the compat cache
+      ansible.builtin.set_fact:
+        localirs_slow_compat_eol_os_id: "{{ localirs_slow_compat_os_release.stdout_lines[0] | default('compat-os') | trim | lower }}"
+        localirs_slow_compat_eol_product: "compat-{{ localirs_slow_compat_os_release.stdout_lines[0] | default('os') | trim | lower | regex_replace('[^a-z0-9-]', '-') }}"
+        localirs_slow_compat_eol_version_id: "{{ localirs_slow_compat_os_release.stdout_lines[1] | default('0') | trim }}"
+
+    - name: Create the compat fixture directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ localirs_slow_compat_root }}"
+        - "{{ localirs_slow_compat_root }}/bin"
+        - "{{ localirs_slow_compat_root }}/markers"
+
+    - name: Write the compat reboot marker
+      ansible.builtin.copy:
+        content: "system restart required\n"
+        dest: "{{ localirs_slow_compat_root }}/markers/reboot-required"
+        mode: "0600"
+
+    - name: Write the compat EOL products mapping
+      ansible.builtin.copy:
+        content: "{{ {'products': [{'product': localirs_slow_compat_eol_product, 'os_ids': [localirs_slow_compat_eol_os_id]}]} | to_json }}"
+        dest: "{{ localirs_eol_products_path }}"
+        mode: "0600"
+
+    - name: Write the compat EOL cache
+      ansible.builtin.copy:
+        content: "{{ {localirs_slow_compat_eol_product: [{'cycle': localirs_slow_compat_eol_version_id, 'eol': '2099-12-31'}]} | to_json }}"
+        dest: "{{ localirs_eol_cache_path }}"
+        mode: "0600"
+
+    - name: Write the compat registry auth file
+      ansible.builtin.copy:
+        content: "{}\n"
+        dest: "{{ localirs_image_registry_auth_file }}"
+        mode: "0600"
+
+    - name: Write the compat registry CA file
+      ansible.builtin.copy:
+        content: "compat registry ca\n"
+        dest: "{{ localirs_image_registry_ca_file }}"
+        mode: "0600"
+
+    - name: Write the compat Proxmox CA file
+      ansible.builtin.copy:
+        content: "compat proxmox ca\n"
+        dest: "{{ localirs_proxmox_ca_file }}"
+        mode: "0600"
+
+    - name: Write the fake apt command
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          set -eu
+          if [ "$#" -ne 2 ] || [ "$1" != "list" ] || [ "$2" != "--upgradable" ]; then
+              printf '%s\n' 'unexpected apt arguments' >&2
+              exit 1
+          fi
+          printf '%s\n' 'Listing...'
+          printf '%s\n' 'openssl/stable-security 3.0.17 amd64 [upgradable from: 3.0.16]'
+        dest: "{{ localirs_slow_compat_root }}/bin/apt"
+        mode: "0700"
+
+    - name: Write the fake curl command
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          set -eu
+          if [ "$#" -ne 2 ] || [ "$1" != "--config" ]; then
+              printf '%s\n' 'unexpected curl arguments' >&2
+              exit 2
+          fi
+          config_path="$2"
+          url="$(sed -n 's/^url = "\(.*\)"$/\1/p' "$config_path")"
+          case "$url" in
+              *"/cluster/resources?type=vm")
+                  printf '%s\n' '{"data":[{"vmid":202,"node":"godmachine"},{"vmid":203,"node":"godmachine"},{"vmid":208,"node":"proxbox"}]}'
+                  ;;
+              *"/cluster/backup")
+                  printf '%s\n' '{"data":[{"vmid":"202,203","schedule":"daily 02:00"},{"vmid":"208","schedule":"daily 04:00"}]}'
+                  ;;
+              *"/cluster/tasks?"*)
+                  printf '%s\n' '{"data":[{"id":"qemu/202","endtime":"2026-08-30T02:00:00Z"},{"id":"qemu/208","endtime":"2026-08-29T04:00:00Z"}]}'
+                  ;;
+              *"/cluster/resources?type=storage")
+                  printf '%s\n' '{"data":[{"node":"godmachine","storage":"store-84","pct":84},{"node":"proxbox","storage":"local-lvm","pct":92},{"node":"roguebox","storage":"mystery-store","pct":87}]}'
+                  ;;
+              *)
+                  printf '%s\n' "unexpected curl url: $url" >&2
+                  exit 22
+                  ;;
+          esac
+        dest: "{{ localirs_slow_compat_root }}/bin/curl"
+        mode: "0700"
+
+    - name: Write the fake zpool command
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          set -eu
+          if [ "$#" -ne 2 ] || [ "$1" != "status" ] || [ "$2" != "-j" ]; then
+              printf '%s\n' 'unexpected zpool arguments' >&2
+              exit 1
+          fi
+          printf '%s\n' '{"pools":{"tank":{"name":"tank","health":"DEGRADED","scan_stats":{"errors":"3"}}}}'
+        dest: "{{ localirs_slow_compat_root }}/bin/zpool"
+        mode: "0700"
+
+- import_playbook: ../slow_sweep.yml
+
+- name: Assert the mocked slow sweep output
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    localirs_slow_compat_expected_checks:
+      - image_cve
+      - image_stale
+      - os_eol
+      - proxmox_backup_stale
+      - proxmox_storage
+      - reboot_required
+      - security_updates
+      - zpool_health
+    localirs_slow_compat_expected_hosts:
+      - flowController
+      - godmachine
+      - openbsd_compat
+      - pi-one
+      - proxbox
+      - serviceStore
+      - truenas
+      - unreachablebox
+  tasks:
+    - name: Stat the assembled payload file
+      ansible.builtin.stat:
+        path: "{{ localirs_output }}"
+      register: localirs_slow_compat_output_stat
+
+    - name: Assert the assembled payload mode
+      ansible.builtin.assert:
+        that:
+          - localirs_slow_compat_output_stat.stat.exists
+          - localirs_slow_compat_output_stat.stat.mode == "0600"
+
+    - name: Read the assembled payload
+      ansible.builtin.slurp:
+        path: "{{ localirs_output }}"
+      register: localirs_slow_compat_output_raw
+
+    - name: Decode the assembled payload
+      ansible.builtin.set_fact:
+        localirs_slow_compat_payload: "{{ localirs_slow_compat_output_raw.content | b64decode | from_json }}"
+
+    - name: Assert the slow payload contract
+      ansible.builtin.assert:
+        that:
+          - localirs_slow_compat_payload.schema == "localirs.sweep.v1"
+          - localirs_slow_compat_payload.sweep == "slow"
+          - (localirs_slow_compat_payload.hosts.keys() | list | sort) == localirs_slow_compat_expected_hosts
+          - not localirs_slow_compat_payload.hosts.unreachablebox.reachable
+          - localirs_slow_compat_payload.hosts.unreachablebox.checks == {}
+          - not localirs_slow_compat_payload.hosts['pi-one'].checks.proxmox_backup_stale.data.applicable
+          - not localirs_slow_compat_payload.hosts['pi-one'].checks.proxmox_storage.data.applicable
+          - not localirs_slow_compat_payload.hosts.serviceStore.checks.zpool_health.data.applicable
+          - localirs_slow_compat_payload.hosts.flowController.checks.reboot_required.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.flowController.checks.reboot_required.reason == "reboot marker check failed"
+          - localirs_slow_compat_payload.hosts.serviceStore.checks.reboot_required.status == "ok"
+          - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_stale.data.applicable
+          - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_cve.data.applicable
+          - localirs_slow_compat_payload.hosts.truenas.checks.zpool_health.data.applicable
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.os_eol.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.security_updates.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.reboot_required.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.image_stale.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.image_cve.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.openbsd_compat.checks.zpool_health.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.datastores | length == 1
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.datastores[0].node == "godmachine"
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.datastores[0].storage == "store-84"
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.datastores[0].pct == 84
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.unavailable | length == 1
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.unavailable[0].check == "proxmox_storage"
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.unavailable[0].node == "roguebox"
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.unavailable[0].storage == "mystery-store"
+          - localirs_slow_compat_payload.hosts.godmachine.checks.proxmox_storage.data.unavailable[0].reason == "proxmox storage node missing from inventory"
+
+    - name: Assert every reachable compat host reports the eight slow checks
+      ansible.builtin.assert:
+        that:
+          - localirs_slow_compat_payload.hosts[item].reachable
+          - (localirs_slow_compat_payload.hosts[item].checks.keys() | list | sort) == localirs_slow_compat_expected_checks
+      loop:
+        - serviceStore
+        - flowController
+        - truenas
+        - openbsd_compat
+        - godmachine
+        - proxbox
+        - pi-one
+
+    - name: Assert the os_eol cache usability gate
+      ansible.builtin.assert:
+        that:
+          - localirs_slow_compat_payload.hosts.serviceStore.checks.os_eol.status == ("ok" if (localirs_slow_compat_expect_eol_available | bool) else "unavailable")
+          - (localirs_slow_compat_payload.hosts.serviceStore.checks.os_eol.reason | default("")) == ("" if (localirs_slow_compat_expect_eol_available | bool) else "os lifecycle data unavailable")

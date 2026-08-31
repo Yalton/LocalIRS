@@ -1,0 +1,274 @@
+---
+- name: Reset zpool scratch facts
+  ansible.builtin.set_fact:
+    localirs_invalid_zpool_entries: []
+    localirs_zpool_entries: []
+    localirs_zpool_items: []
+
+- name: Report zpool_health as not applicable when the host is not flagged
+  ansible.builtin.set_fact:
+    localirs_check_zpool_health:
+      status: ok
+      data:
+        applicable: false
+        pools: []
+  when: not (localirs_zpool_health | default(false) | bool)
+
+- name: Collect zpool status JSON
+  ansible.builtin.command:
+    argv: [zpool, status, -j]
+  register: localirs_zpool_status
+  changed_when: false
+  failed_when: false
+  when: localirs_zpool_health | default(false) | bool
+
+- name: Report zpool_health as unavailable when zpool failed
+  ansible.builtin.set_fact:
+    localirs_check_zpool_health:
+      status: unavailable
+      reason: "zpool status failed"
+  when: >-
+    (localirs_zpool_health | default(false) | bool)
+    and (localirs_zpool_status.rc | default(1)) != 0
+
+- name: Decode zpool status JSON
+  block:
+    - name: Parse the zpool status payload
+      ansible.builtin.set_fact:
+        localirs_zpool_status_json: "{{ localirs_zpool_status.stdout | from_json }}"
+
+    - name: Normalize the zpool item list
+      ansible.builtin.set_fact:
+        localirs_zpool_items: >-
+          {{
+            localirs_zpool_status_json.pools | dict2items
+            if (
+              localirs_zpool_status_json is mapping
+              and 'pools' in localirs_zpool_status_json
+              and localirs_zpool_status_json.pools is mapping
+            )
+            else (
+              localirs_zpool_status_json.pools
+              if (
+                localirs_zpool_status_json is mapping
+                and 'pools' in localirs_zpool_status_json
+                and localirs_zpool_status_json.pools is sequence
+                and not (localirs_zpool_status_json.pools is string)
+              )
+              else (
+                localirs_zpool_status_json
+                if (localirs_zpool_status_json is sequence and not (localirs_zpool_status_json is string))
+                else [localirs_zpool_status_json]
+              )
+            )
+          }}
+
+    - name: Build normalized zpool entries
+      ansible.builtin.set_fact:
+        localirs_zpool_entries: "{{ (localirs_zpool_entries | default([])) + [{
+          'pool': (
+            (item.pool | default(item.name | default(item.key | default(item.value.name | default('')))))
+            | trim
+          ),
+          'health': (
+            (item.health | default(item.state | default(item.value.health | default(item.value.state | default('')))))
+            | trim
+          ),
+          'scrub_errors': (
+            item.scrub_errors
+            if (item.scrub_errors is defined and item.scrub_errors is number and item.scrub_errors >= 0)
+            else (
+              (item.scrub_errors | int)
+              if (
+                item.scrub_errors is defined
+                and item.scrub_errors is string
+                and (item.scrub_errors is match('^[0-9]+$'))
+              )
+              else (
+                item.value.scrub_errors
+                if (
+                  item.value is defined
+                  and item.value.scrub_errors is defined
+                  and item.value.scrub_errors is number
+                  and item.value.scrub_errors >= 0
+                )
+                else (
+                  (item.value.scrub_errors | int)
+                  if (
+                    item.value is defined
+                    and item.value.scrub_errors is defined
+                    and item.value.scrub_errors is string
+                    and (item.value.scrub_errors is match('^[0-9]+$'))
+                  )
+                  else (
+                    item.scan.errors
+                    if (
+                      item.scan is defined
+                      and item.scan.errors is defined
+                      and item.scan.errors is number
+                      and item.scan.errors >= 0
+                    )
+                    else (
+                      (item.scan.errors | int)
+                      if (
+                        item.scan is defined
+                        and item.scan.errors is defined
+                        and item.scan.errors is string
+                        and (item.scan.errors is match('^[0-9]+$'))
+                      )
+                      else (
+                        item.scan.stats.errors
+                        if (
+                          item.scan is defined
+                          and item.scan.stats is defined
+                          and item.scan.stats.errors is defined
+                          and item.scan.stats.errors is number
+                          and item.scan.stats.errors >= 0
+                        )
+                        else (
+                          (item.scan.stats.errors | int)
+                          if (
+                            item.scan is defined
+                            and item.scan.stats is defined
+                            and item.scan.stats.errors is defined
+                            and item.scan.stats.errors is string
+                            and (item.scan.stats.errors is match('^[0-9]+$'))
+                          )
+                          else (
+                            item.scan_stats.errors
+                            if (
+                              item.scan_stats is defined
+                              and item.scan_stats.errors is defined
+                              and item.scan_stats.errors is number
+                              and item.scan_stats.errors >= 0
+                            )
+                            else (
+                              (item.scan_stats.errors | int)
+                              if (
+                                item.scan_stats is defined
+                                and item.scan_stats.errors is defined
+                                and item.scan_stats.errors is string
+                                and (item.scan_stats.errors is match('^[0-9]+$'))
+                              )
+                              else (
+                                item.value.scan.errors
+                                if (
+                                  item.value is defined
+                                  and item.value.scan is defined
+                                  and item.value.scan.errors is defined
+                                  and item.value.scan.errors is number
+                                  and item.value.scan.errors >= 0
+                                )
+                                else (
+                                  (item.value.scan.errors | int)
+                                  if (
+                                    item.value is defined
+                                    and item.value.scan is defined
+                                    and item.value.scan.errors is defined
+                                    and item.value.scan.errors is string
+                                    and (item.value.scan.errors is match('^[0-9]+$'))
+                                  )
+                                  else (
+                                    item.value.scan.stats.errors
+                                    if (
+                                      item.value is defined
+                                      and item.value.scan is defined
+                                      and item.value.scan.stats is defined
+                                      and item.value.scan.stats.errors is defined
+                                      and item.value.scan.stats.errors is number
+                                      and item.value.scan.stats.errors >= 0
+                                    )
+                                    else (
+                                      (item.value.scan.stats.errors | int)
+                                      if (
+                                        item.value is defined
+                                        and item.value.scan is defined
+                                        and item.value.scan.stats is defined
+                                        and item.value.scan.stats.errors is defined
+                                        and item.value.scan.stats.errors is string
+                                        and (item.value.scan.stats.errors is match('^[0-9]+$'))
+                                      )
+                                      else (
+                                        item.value.scan_stats.errors
+                                        if (
+                                          item.value is defined
+                                          and item.value.scan_stats is defined
+                                          and item.value.scan_stats.errors is defined
+                                          and item.value.scan_stats.errors is number
+                                          and item.value.scan_stats.errors >= 0
+                                        )
+                                        else (
+                                          (item.value.scan_stats.errors | int)
+                                          if (
+                                            item.value is defined
+                                            and item.value.scan_stats is defined
+                                            and item.value.scan_stats.errors is defined
+                                            and item.value.scan_stats.errors is string
+                                            and (item.value.scan_stats.errors is match('^[0-9]+$'))
+                                          )
+                                          else (
+                                            ((
+                                              item.scan
+                                              | default(item.value.scan | default(item.scrub | default(item.value.scrub | default(''))))
+                                              | regex_replace('^.* with ([0-9]+) errors .*$', '\\1')
+                                            ) | int)
+                                            if (
+                                              (
+                                                item.scan
+                                                | default(item.value.scan | default(item.scrub | default(item.value.scrub | default(''))))
+                                                | string
+                                              ) is search('with [0-9]+ errors')
+                                            )
+                                            else 0
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          )
+        }] }}"
+      loop: "{{ localirs_zpool_items | default([]) }}"
+
+    - name: Collect invalid zpool entries
+      ansible.builtin.set_fact:
+        localirs_invalid_zpool_entries: "{{ (localirs_invalid_zpool_entries | default([])) + [item] }}"
+      loop: "{{ localirs_zpool_entries | default([]) }}"
+      when: >-
+        (item.pool | trim | length) == 0
+        or (item.health | trim | length) == 0
+
+    - name: Report zpool_health as unavailable when normalized data is incomplete
+      ansible.builtin.set_fact:
+        localirs_check_zpool_health:
+          status: unavailable
+          reason: "zpool status returned incomplete pool data"
+      when: (localirs_invalid_zpool_entries | default([]) | length) > 0
+
+    - name: Report zpool_health
+      ansible.builtin.set_fact:
+        localirs_check_zpool_health:
+          status: ok
+          data:
+            applicable: true
+            pools: "{{ localirs_zpool_entries | default([]) }}"
+      when: (localirs_invalid_zpool_entries | default([]) | length) == 0
+  rescue:
+    - name: Report zpool_health as unavailable when JSON parsing failed
+      ansible.builtin.set_fact:
+        localirs_check_zpool_health:
+          status: unavailable
+          reason: "zpool status returned malformed JSON"
+  when: >-
+    (localirs_zpool_health | default(false) | bool)
+    and (localirs_zpool_status.rc | default(1)) == 0

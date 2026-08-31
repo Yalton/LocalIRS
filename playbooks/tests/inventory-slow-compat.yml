@@ -1,0 +1,31 @@
+all:
+  vars:
+    ansible_become: false
+    ansible_connection: local
+    ansible_python_interpreter: /usr/bin/python3
+  children:
+    guests:
+      hosts:
+        serviceStore:
+          localirs_vmid: 202
+          localirs_reboot_required_marker_path: "{{ localirs_slow_compat_root }}/markers/reboot-required"
+        flowController:
+          localirs_vmid: 203
+          localirs_reboot_required_marker_path: "{{ localirs_slow_compat_root }}/{{ 'x' * 300 }}/reboot-required"
+        truenas:
+          localirs_vmid: 208
+          localirs_zpool_health: true
+        openbsd_compat:
+          localirs_platform: openbsd
+    nodes:
+      hosts:
+        godmachine: {}
+        proxbox: {}
+    standalone:
+      hosts:
+        pi-one: {}
+        unreachablebox:
+          ansible_connection: ssh
+          ansible_host: 192.0.2.44
+          ansible_ssh_common_args: "-o BatchMode=yes -o ConnectTimeout=2 -o ConnectionAttempts=1 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          ansible_user: nobody

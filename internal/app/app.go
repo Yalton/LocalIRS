@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"localirs/internal/auth"
@@ -49,6 +51,28 @@ type Services struct {
 	Sweeps *sweep.Service
 	Paimon *paimon.Client
 	Sync   *localirssync.Service
+}
+
+type StartupSynchronizer interface {
+	SetSourceIDs(map[string]uuid.UUID)
+	CatchUp(context.Context) error
+}
+
+// PrepareStartupCatchUp binds the bootstrap source ids, runs startup
+// recovery, and only then invokes startListener. main uses this seam so its
+// ordering is unit-testable without spinning up a real listener.
+func PrepareStartupCatchUp(ctx context.Context, sync StartupSynchronizer, sourceIDs map[string]uuid.UUID, startListener func() error) error {
+	sync.SetSourceIDs(sourceIDs)
+	if err := sync.CatchUp(ctx); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if startListener != nil {
+		return startListener()
+	}
+	return nil
 }
 
 // NewHandlerAndServices assembles every LocalIRS dependency from config and a

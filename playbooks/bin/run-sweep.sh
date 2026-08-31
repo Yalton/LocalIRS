@@ -14,16 +14,113 @@
 #   ansible-playbook --syntax-check fast_sweep.yml
 set -eu
 
+require_slow_var() {
+    var_name="$1"
+    eval "var_value=\${$var_name-}"
+
+    if [ -z "$var_value" ]; then
+        echo "$var_name is required in slow.env" >&2
+        exit 1
+    fi
+}
+
+load_slow_env() {
+    env_file="${LOCALIRS_SLOW_ENV_FILE:-/etc/localirs/slow.env}"
+
+    if [ ! -f "$env_file" ]; then
+        echo "slow.env is missing" >&2
+        exit 1
+    fi
+
+    if [ ! -r "$env_file" ]; then
+        echo "slow.env is not readable by the current service account" >&2
+        exit 1
+    fi
+
+    env_owner="$(stat -c '%u' "$env_file" 2>/dev/null)" || {
+        echo "slow.env metadata is unreadable" >&2
+        exit 1
+    }
+    env_mode="$(stat -c '%a' "$env_file" 2>/dev/null)" || {
+        echo "slow.env metadata is unreadable" >&2
+        exit 1
+    }
+
+    if [ "$env_owner" != "$(id -u)" ]; then
+        echo "slow.env owner does not match the current service account" >&2
+        exit 1
+    fi
+
+    if [ $((env_mode % 100)) -ne 0 ]; then
+        echo "slow.env permissions are too broad" >&2
+        exit 1
+    fi
+
+    if [ $((env_mode / 100)) -lt 4 ]; then
+        echo "slow.env is not readable by the current service account" >&2
+        exit 1
+    fi
+
+    set -a
+    . "$env_file"
+    set +a
+
+    require_slow_var LOCALIRS_SLOW_EOL_CACHE
+    require_slow_var LOCALIRS_SLOW_EOL_PRODUCTS
+    require_slow_var LOCALIRS_SLOW_PROXMOX_API_URL
+    require_slow_var LOCALIRS_SLOW_PROXMOX_TOKEN_ID
+    require_slow_var LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET
+    require_slow_var LOCALIRS_SLOW_PROXMOX_CA_FILE
+    require_slow_var LOCALIRS_SLOW_REGISTRY_AUTH_FILE
+}
+
+refresh_slow_eol_cache() {
+    helper_bin="${LOCALIRS_UPDATE_EOL_CACHE_BIN:-$playbook_dir/bin/update-eol-cache.sh}"
+    localirs_slow_eol_cache_usable=false
+
+    if [ ! -x "$helper_bin" ]; then
+        echo "EOL cache helper is unavailable" >&2
+        exit 1
+    fi
+
+    if "$helper_bin"; then
+        localirs_slow_eol_cache_usable=true
+    else
+        echo "warning: EOL cache refresh failed; slow sweep will continue without refreshed lifecycle data" >&2
+    fi
+}
+
 sweep="${1:?usage: run-sweep.sh <fast|slow>}"
+case "$sweep" in
+    fast|slow)
+        ;;
+    *)
+        echo "usage: run-sweep.sh <fast|slow>" >&2
+        exit 1
+        ;;
+esac
+
 playbook_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 output="$(mktemp)"
 trap 'rm -f "$output"' EXIT
 
-if ! ansible-playbook \
-      -i "$playbook_dir/inventory.yml" \
-      -e "localirs_sweep=$sweep" \
-      -e "localirs_output=$output" \
-      "$playbook_dir/${sweep}_sweep.yml" >&2; then
+if [ "$sweep" = "slow" ]; then
+    load_slow_env
+    refresh_slow_eol_cache
+fi
+
+set -- \
+    -i "$playbook_dir/inventory.yml" \
+    -e "localirs_sweep=$sweep" \
+    -e "localirs_output=$output"
+
+if [ "$sweep" = "slow" ]; then
+    set -- "$@" -e "localirs_os_eol_cache_usable=$localirs_slow_eol_cache_usable"
+fi
+
+set -- "$@" "$playbook_dir/${sweep}_sweep.yml"
+
+if ! ansible-playbook "$@" >&2; then
     echo "ansible-playbook failed for the $sweep sweep" >&2
     exit 1
 fi

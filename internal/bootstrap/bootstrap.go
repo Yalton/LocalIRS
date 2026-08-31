@@ -1,5 +1,5 @@
 // Package bootstrap makes Paimon's configuration match what LocalIRS needs
-// to collect the fast sweep, and does so safely on every process start.
+// to collect both sweep cadences, and does so safely on every process start.
 package bootstrap
 
 import (
@@ -8,17 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
 	"localirs/internal/app"
 	"localirs/internal/paimon"
 )
-
-// sourceName identifies the fast-sweep source for humans reading Paimon's
-// own UI or API; matching for idempotency uses sourceLabels, not this name,
-// so a rename here cannot cause a duplicate to appear on the next start.
-const sourceName = "localirs-fast-sweep"
 
 const connectorType = "shell"
 
@@ -27,34 +23,32 @@ const connectorType = "shell"
 // document to stdout for Paimon to store byte-for-byte.
 const runSweepScript = "/opt/localirs/playbooks/bin/run-sweep.sh"
 
-// sourceTimeoutSeconds bounds how long Paimon lets the wrapper run before
-// killing it. It must stay below the source's own interval_seconds or
-// Paimon refuses the source at creation -- a command that could still be
-// running when its next scheduled run starts would pile up overlapping
-// Ansible runs against the fleet. 240 leaves a full minute of headroom under
-// the fast sweep's 300-second interval for Ansible's own startup and
-// fan-out cost.
-const sourceTimeoutSeconds = 240
-
 // webhookEvent is the only event LocalIRS's webhook handler understands
 // (internal/httpapi/server.go). Subscribing to anything else would register
 // a delivery LocalIRS immediately ignores.
 const webhookEvent = "dataset.discovered"
 
-// sourceLabels is both what Ensure asks Paimon to filter by when looking
-// for an existing source and what it stamps onto a newly created one. The
-// two must be the literal same map: Ensure's idempotency depends on a
-// created source being findable by exactly the labels it was created with.
-var sourceLabels = map[string]string{"localirs": "sweep", "sweep": "fast"}
+type sourceSpec struct {
+	Sweep          string
+	Name           string
+	Interval       time.Duration
+	TimeoutSeconds int
+}
+
+var sourceSpecs = []sourceSpec{
+	{Sweep: "fast", Name: "localirs-fast-sweep", Interval: app.FastSweepInterval, TimeoutSeconds: 240},
+	{Sweep: "slow", Name: "localirs-slow-sweep", Interval: app.SlowSweepInterval, TimeoutSeconds: 1800},
+}
 
 func init() {
-	// A future edit to FastSweepInterval that brings it at or below the
-	// source's fixed timeout would make Paimon reject the source with no
-	// hint why, on every start, until someone reads this file. Catching it
-	// here fails loudly the moment the invariant breaks instead of leaving
-	// it to be discovered on a production restart.
-	if sourceTimeoutSeconds >= int(app.FastSweepInterval.Seconds()) {
-		panic("bootstrap: sourceTimeoutSeconds must be less than app.FastSweepInterval")
+	for _, spec := range sourceSpecs {
+		// A future edit that brings a sweep interval at or below its fixed
+		// timeout would make Paimon reject that source on every start, with no
+		// hint why beyond a generic 400. Catching the invariant here fails
+		// loudly as soon as it breaks instead of waiting for a restart.
+		if spec.TimeoutSeconds >= int(spec.Interval.Seconds()) {
+			panic(fmt.Sprintf("bootstrap: %s source timeout must be less than its interval", spec.Sweep))
+		}
 	}
 }
 
@@ -85,14 +79,11 @@ type Options struct {
 	SecretEnv string
 }
 
-// Result reports what Ensure found or created, so the caller can log which
-// start actually did the registration work rather than every start looking
-// identical in the logs.
+// Result reports the source and subscription IDs keyed by sweep name so
+// startup wiring can bind catch-up to every registered sweep cadence.
 type Result struct {
-	SourceID            uuid.UUID
-	SourceCreated       bool
-	SubscriptionID      uuid.UUID
-	SubscriptionCreated bool
+	Sources       map[string]uuid.UUID
+	Subscriptions map[string]uuid.UUID
 }
 
 // shellSourceConfig is the shell connector's configuration document. A
@@ -118,31 +109,36 @@ func Ensure(ctx context.Context, client SourceAndSubscriptionAPI, opts Options) 
 		return Result{}, fmt.Errorf("bootstrap: WebhookURL is required")
 	}
 
-	source, sourceCreated, err := ensureSource(ctx, client)
-	if err != nil {
-		return Result{}, err
-	}
+	sourceIDs := make(map[string]uuid.UUID, len(sourceSpecs))
+	subscriptionIDs := make(map[string]uuid.UUID, len(sourceSpecs))
+	for _, spec := range sourceSpecs {
+		source, _, err := ensureSource(ctx, client, spec)
+		if err != nil {
+			return Result{}, err
+		}
+		sourceIDs[spec.Sweep] = source.ID
 
-	subscription, subscriptionCreated, err := ensureSubscription(ctx, client, source.ID, opts)
-	if err != nil {
-		return Result{}, err
+		subscription, _, err := ensureSubscription(ctx, client, source.ID, opts)
+		if err != nil {
+			return Result{}, err
+		}
+		subscriptionIDs[spec.Sweep] = subscription.ID
 	}
 
 	return Result{
-		SourceID:            source.ID,
-		SourceCreated:       sourceCreated,
-		SubscriptionID:      subscription.ID,
-		SubscriptionCreated: subscriptionCreated,
+		Sources:       copyUUIDMap(sourceIDs),
+		Subscriptions: copyUUIDMap(subscriptionIDs),
 	}, nil
 }
 
 // ensureSource finds the source Ensure already registered, or creates it.
 // ListSources is trusted to filter by label server-side (its own doc
-// comment says so), so any row it returns for sourceLabels is a match --
-// there is deliberately no second, client-side label check duplicating what
-// the request already asked Paimon to do.
-func ensureSource(ctx context.Context, client SourceAndSubscriptionAPI) (paimon.Source, bool, error) {
-	existing, err := client.ListSources(ctx, sourceLabels)
+// comment says so), so any row it returns for this sweep's labels is a
+// match -- there is deliberately no second, client-side label check
+// duplicating what the request already asked Paimon to do.
+func ensureSource(ctx context.Context, client SourceAndSubscriptionAPI, spec sourceSpec) (paimon.Source, bool, error) {
+	labels := sourceLabels(spec.Sweep)
+	existing, err := client.ListSources(ctx, labels)
 	if err != nil {
 		return paimon.Source{}, false, fmt.Errorf("list sources: %w", err)
 	}
@@ -152,19 +148,19 @@ func ensureSource(ctx context.Context, client SourceAndSubscriptionAPI) (paimon.
 
 	config, err := json.Marshal(shellSourceConfig{
 		Command:        "sh",
-		Args:           []string{"-c", runSweepScript + " fast"},
-		TimeoutSeconds: sourceTimeoutSeconds,
+		Args:           []string{"-c", runSweepScript + " " + spec.Sweep},
+		TimeoutSeconds: spec.TimeoutSeconds,
 	})
 	if err != nil {
 		return paimon.Source{}, false, fmt.Errorf("encode shell source configuration: %w", err)
 	}
 
 	source, err := client.CreateSource(ctx, paimon.CreateSourceInput{
-		Name:            sourceName,
+		Name:            spec.Name,
 		ConnectorType:   connectorType,
 		Configuration:   config,
-		IntervalSeconds: int(app.FastSweepInterval.Seconds()),
-		Labels:          sourceLabels,
+		IntervalSeconds: int(spec.Interval.Seconds()),
+		Labels:          labels,
 	})
 	if err != nil {
 		if isSourceCreationBadRequest(err) {
@@ -174,7 +170,7 @@ func ensureSource(ctx context.Context, client SourceAndSubscriptionAPI) (paimon.
 			// LocalIRS cannot tell them apart. Naming the likelier cause
 			// while admitting the other beats asserting one and sending an
 			// operator to change a setting that was never the problem.
-			return paimon.Source{}, false, fmt.Errorf("paimon refused the fast sweep source with 400; for a shell source this is usually PAIMON_ENABLE_EXEC_CONNECTORS=false on Paimon, but it can also mean the source configuration was rejected -- paimon returns no detail that distinguishes them: %w", err)
+			return paimon.Source{}, false, fmt.Errorf("paimon refused the %s sweep source with 400; for a shell source this is usually PAIMON_ENABLE_EXEC_CONNECTORS=false on Paimon, but it can also mean the source configuration was rejected -- paimon returns no detail that distinguishes them: %w", spec.Sweep, err)
 		}
 		return paimon.Source{}, false, fmt.Errorf("create source: %w", err)
 	}
@@ -231,6 +227,18 @@ func matchSubscription(subscriptions []paimon.Subscription, sourceID uuid.UUID, 
 		}
 	}
 	return paimon.Subscription{}, false
+}
+
+func sourceLabels(sweep string) map[string]string {
+	return map[string]string{"localirs": "sweep", "role": "audit", "sweep": sweep}
+}
+
+func copyUUIDMap(input map[string]uuid.UUID) map[string]uuid.UUID {
+	out := make(map[string]uuid.UUID, len(input))
+	for key, value := range input {
+		out[key] = value
+	}
+	return out
 }
 
 // isSourceCreationBadRequest recognizes a 400 specifically from the

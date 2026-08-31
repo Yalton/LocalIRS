@@ -4,33 +4,40 @@
 #
 # debian-template (300) is deliberately absent: it is a template, not a running
 # guest, so nothing sweeps it and its absence must never look like a failure.
+# pi-one, pi-two, devbox, kasm, and proxbox are offline, while proxlink,
+# godmachine, and nexus are Proxmox hosts outside the SSH sweep scope. All of
+# them are intentionally absent from this production inventory. truenas stays
+# declared because it is an in-scope OpenBSD host, but needs a platform-specific
+# collector before its slow checks can be considered complete.
 all:
   vars:
     ansible_user: ansible_admin
   children:
     guests:
       hosts:
-        serviceStore: {}
-        flowController: {}
-        databox: {}
-        mediabox: {}
-        securityMonitoring: {}
-        truenas: {}
-        botbox: {}
-        gameServers: {}
-        webBox: {}
-        mlbox: {}
-        ansibleBox: {}
-        kasm: {}
-        devbox: {}
-        LLCBox: {}
-    nodes:
-      hosts:
-        godmachine: {}
-        nexus: {}
-        proxbox: {}
-        proxlink: {}
-    standalone:
-      hosts:
-        pi-one: {}
-        pi-two: {}
+        serviceStore:
+          localirs_vmid: 202
+        flowController:
+          localirs_vmid: 203
+        databox:
+          localirs_vmid: 205
+        mediabox:
+          localirs_vmid: 206
+        securityMonitoring:
+          localirs_vmid: 207
+        truenas:
+          localirs_vmid: 208
+          localirs_platform: openbsd
+          localirs_zpool_health: true
+        botbox:
+          localirs_vmid: 209
+        gameServers:
+          localirs_vmid: 210
+        webBox:
+          localirs_vmid: 212
+        mlbox:
+          localirs_vmid: 220
+        ansibleBox:
+          localirs_vmid: 230
+        LLCBox:
+          localirs_vmid: 275

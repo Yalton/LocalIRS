@@ -144,6 +144,39 @@ func (f *fakePaimon) putDatasetCollectedAt(raw []byte, collectedAt time.Time) uu
 	return id
 }
 
+func (f *fakePaimon) putDatasetForSourceCollectedAt(raw []byte, sourceID uuid.UUID, collectedAt time.Time) uuid.UUID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := uuid.New()
+	f.datasets[id] = append([]byte(nil), raw...)
+	f.sourceIDs[id] = sourceID
+	f.receivedAt[id] = collectedAt
+	return id
+}
+
+func (f *fakePaimon) sourceForSweep(sweep string) (paimon.Source, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, source := range f.sources {
+		if source.Labels["sweep"] == sweep {
+			return source, true
+		}
+	}
+	return paimon.Source{}, false
+}
+
+func (f *fakePaimon) subscriptionsForSource(sourceID uuid.UUID) []paimon.Subscription {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	matched := make([]paimon.Subscription, 0, 1)
+	for _, subscription := range f.subscriptions {
+		if subscription.SourceID != nil && *subscription.SourceID == sourceID {
+			matched = append(matched, subscription)
+		}
+	}
+	return matched
+}
+
 func (f *fakePaimon) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/sources", f.createSource)
@@ -362,6 +395,29 @@ func postWebhook(t *testing.T, handler http.Handler, datasetID uuid.UUID, status
 	return rec
 }
 
+func seedFixtureHosts(t *testing.T, ctx context.Context, hostsSvc *host.Service, raw []byte) {
+	t.Helper()
+
+	payload, err := sweep.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse fixture for host seeding: %v", err)
+	}
+
+	names := make([]string, 0, len(payload.Hosts))
+	for name := range payload.Hosts {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	entries := make([]inventory.Entry, 0, len(names))
+	for _, name := range names {
+		entries = append(entries, inventory.Entry{Name: name, Kind: "guest"})
+	}
+	if _, err := hostsSvc.Reconcile(ctx, entries); err != nil {
+		t.Fatalf("seed fixture hosts: %v", err)
+	}
+}
+
 func TestPhase1CollectionEndToEnd(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)
@@ -393,11 +449,27 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Ensure: %v", err)
 	}
-	if !first.SourceCreated {
-		t.Error("first Ensure: SourceCreated = false, want true")
+	if len(first.Sources) != 2 {
+		t.Fatalf("first Ensure sources = %d, want 2", len(first.Sources))
 	}
-	if !first.SubscriptionCreated {
-		t.Error("first Ensure: SubscriptionCreated = false, want true")
+	if len(first.Subscriptions) != 2 {
+		t.Fatalf("first Ensure subscriptions = %d, want 2", len(first.Subscriptions))
+	}
+	for _, sweepName := range []string{"fast", "slow"} {
+		source, ok := fake.sourceForSweep(sweepName)
+		if !ok {
+			t.Fatalf("first Ensure did not create the %s source", sweepName)
+		}
+		if first.Sources[sweepName] != source.ID {
+			t.Fatalf("first Ensure source %q = %s, want %s", sweepName, first.Sources[sweepName], source.ID)
+		}
+		subscriptions := fake.subscriptionsForSource(source.ID)
+		if len(subscriptions) != 1 {
+			t.Fatalf("first Ensure subscriptions for %s source = %d, want 1", sweepName, len(subscriptions))
+		}
+		if first.Subscriptions[sweepName] != subscriptions[0].ID {
+			t.Fatalf("first Ensure subscription %q = %s, want %s", sweepName, first.Subscriptions[sweepName], subscriptions[0].ID)
+		}
 	}
 
 	// The second run is the point: a fake whose list endpoints return
@@ -407,23 +479,19 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Ensure: %v", err)
 	}
-	if second.SourceCreated {
-		t.Error("second Ensure: SourceCreated = true, want false -- it should have found the first run's source")
-	}
-	if second.SubscriptionCreated {
-		t.Error("second Ensure: SubscriptionCreated = true, want false -- it should have found the first run's subscription")
-	}
-	if second.SourceID != first.SourceID {
-		t.Errorf("second Ensure matched source %s, want %s", second.SourceID, first.SourceID)
-	}
-	if second.SubscriptionID != first.SubscriptionID {
-		t.Errorf("second Ensure matched subscription %s, want %s", second.SubscriptionID, first.SubscriptionID)
+	for _, sweepName := range []string{"fast", "slow"} {
+		if second.Sources[sweepName] != first.Sources[sweepName] {
+			t.Errorf("second Ensure matched %s source %s, want %s", sweepName, second.Sources[sweepName], first.Sources[sweepName])
+		}
+		if second.Subscriptions[sweepName] != first.Subscriptions[sweepName] {
+			t.Errorf("second Ensure matched %s subscription %s, want %s", sweepName, second.Subscriptions[sweepName], first.Subscriptions[sweepName])
+		}
 	}
 
 	// --- Assemble the real HTTP handler on the real services. ---
 	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, nil).WithEvaluator(rules.NewService(store))
 	syncSvc := localirssync.NewService(paimonClient, sweepsSvc, store, nil)
-	syncSvc.SetSourceID(first.SourceID)
+	syncSvc.SetSourceIDs(first.Sources)
 	validator, err := auth.New("test-bearer-token")
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
@@ -443,7 +511,12 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	datasetID := fake.putDataset(fixture)
+	fastDatasetID := fake.putDatasetForSourceCollectedAt(fixture, first.Sources["fast"], time.Now().UTC().Add(-2*time.Minute))
+	slowFixture, err := os.ReadFile("../../testdata/sweep-slow-fixture.json")
+	if err != nil {
+		t.Fatalf("read slow fixture: %v", err)
+	}
+	slowDatasetID := fake.putDatasetForSourceCollectedAt(slowFixture, first.Sources["slow"], time.Now().UTC().Add(-time.Minute))
 	if err := syncSvc.CatchUp(ctx); err != nil {
 		t.Fatalf("startup catch-up: %v", err)
 	}
@@ -451,16 +524,26 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list findings after catch-up: %v", err)
 	}
-	if len(findings) != 5 {
-		t.Fatalf("findings after fixture catch-up = %d, want 5", len(findings))
+	if len(findings) != 8 {
+		t.Fatalf("findings after fixture catch-up = %d, want 8 current findings after lifecycle collapse", len(findings))
 	}
+	datasetsSeen := map[uuid.UUID]bool{}
 	for _, item := range findings {
-		if item.DatasetID != datasetID {
-			t.Errorf("finding %s cites dataset %s, want %s", item.FindingID, item.DatasetID, datasetID)
-		}
+		datasetsSeen[item.DatasetID] = true
+	}
+	if len(datasetsSeen) != 2 {
+		t.Fatalf("findings cite %d datasets, want 2 current datasets after lifecycle collapse", len(datasetsSeen))
 	}
 
-	rec := postWebhook(t, handler, datasetID, "complete")
+	var caughtUpSweeps int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sweeps WHERE dataset_id = ANY($1)`, []uuid.UUID{fastDatasetID, slowDatasetID}).Scan(&caughtUpSweeps); err != nil {
+		t.Fatalf("count catch-up sweeps: %v", err)
+	}
+	if caughtUpSweeps != 2 {
+		t.Fatalf("catch-up sweep rows = %d, want 2", caughtUpSweeps)
+	}
+
+	rec := postWebhook(t, handler, fastDatasetID, "complete")
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("first delivery status = %d, want %d; body: %s", rec.Code, http.StatusNoContent, rec.Body.String())
 	}
@@ -471,7 +554,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	var sweepErr *string
 	if err := pool.QueryRow(ctx, `
 		SELECT id, outcome, host_count, error FROM sweeps WHERE dataset_id = $1
-	`, datasetID).Scan(&sweepID, &outcome, &hostCount, &sweepErr); err != nil {
+	`, fastDatasetID).Scan(&sweepID, &outcome, &hostCount, &sweepErr); err != nil {
 		t.Fatalf("query sweep row: %v", err)
 	}
 	if outcome != sweep.OutcomeOK {
@@ -488,7 +571,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	// DatasetMetadata, proving the real wire path (GET
 	// /api/v1/datasets/{id}), not just that some fallback filled it in.
 	var collectedAt *time.Time
-	if err := pool.QueryRow(ctx, `SELECT collected_at FROM sweeps WHERE dataset_id = $1`, datasetID).Scan(&collectedAt); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT collected_at FROM sweeps WHERE dataset_id = $1`, fastDatasetID).Scan(&collectedAt); err != nil {
 		t.Fatalf("query collected_at: %v", err)
 	}
 	if collectedAt == nil {
@@ -507,23 +590,27 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sweeps`).Scan(&totalSweeps); err != nil {
 		t.Fatalf("count sweeps: %v", err)
 	}
-	if totalSweeps != 1 {
-		t.Fatalf("sweeps rows after one delivery = %d, want 1", totalSweeps)
+	if totalSweeps != 2 {
+		t.Fatalf("sweeps rows after one delivery = %d, want 2", totalSweeps)
 	}
 
 	// --- The same delivery twice must produce exactly one sweep row. ---
 	// This is Paimon's documented at-least-once redelivery contract,
 	// exercised here rather than assumed: a second identical delivery is a
 	// legitimate, expected event, not a bug in Paimon.
-	redeliver := postWebhook(t, handler, datasetID, "complete")
+	redeliver := postWebhook(t, handler, fastDatasetID, "complete")
 	if redeliver.Code != http.StatusNoContent {
 		t.Fatalf("redelivery status = %d, want %d; body: %s", redeliver.Code, http.StatusNoContent, redeliver.Body.String())
+	}
+	slowRedelivery := postWebhook(t, handler, slowDatasetID, "complete")
+	if slowRedelivery.Code != http.StatusNoContent {
+		t.Fatalf("slow redelivery status = %d, want %d; body: %s", slowRedelivery.Code, http.StatusNoContent, slowRedelivery.Body.String())
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM sweeps`).Scan(&totalSweeps); err != nil {
 		t.Fatalf("count sweeps after redelivery: %v", err)
 	}
-	if totalSweeps != 1 {
-		t.Fatalf("sweeps rows after redelivery = %d, want 1 -- redelivery must be a no-op", totalSweeps)
+	if totalSweeps != 2 {
+		t.Fatalf("sweeps rows after redelivery = %d, want 2 -- redelivery for either source must be a no-op", totalSweeps)
 	}
 
 	// --- A payload that fails to parse is still recorded, durably. ---
@@ -549,7 +636,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 		t.Error("invalid delivery error column is empty, want a non-empty explanation")
 	}
 
-	// --- /healthz: fast just landed and is fresh, slow has never run. ---
+	// --- /healthz: both fast and slow landed during catch-up and are fresh. ---
 	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	healthRec := httptest.NewRecorder()
 	handler.ServeHTTP(healthRec, healthReq)
@@ -595,10 +682,144 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatal("healthz did not report the slow sweep")
 	}
-	if !slow.Stale {
-		t.Error("slow sweep reported fresh, want stale -- it has never run")
+	if slow.Stale {
+		t.Error("slow sweep reported stale after catch-up, want fresh")
 	}
-	if slow.LastReceivedAt != nil {
-		t.Error("slow sweep last_received_at is set, want nil -- it has never run")
+	if slow.LastReceivedAt == nil {
+		t.Error("slow sweep last_received_at = nil, want a timestamp")
+	}
+}
+
+func TestPhase1CollectionSlowFixtureFindingsLinkToTheirDataset(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	collectedAt := time.Date(2026, time.August, 30, 0, 0, 0, 0, time.UTC)
+	now := collectedAt.Add(time.Hour)
+
+	fake := newFakePaimon()
+	server := httptest.NewServer(fake.handler())
+	t.Cleanup(server.Close)
+
+	paimonClient := paimon.NewClient(server.URL, "test-paimon-token", server.Client())
+	const webhookURL = "http://localirs.test/webhooks/paimon"
+
+	first, err := bootstrap.Ensure(ctx, paimonClient, bootstrap.Options{WebhookURL: webhookURL})
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	sweepsSvc := sweep.NewService(paimonClient, store, store, nil, nil, nil).WithEvaluator(rules.NewService(store))
+	syncSvc := localirssync.NewService(paimonClient, sweepsSvc, store, nil)
+	syncSvc.SetSourceIDs(first.Sources)
+	validator, err := auth.New("test-bearer-token")
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	handler := httpapi.NewHandler(httpapi.Dependencies{
+		Auth:           validator,
+		Sweeps:         sweepsSvc,
+		Findings:       store,
+		Deliverer:      syncSvc,
+		WebhookSecret:  "",
+		Now:            func() time.Time { return now },
+		SweepIntervals: app.SweepIntervals(),
+		StaleFactor:    app.DefaultSweepStaleFactor,
+	})
+
+	slowFixture, err := os.ReadFile("../../testdata/sweep-slow-fixture.json")
+	if err != nil {
+		t.Fatalf("read slow fixture: %v", err)
+	}
+	hostsSvc := host.NewService(store, nil, nil)
+	seedFixtureHosts(t, ctx, hostsSvc, slowFixture)
+	slowDatasetID := fake.putDatasetForSourceCollectedAt(slowFixture, first.Sources["slow"], collectedAt)
+	if err := syncSvc.CatchUp(ctx); err != nil {
+		t.Fatalf("startup catch-up: %v", err)
+	}
+
+	findings, err := store.ListFindings(ctx, finding.Query{}, now)
+	if err != nil {
+		t.Fatalf("list slow findings: %v", err)
+	}
+
+	counts := map[string]int{}
+	for _, item := range findings {
+		if item.DatasetID != slowDatasetID {
+			t.Fatalf("finding %s dataset = %s, want %s", item.FindingID, item.DatasetID, slowDatasetID)
+		}
+		counts[item.Check]++
+	}
+
+	wantCounts := map[string]int{
+		finding.CheckOSEOL:              2,
+		finding.CheckSecurityUpdates:    4,
+		finding.CheckRebootRequired:     2,
+		finding.CheckImageStale:         2,
+		finding.CheckImageCVE:           3,
+		finding.CheckProxmoxBackupStale: 1,
+		finding.CheckZpoolHealth:        1,
+	}
+	if len(counts) != len(wantCounts) {
+		t.Fatalf("slow finding checks = %#v, want %#v", counts, wantCounts)
+	}
+	for check, want := range wantCounts {
+		if counts[check] != want {
+			t.Fatalf("slow finding count for %s = %d, want %d (len=%d counts=%#v)", check, counts[check], want, len(findings), counts)
+		}
+	}
+	if len(findings) != 15 {
+		t.Fatalf("slow fixture findings = %d, want 15 (counts %#v)", len(findings), counts)
+	}
+
+	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	healthRec := httptest.NewRecorder()
+	handler.ServeHTTP(healthRec, healthReq)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("healthz status = %d, want %d; body: %s", healthRec.Code, http.StatusOK, healthRec.Body.String())
+	}
+
+	var health struct {
+		Status string `json:"status"`
+		Sweeps []struct {
+			Sweep          string  `json:"sweep"`
+			LastReceivedAt *string `json:"last_received_at"`
+			Stale          bool    `json:"stale"`
+		} `json:"sweeps"`
+	}
+	if err := json.Unmarshal(healthRec.Body.Bytes(), &health); err != nil {
+		t.Fatalf("decode healthz body: %v; body: %s", err, healthRec.Body.String())
+	}
+
+	byName := make(map[string]struct {
+		Stale          bool
+		LastReceivedAt *string
+	})
+	for _, item := range health.Sweeps {
+		byName[item.Sweep] = struct {
+			Stale          bool
+			LastReceivedAt *string
+		}{Stale: item.Stale, LastReceivedAt: item.LastReceivedAt}
+	}
+
+	fast, ok := byName["fast"]
+	if !ok {
+		t.Fatal("healthz did not report the fast sweep")
+	}
+	if !fast.Stale {
+		t.Error("fast sweep reported fresh before any fast dataset landed, want stale")
+	}
+	if fast.LastReceivedAt != nil {
+		t.Errorf("fast sweep last_received_at = %v, want nil before any fast dataset landed", fast.LastReceivedAt)
+	}
+
+	slow, ok := byName["slow"]
+	if !ok {
+		t.Fatal("healthz did not report the slow sweep")
+	}
+	if slow.Stale {
+		t.Error("slow sweep reported stale after the slow fixture catch-up, want fresh")
+	}
+	if slow.LastReceivedAt == nil {
+		t.Error("slow sweep last_received_at = nil, want a timestamp")
 	}
 }

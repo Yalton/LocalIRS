@@ -129,32 +129,42 @@ func TestParseRejectsInvalidSlowCheckStatusAndReason(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		old       string
-		new       string
+		mutate    func(*Payload)
 		wantError string
 	}{
 		{
-			name:      "unknown status",
-			old:       `"status": "unavailable"`,
-			new:       `"status": "broken"`,
+			name: "unknown status",
+			mutate: func(payload *Payload) {
+				setSlowFixtureCheck(payload, "blindspotbox", finding.CheckSecurityUpdates, func(check *CheckResult) {
+					check.Status = CheckStatus("broken")
+				})
+			},
 			wantError: `blindspotbox/security_updates has unknown status "broken"`,
 		},
 		{
-			name:      "unavailable without reason",
-			old:       "\"status\": \"unavailable\",\n          \"reason\": \"security metadata query failed\"",
-			new:       `"status": "unavailable"`,
+			name: "unavailable without reason",
+			mutate: func(payload *Payload) {
+				setSlowFixtureCheck(payload, "blindspotbox", finding.CheckSecurityUpdates, func(check *CheckResult) {
+					check.Reason = ""
+				})
+			},
 			wantError: "blindspotbox/security_updates is unavailable with no reason",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mutated := strings.Replace(string(raw), tc.old, tc.new, 1)
-			if mutated == string(raw) {
-				t.Fatalf("fixture mutation %q did not change the payload", tc.name)
+			payload, err := Parse(raw)
+			if err != nil {
+				t.Fatalf("parse fixture: %v", err)
+			}
+			tc.mutate(&payload)
+			mutated, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatalf("marshal mutated payload: %v", err)
 			}
 
-			_, err := Parse([]byte(mutated))
+			_, err = Parse(mutated)
 			if err == nil {
 				t.Fatal("Parse succeeded, want invalid payload error")
 			}
@@ -166,6 +176,20 @@ func TestParseRejectsInvalidSlowCheckStatusAndReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setSlowFixtureCheck(payload *Payload, hostName, checkName string, mutate func(*CheckResult)) {
+	host, ok := payload.Hosts[hostName]
+	if !ok {
+		panic("slow fixture host missing: " + hostName)
+	}
+	check, ok := host.Checks[checkName]
+	if !ok {
+		panic("slow fixture check missing: " + hostName + "/" + checkName)
+	}
+	mutate(&check)
+	host.Checks[checkName] = check
+	payload.Hosts[hostName] = host
 }
 
 func sorted(names []string) []string {

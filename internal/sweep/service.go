@@ -195,21 +195,24 @@ func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, sourceHint uu
 	// not from whenever this delivery happened to reach LocalIRS -- see
 	// Record.CollectedAt. A metadata fetch failure does not fail the whole
 	// ingestion: the payload itself was fetched successfully and is real
-	// data, so falling back to the ingest time and logging the fallback
-	// with a stable error_class is what keeps the failure visible without
-	// discarding a sweep that is otherwise perfectly good.
+	// data, so falling back to the best available collected_at value and
+	// logging the fallback with a stable error_class is what keeps the
+	// failure visible without discarding a sweep that is otherwise perfectly
+	// good.
 	metadata, metaErr := s.fetcher.DatasetMetadata(ctx, datasetID)
 	if metaErr != nil {
-		s.logger.Error("dataset metadata fetch failed; falling back to ingest time for collected_at",
-			"error_class", "dataset_metadata_fetch_failed", "dataset_id", datasetID, "error", metaErr)
 		record.SourceID = sourceHint
 		if record.SourceID == uuid.Nil {
 			record.SourceID = s.configuredSourceID()
 		}
 		fallback := record.ReceivedAt
+		fallbackSource := "ingest time"
 		if receivedAtHint != nil && !receivedAtHint.IsZero() {
 			fallback = receivedAtHint.UTC()
+			fallbackSource = "supplied listing timestamp"
 		}
+		s.logger.Error("dataset metadata fetch failed; falling back to alternate collected_at source",
+			"error_class", "dataset_metadata_fetch_failed", "dataset_id", datasetID, "fallback_source", fallbackSource, "error", metaErr)
 		record.CollectedAt = &fallback
 	} else {
 		record.SourceID = metadata.SourceID

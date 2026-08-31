@@ -771,7 +771,7 @@ func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, erro
 
 	result := slowCheckResult{covered: true}
 	for _, item := range data.Pools {
-		if !strings.EqualFold(item.Health, "ONLINE") {
+		if item.Health != "ONLINE" {
 			result.observations = append(result.observations, finding.Observation{
 				HostID:   hostID,
 				Check:    finding.CheckZpoolHealth,

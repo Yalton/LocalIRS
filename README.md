@@ -318,7 +318,10 @@ LOCALIRS_TEST_DATABASE_URL='postgres://localirs:localirs@127.0.0.1:55433/localir
 LocalIRS handler against a freshly migrated, per-test Postgres schema. It
 proves: bootstrap registers both sources and both source-filtered
 subscriptions on the first run and nothing on the second; startup catch-up
-evaluates retained datasets for both sources before the listener starts; the
+evaluates retained datasets for both sources before any later webhook
+redelivery is handled; the listener-order proof itself lives in the
+`internal/app` startup seam (`PrepareStartupCatchUp`), whose tests assert
+catch-up completes before `startListener` runs; the
 later webhook redelivery is idempotent; a delivery that fails to parse is
 still recorded, with a non-empty `error`, answering `204` rather than `500`;
 and `/healthz` reports `fast` and `slow` independently, with both fresh

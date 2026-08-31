@@ -187,6 +187,23 @@ func TestEvaluateSlowBackupStalenessUsesStrictlyGreaterThanWindow(t *testing.T) 
 	assertSlowCoverage(t, batch, slowCoveragePairs(exactHostID, beyondHostID))
 }
 
+func TestEvaluateSlowZpoolHealthRequiresExactOnline(t *testing.T) {
+	hostID := uuid.MustParse("11000000-0000-0000-0000-000000000004")
+
+	batch := EvaluateSlow(slowInput(
+		slowCollectedAt,
+		reachableHost(hostID, "zfslowerbox", withSlowChecks(
+			healthySlowChecks("debian", "12", "2028-06-10"),
+			finding.CheckZpoolHealth, check(finding.StatusOK, `{"applicable":true,"pools":[{"pool":"tank-lowercase","health":"online","scrub_errors":0}]}`, ""),
+		)),
+	))
+
+	assertSlowObservations(t, batch, []expectedSlowObservation{
+		{hostID: hostID, check: finding.CheckZpoolHealth, subject: "tank-lowercase", severity: finding.SeverityCritical, evidence: `{"pool":"tank-lowercase","health":"online","scrub_errors":0}`},
+	})
+	assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
+}
+
 func TestEvaluateSlowMalformedBlindSpotsAndApplicability(t *testing.T) {
 	blindspotHostID := uuid.MustParse("20000000-0000-0000-0000-000000000001")
 	malformedHostID := uuid.MustParse("20000000-0000-0000-0000-000000000002")

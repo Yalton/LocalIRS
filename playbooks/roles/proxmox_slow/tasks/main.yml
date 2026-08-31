@@ -35,8 +35,8 @@
           'token_id': (localirs_proxmox_token_id | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_TOKEN_ID'), true)),
           'token_secret': (localirs_proxmox_token_secret | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET'), true)),
           'ca_file': (localirs_proxmox_ca_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_CA_FILE'), true)),
-          'timeout_seconds': (localirs_proxmox_api_timeout_seconds | default(30)),
-          'connect_timeout_seconds': (localirs_proxmox_connect_timeout_seconds | default(5)),
+          'timeout_seconds': (localirs_proxmox_api_timeout_seconds | default(30) | int),
+          'connect_timeout_seconds': (localirs_proxmox_connect_timeout_seconds | default(5) | int),
           'guest_vmid_by_host': localirs_proxmox_guest_vmid_by_host,
           'node_hosts': localirs_proxmox_node_hosts
         } | to_json }}"

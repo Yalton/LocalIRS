@@ -190,6 +190,14 @@ def main() -> None:
     require("max-time =" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing curl max-time")
     require("--insecure" not in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper still attempts to disable TLS verification")
     require("config_path = config_file.name" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing early curl config path assignment")
+    require(
+        "'timeout_seconds': (localirs_proxmox_api_timeout_seconds | default(30) | int)" in ROLE_TEXTS["proxmox_slow"],
+        "proxmox_slow role must serialize API timeout as an integer",
+    )
+    require(
+        "'connect_timeout_seconds': (localirs_proxmox_connect_timeout_seconds | default(5) | int)" in ROLE_TEXTS["proxmox_slow"],
+        "proxmox_slow role must serialize connect timeout as an integer",
+    )
     require("proxmox VMID mapping unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed mapping failure reason")
     require("proxmox backup schedule unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed schedule failure reason")
     require("proxmox backup history unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed history failure reason")

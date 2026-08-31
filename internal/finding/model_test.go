@@ -44,3 +44,10 @@ func TestEffectiveStatusPrecedence(t *testing.T) {
 		t.Fatalf("resolved status = %q", got)
 	}
 }
+
+func TestInputZeroValueLeavesSweepEmpty(t *testing.T) {
+	var input Input
+	if input.Sweep != "" {
+		t.Fatalf("zero-value sweep = %q, want empty", input.Sweep)
+	}
+}

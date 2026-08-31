@@ -61,6 +61,7 @@ type CheckInput struct {
 }
 
 type Input struct {
+	Sweep       string
 	DatasetID   uuid.UUID
 	CollectedAt time.Time
 	Hosts       []HostInput

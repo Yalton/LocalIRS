@@ -284,7 +284,7 @@ func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, receivedAtHin
 	record.Error = strings.Join(reasons, "; ")
 
 	if s.evaluator != nil {
-		input := finding.Input{DatasetID: datasetID, CollectedAt: record.ReceivedAt, Hosts: make([]finding.HostInput, 0, len(registryHosts))}
+		input := finding.Input{Sweep: payload.Sweep, DatasetID: datasetID, CollectedAt: record.ReceivedAt, Hosts: make([]finding.HostInput, 0, len(registryHosts))}
 		if record.CollectedAt != nil {
 			input.CollectedAt = *record.CollectedAt
 		}

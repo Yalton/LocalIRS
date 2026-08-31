@@ -64,12 +64,14 @@ type fakeSweeps struct {
 
 type fakeEvaluator struct {
 	calls int
+	input finding.Input
 	batch finding.Batch
 	err   error
 }
 
-func (f *fakeEvaluator) Evaluate(context.Context, finding.Input) (finding.Batch, error) {
+func (f *fakeEvaluator) Evaluate(_ context.Context, input finding.Input) (finding.Batch, error) {
 	f.calls++
+	f.input = input
 	return f.batch, f.err
 }
 
@@ -154,6 +156,30 @@ func TestIngestCarriesAnEvaluationBatchIntoPersistence(t *testing.T) {
 	}
 	if len(repo.records) != 1 || len(repo.records[0].Evaluation.Coverage) != 1 {
 		t.Fatalf("persisted record did not carry the evaluation batch: %#v", repo.records)
+	}
+}
+
+func TestIngestPassesSweepNameToEvaluator(t *testing.T) {
+	repo := &fakeSweeps{}
+	evaluator := &fakeEvaluator{}
+	payload := `{
+  "schema": "localirs.sweep.v1",
+  "sweep": "slow",
+  "hosts": {
+    "serviceStore": {"reachable": true, "checks": {"systemd_failed": {"status": "ok"}}}
+  }
+}`
+	service := newTestService(payload, nil, registry("serviceStore"), repo)
+	service.evaluator = evaluator
+
+	if _, err := service.Ingest(context.Background(), uuid.New()); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if evaluator.calls != 1 {
+		t.Fatalf("evaluator calls = %d, want 1", evaluator.calls)
+	}
+	if evaluator.input.Sweep != "slow" {
+		t.Fatalf("evaluator input sweep = %q, want %q", evaluator.input.Sweep, "slow")
 	}
 }
 

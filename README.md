@@ -310,6 +310,19 @@ Docker workloads, and `zpool` only on hosts marked
 `localirs_zpool_health: true`. The slow wrapper and controller helpers do not
 run Docker or `zpool` on `ansibleBox`; they consume remote facts and then run
 controller-local registry, Trivy, EOL, and Proxmox enrichment there.
+Those are separate prerequisite sets: controller binaries live on
+`ansibleBox`; target binaries and privileged collection paths live on the
+inventory hosts themselves.
+
+`ansibleBox` also needs the real inventory to be operational before the slow
+path is trusted: every target in `playbooks/inventory.yml` must be reachable
+from the controller over Ansible, each target needs a working remote Python
+interpreter for Ansible modules, and `ansible_admin` must be able to use
+noninteractive `become`/`sudo` on every host whose checks require privilege.
+If a host is reachable but `sudo -n` fails, that does not turn the host into
+`reachable: false`; it localizes the affected privileged checks as
+`unavailable` while the host remains reachable, which is why missing sudo is a
+degraded collection result rather than a transport failure.
 
 `playbooks/bin/run-sweep.sh` accepts only `fast` or `slow`. It must emit the
 final JSON payload on stdout and nothing else; Ansible progress and failure
@@ -417,9 +430,11 @@ real slow path depends on Ansible, the deployed inventory, and
 ```sh
 cd /opt/localirs
 umask 077
-playbooks/bin/run-sweep.sh fast > /tmp/localirs-fast.json
-playbooks/bin/run-sweep.sh slow > /tmp/localirs-slow.json
-GOWORK=off go run ./cmd/slow-compat-validate /tmp/localirs-slow.json
+capture_dir="$(mktemp -d /tmp/localirs-capture.XXXXXX)"
+trap 'rm -rf "$capture_dir"' EXIT
+playbooks/bin/run-sweep.sh fast >"$capture_dir/localirs-fast.json" 2>"$capture_dir/localirs-fast.stderr"
+playbooks/bin/run-sweep.sh slow >"$capture_dir/localirs-slow.json" 2>"$capture_dir/localirs-slow.stderr"
+GOWORK=off go run ./cmd/slow-compat-validate "$capture_dir/localirs-slow.json"
 ```
 
 If an operator wants an explicit parser smoke check rather than only the slow
@@ -431,20 +446,30 @@ go test ./internal/sweep -run TestParse -count=1
 ```
 
 After a real capture, scan the payload artifacts and stderr captures for known
-secret-bearing values on `ansibleBox`. Replace the placeholders below with the
-actual token id, token secret, API URL, auth-file path, and CA path from the
-protected deployment; do not paste those values into Git-tracked docs:
+secret-bearing values on `ansibleBox`. Do not put real secrets on the shell
+command line or in shell history: argv is visible to process inspection, and
+interactive shells often retain command text. Instead, create a protected
+pattern file under `umask 077`, fill it interactively or copy it from an
+already protected source, and pass that file to `rg -F -f`:
 
 ```sh
-playbooks/bin/run-sweep.sh slow > /tmp/localirs-slow.json 2> /tmp/localirs-slow.stderr
-rg -n --fixed-strings \
-  -e 'REPLACE_WITH_PROXMOX_TOKEN_ID' \
-  -e 'REPLACE_WITH_PROXMOX_TOKEN_SECRET' \
-  -e 'REPLACE_WITH_PROXMOX_API_URL' \
-  -e 'REPLACE_WITH_REGISTRY_AUTH_FILE' \
-  -e 'REPLACE_WITH_CA_FILE' \
-  /tmp/localirs-slow.json /tmp/localirs-slow.stderr
+cd /opt/localirs
+umask 077
+capture_dir="$(mktemp -d /tmp/localirs-capture.XXXXXX)"
+trap 'rm -rf "$capture_dir"' EXIT
+playbooks/bin/run-sweep.sh slow >"$capture_dir/localirs-slow.json" 2>"$capture_dir/localirs-slow.stderr"
+pattern_file="$capture_dir/secret-patterns.txt"
+: >"$pattern_file"
+chmod 600 "$pattern_file"
+$EDITOR "$pattern_file"
+rg -n -F -f "$pattern_file" \
+  "$capture_dir/localirs-slow.json" \
+  "$capture_dir/localirs-slow.stderr"
 ```
+
+If the patterns already live in a protected file outside the repo, copy or
+install that file into `"$pattern_file"` without echoing the secret values onto
+the command line first.
 
 Before activating the slow source for real, confirm these deployment
 prerequisites on the actual Paimon/LocalIRS hosts:
@@ -460,7 +485,11 @@ prerequisites on the actual Paimon/LocalIRS hosts:
   same value.
 
 After the fast and slow datasets land, `/healthz` should report both sweeps
-with `stale: false` and `status: "ok"` or the deployment is not complete:
+with `stale: false` and `status: "ok"`. That proves LocalIRS received fresh
+datasets for both cadences; it does not prove the remote checks all succeeded
+or that the payloads contain no `unavailable` evidence. Treat this as a
+delivery/freshness gate only, and separately review the captured payloads or
+persisted check results before calling the deployment healthy:
 
 ```sh
 curl -fsS http://127.0.0.1:8090/healthz | python3 -c '

@@ -1,0 +1,49 @@
+---
+- name: Read os-release identifiers
+  ansible.builtin.command:
+    # Source the canonical file and print only the two fields this role owns.
+    argv:
+      - /bin/sh
+      - -c
+      - . /etc/os-release 2>/dev/null || exit 97; printf '%s\n%s\n' "${ID-}" "${VERSION_ID-}"
+  register: localirs_os_release
+  changed_when: false
+  failed_when: false
+
+- name: Report os_eol as unavailable when os-release cannot be read
+  ansible.builtin.set_fact:
+    localirs_check_os_eol:
+      status: unavailable
+      reason: "{{ (localirs_os_release.stderr | default('') | trim) or (localirs_os_release.msg | default('') | trim) or '/etc/os-release unreadable' }}"
+  when: (localirs_os_release.rc | default(1)) != 0
+
+- name: Normalize os-release values
+  ansible.builtin.set_fact:
+    localirs_os_eol_os_id: "{{ localirs_os_release.stdout_lines[0] | default('') | trim | lower }}"
+    localirs_os_eol_version_id: "{{ localirs_os_release.stdout_lines[1] | default('') | trim }}"
+  when: (localirs_os_release.rc | default(1)) == 0
+
+- name: Report os_eol as unavailable when os-release fields are missing
+  ansible.builtin.set_fact:
+    localirs_check_os_eol:
+      status: unavailable
+      reason: "os-release missing ID or VERSION_ID"
+  when: >-
+    (localirs_os_release.rc | default(1)) == 0
+    and (
+      (localirs_os_eol_os_id | default('') | length) == 0
+      or (localirs_os_eol_version_id | default('') | length) == 0
+    )
+
+- name: Report os_eol
+  ansible.builtin.set_fact:
+    localirs_check_os_eol:
+      status: ok
+      data:
+        applicable: true
+        os_id: "{{ localirs_os_eol_os_id }}"
+        version_id: "{{ localirs_os_eol_version_id }}"
+  when: >-
+    (localirs_os_release.rc | default(1)) == 0
+    and (localirs_os_eol_os_id | default('') | length) > 0
+    and (localirs_os_eol_version_id | default('') | length) > 0

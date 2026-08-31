@@ -1,0 +1,151 @@
+---
+- name: Reset image inventory scratch facts
+  ansible.builtin.set_fact:
+    localirs_docker_references: []
+    localirs_image_inventory_entries: []
+    localirs_image_inventory_missing_digests: []
+
+- name: Probe Docker daemon availability
+  ansible.builtin.command:
+    argv: [docker, info]
+  register: localirs_docker_info
+  changed_when: false
+  failed_when: false
+
+- name: Normalize Docker probe failure text
+  ansible.builtin.set_fact:
+    localirs_docker_failure_reason: "{{ (localirs_docker_info.stderr | default('') | trim) or (localirs_docker_info.msg | default('') | trim) or (localirs_docker_info.module_stderr | default('') | trim) or 'docker info failed' }}"
+  when: (localirs_docker_info.rc | default(1)) != 0
+
+- name: Report image inventory as not applicable when Docker is absent
+  ansible.builtin.set_fact:
+    localirs_image_inventory:
+      status: ok
+      data:
+        applicable: false
+        images: []
+  when: >-
+    (localirs_docker_info.rc | default(1)) != 0
+    and (localirs_docker_failure_reason | default('') is search('No such file or directory|not found'))
+
+- name: Report image inventory as unavailable when Docker probe failed
+  ansible.builtin.set_fact:
+    localirs_image_inventory:
+      status: unavailable
+      reason: "{{ localirs_docker_failure_reason }}"
+  when: >-
+    (localirs_docker_info.rc | default(1)) != 0
+    and not (localirs_docker_failure_reason | default('') is search('No such file or directory|not found'))
+
+- name: List referenced Docker images
+  ansible.builtin.command:
+    argv: [docker, ps, --format, "{{ '{{.Image}}' }}"]
+  register: localirs_docker_ps
+  changed_when: false
+  failed_when: false
+  when: (localirs_docker_info.rc | default(1)) == 0
+
+- name: Report image inventory as unavailable when Docker listing failed
+  ansible.builtin.set_fact:
+    localirs_image_inventory:
+      status: unavailable
+      reason: "{{ (localirs_docker_ps.stderr | default('') | trim) or (localirs_docker_ps.msg | default('') | trim) or 'docker ps failed' }}"
+  when: >-
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_docker_ps.rc | default(1)) != 0
+
+- name: Build the unique image reference list
+  ansible.builtin.set_fact:
+    localirs_docker_references: "{{ localirs_docker_ps.stdout_lines | default([]) | map('trim') | reject('equalto', '') | unique | list }}"
+  when: >-
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_docker_ps.rc | default(1)) == 0
+
+- name: Report image inventory as not applicable when no Docker workload exists
+  ansible.builtin.set_fact:
+    localirs_image_inventory:
+      status: ok
+      data:
+        applicable: false
+        images: []
+  when: >-
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_docker_ps.rc | default(1)) == 0
+    and (localirs_docker_references | default([]) | length) == 0
+
+- name: Inspect referenced Docker images
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'image', 'inspect', item] }}"
+  loop: "{{ localirs_docker_references | default([]) }}"
+  register: localirs_docker_image_inspects
+  changed_when: false
+  failed_when: false
+  when: >-
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_docker_ps.rc | default(1)) == 0
+    and (localirs_docker_references | default([]) | length) > 0
+
+- name: Report image inventory as unavailable when Docker inspect failed
+  ansible.builtin.set_fact:
+    localirs_image_inventory:
+      status: unavailable
+      reason: "{{ ((localirs_docker_image_inspects.results | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | map(attribute='stderr') | list | first) | default('') | trim) or ((localirs_docker_image_inspects.results | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | map(attribute='msg') | list | first) | default('') | trim) or 'docker image inspect failed' }}"
+  when: >-
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_docker_ps.rc | default(1)) == 0
+    and (localirs_docker_references | default([]) | length) > 0
+    and (
+      localirs_docker_image_inspects.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | list | length
+    ) > 0
+
+- name: Decode Docker inspect output
+  block:
+    - name: Build normalized image inventory entries
+      ansible.builtin.set_fact:
+        localirs_image_inventory_entries: "{{ (localirs_image_inventory_entries | default([])) + [{
+          'reference': item.item,
+          'local_digest': ((((item.stdout | from_json) | first).RepoDigests | default([], true) | first | default('')) | regex_replace('^.*@', ''))
+        }] }}"
+      loop: "{{ localirs_docker_image_inspects.results | default([]) }}"
+      when: >-
+        (localirs_docker_info.rc | default(1)) == 0
+        and (localirs_docker_ps.rc | default(1)) == 0
+        and (localirs_docker_references | default([]) | length) > 0
+        and (
+          localirs_docker_image_inspects.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | list | length
+        ) == 0
+
+    - name: Collect references missing immutable digests
+      ansible.builtin.set_fact:
+        localirs_image_inventory_missing_digests: "{{ (localirs_image_inventory_missing_digests | default([])) + [item.reference] }}"
+      loop: "{{ localirs_image_inventory_entries | default([]) }}"
+      when: item.local_digest | trim | length == 0
+
+    - name: Report image inventory as unavailable when a digest is missing
+      ansible.builtin.set_fact:
+        localirs_image_inventory:
+          status: unavailable
+          reason: "docker image inspect missing immutable digest"
+      when: (localirs_image_inventory_missing_digests | default([]) | length) > 0
+
+    - name: Report image inventory
+      ansible.builtin.set_fact:
+        localirs_image_inventory:
+          status: ok
+          data:
+            applicable: true
+            images: "{{ localirs_image_inventory_entries | default([]) }}"
+      when: (localirs_image_inventory_missing_digests | default([]) | length) == 0
+  rescue:
+    - name: Report image inventory as unavailable when inspect output is malformed
+      ansible.builtin.set_fact:
+        localirs_image_inventory:
+          status: unavailable
+          reason: "docker image inspect returned malformed JSON"
+  when: >-
+    (localirs_docker_info.rc | default(1)) == 0
+    and (localirs_docker_ps.rc | default(1)) == 0
+    and (localirs_docker_references | default([]) | length) > 0
+    and (
+      localirs_docker_image_inspects.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | list | length
+    ) == 0

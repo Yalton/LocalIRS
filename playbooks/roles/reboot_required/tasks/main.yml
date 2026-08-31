@@ -1,0 +1,74 @@
+---
+- name: Detect apt
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, "command -v apt >/dev/null 2>&1"]
+  register: localirs_reboot_has_apt
+  changed_when: false
+  failed_when: false
+
+- name: Detect dnf
+  ansible.builtin.command:
+    argv: [/bin/sh, -c, "command -v dnf >/dev/null 2>&1"]
+  register: localirs_reboot_has_dnf
+  changed_when: false
+  failed_when: false
+
+- name: Check the Debian reboot marker
+  ansible.builtin.stat:
+    path: "{{ localirs_reboot_required_marker_path | default('/var/run/reboot-required') }}"
+  register: localirs_reboot_marker
+  changed_when: false
+  failed_when: false
+  when: (localirs_reboot_has_apt.rc | default(1)) == 0
+
+- name: Query RPM reboot state
+  ansible.builtin.command:
+    argv: [needs-restarting, -r]
+  register: localirs_needs_restarting
+  changed_when: false
+  failed_when: false
+  when: >-
+    (localirs_reboot_has_apt.rc | default(1)) != 0
+    and (localirs_reboot_has_dnf.rc | default(1)) == 0
+
+- name: Report reboot_required as unavailable when no detector exists
+  ansible.builtin.set_fact:
+    localirs_check_reboot_required:
+      status: unavailable
+      reason: "unsupported reboot detector"
+  when: >-
+    (localirs_reboot_has_apt.rc | default(1)) != 0
+    and (localirs_reboot_has_dnf.rc | default(1)) != 0
+
+- name: Report reboot_required as unavailable when needs-restarting failed
+  ansible.builtin.set_fact:
+    localirs_check_reboot_required:
+      status: unavailable
+      reason: "{{ (localirs_needs_restarting.stderr | default('') | trim) or (localirs_needs_restarting.msg | default('') | trim) or 'needs-restarting failed' }}"
+  when: >-
+    (localirs_reboot_has_apt.rc | default(1)) != 0
+    and (localirs_reboot_has_dnf.rc | default(1)) == 0
+    and (localirs_needs_restarting.rc | default(2)) not in [0, 1]
+
+- name: Report reboot_required from the Debian marker
+  ansible.builtin.set_fact:
+    localirs_check_reboot_required:
+      status: ok
+      data:
+        applicable: true
+        required: "{{ localirs_reboot_marker.stat.exists | default(false) | bool }}"
+        reasons: "{{ ['reboot-required'] if (localirs_reboot_marker.stat.exists | default(false) | bool) else [] }}"
+  when: (localirs_reboot_has_apt.rc | default(1)) == 0
+
+- name: Report reboot_required from needs-restarting
+  ansible.builtin.set_fact:
+    localirs_check_reboot_required:
+      status: ok
+      data:
+        applicable: true
+        required: "{{ (localirs_needs_restarting.rc | default(0)) == 1 }}"
+        reasons: "{{ ['needs-restarting'] if ((localirs_needs_restarting.rc | default(0)) == 1) else [] }}"
+  when: >-
+    (localirs_reboot_has_apt.rc | default(1)) != 0
+    and (localirs_reboot_has_dnf.rc | default(1)) == 0
+    and (localirs_needs_restarting.rc | default(2)) in [0, 1]

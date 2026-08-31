@@ -13,8 +13,10 @@ This phase ships the collection spine plus the first finding-producing rule
 pack: an Ansible playbook produces a sweep document, Paimon stores it and
 delivers a webhook, and LocalIRS parses it, resolves its hosts against the
 registry, evaluates the four fast checks, and persists the sweep, findings,
-events, and rule state atomically. `GET /healthz` reports whether the
-collection pipeline is still alive.
+events, and rule state atomically. `GET /healthz` reports whether sweeps are
+still being delivered recently enough to satisfy each sweep's freshness
+window; it does not prove that the latest remote checks succeeded or that the
+latest payload contained no `unavailable` blind spots.
 
 Findings have stable identities based on host UUID, check, and subject. They
 move through `new`, `ongoing`, `resolved`, `acked`, and `suppressed` states;
@@ -41,9 +43,20 @@ what is actually deployed, not a bug.
 - `curl`, for the example requests below
 - A running Paimon instance LocalIRS can reach -- Paimon is a separate
   repository with its own README covering how to run it
-- Ansible, on the machine that runs the playbooks -- not on the machine that
-  develops LocalIRS. Nothing in this repository invokes `ansible-playbook`
-  as part of building, testing, or running the Go service.
+- An Ansible controller host (called `ansibleBox` in this fleet) with
+  `ansible-playbook`, this repository's `playbooks/` tree, and SSH
+  connectivity to every target in `playbooks/inventory.yml`. Nothing in this
+  repository invokes `ansible-playbook` as part of building, testing, or
+  running the Go service, so those controller-side binaries are not required
+  on the machine that only develops LocalIRS.
+- On every target host in `playbooks/inventory.yml`: a working remote Python
+  interpreter for Ansible's builtin modules, plus an `ansible_admin` login
+  that can satisfy `become: true` noninteractively. If `ansible_admin`
+  connects but `sudo` is missing, denied, or prompts for a password, the host
+  still lands in the sweep as reachable and the privileged checks are
+  localized as `unavailable` with the sudo failure reason instead of being
+  misreported as healthy. Targets do not need the Ansible controller binaries
+  installed.
 
 ## Run it
 
@@ -279,12 +292,64 @@ ansible-playbook --syntax-check playbooks/fast_sweep.yml
 ```
 
 Only after that passes should it be run for real, followed by checking that the
-document it writes matches `internal/sweep.Parse`'s expectations. The focused
-Ansible regressions under `playbooks/tests/` cover legacy `systemctl` output,
-comma-bearing command arguments, unreachable hosts, and missing sudo. The
-committed fixture remains deliberately small and continues to exercise an
-unavailable check for the parser's blind-spot contract; the real fleet output
-is validated as a separate integration artifact.
+document it writes matches `internal/sweep.Parse`'s expectations. Run that
+gate from the controller that actually has `ansible-playbook`, the inventory,
+and SSH reachability to the fleet; do not expect a random target host or a Go
+development machine to satisfy the same prerequisites. The controller needs
+the Ansible binaries. Each target needs Ansible connectivity, a working remote
+Python interpreter, and `ansible_admin` able to satisfy `become: true`
+noninteractively. A missing passwordless `sudo` does not make the host
+"unreachable": it keeps `reachable: true` and localizes the four privileged
+checks as `unavailable`, exactly as `playbooks/tests/fast_sweep_become_failure.yml`
+regresses.
+
+When you need a real standalone capture artifact from that controller, keep the
+JSON payload and stderr separate, keep both files private, and scan them
+without ever putting a real credential on a shell command line:
+
+```sh
+umask 077
+tmpdir="$(mktemp -d)"
+payload="$tmpdir/fast-sweep.json"
+stderr_log="$tmpdir/fast-sweep.stderr"
+pattern_file="$tmpdir/secret-patterns.txt"
+cleanup() {
+  rm -rf "$tmpdir"
+}
+trap cleanup EXIT HUP INT TERM
+
+playbooks/bin/run-sweep.sh fast >"$payload" 2>"$stderr_log"
+
+: >"$pattern_file"
+$EDITOR "$pattern_file"
+
+if rg -n -F -f "$pattern_file" "$payload" "$stderr_log"; then
+  printf '%s\n' 'protected pattern matched the captured artifacts' >&2
+else
+  printf '%s\n' 'no protected pattern matched the captured artifacts' >&2
+fi
+```
+
+`playbooks/bin/run-sweep.sh` already preserves the payload-only contract by
+writing the sweep JSON to stdout and Ansible's own chatter to stderr; the
+redirections above keep that split intact while creating `0600` files under a
+`umask 077` temp directory. Put literal fixed strings in `"$pattern_file"`
+and let `rg -F -f` read them from there. Do not paste a real credential
+(for example a Proxmox API token secret) into `rg` arguments, `echo`,
+`printf`, shell history, or any other command line; type it only inside the
+protected temp file and let the `trap` remove that file when the shell exits.
+
+`/healthz` is not the proof step for any of that output. It tells you only
+whether a sweep with a given name has arrived recently enough to be fresh. It
+does not prove that the remote checks inside that payload succeeded, and it
+does not prove that the latest sweep is free of `unavailable` or
+blind-spot evidence. Review the payload itself, or the persisted per-check
+results, separately. The focused Ansible regressions under `playbooks/tests/`
+cover legacy `systemctl` output, comma-bearing command arguments, unreachable
+hosts, and missing sudo. The committed fixture remains deliberately small and
+continues to exercise an unavailable check for the parser's blind-spot
+contract; the real fleet output is validated as a separate integration
+artifact.
 
 `playbooks/inventory.yml` is the single source of truth for both what
 Ansible targets and what `LOCALIRS_INVENTORY_PATH` reconciles into the host
@@ -323,7 +388,11 @@ nothing on the second; startup catch-up evaluates the committed fixture into
 five dataset-linked findings; the later webhook redelivery is idempotent; a
 delivery that fails to parse is still recorded, with a non-empty `error`,
 answering `204` rather than `500`; and `/healthz` reports `fast` as fresh
-right after ingestion and `slow` as stale, because it has never run.
+right after ingestion and `slow` as stale, because it has never run. That
+`/healthz` assertion proves delivery freshness only; it is not evidence that
+the latest remote checks succeeded or that the latest sweep contained no
+`unavailable` blind spots, so payload/check-result review remains a separate
+step.
 
 Stop the local database while keeping its named volume:
 

@@ -120,7 +120,7 @@ func run(logger *slog.Logger) error {
 	)
 	var server *http.Server
 	serveErrors := make(chan error, 1)
-	if err := app.PrepareStartupCatchUp(ctx, services.Sync, bootstrapResult.Sources, func() error {
+	if err := app.PrepareStartupCatchUp(stop, services.Sync, bootstrapResult.Sources, func() error {
 		logger.Info("paimon dataset catch-up complete", "sources", bootstrapResult.Sources)
 		server = &http.Server{
 			Addr:              cfg.HTTPAddr,
@@ -139,6 +139,10 @@ func run(logger *slog.Logger) error {
 		}()
 		return nil
 	}); err != nil {
+		if errors.Is(err, context.Canceled) {
+			logger.Info("localirs shutting down during startup")
+			return nil
+		}
 		return fmt.Errorf("catch up missed paimon datasets: %w", err)
 	}
 

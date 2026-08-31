@@ -76,10 +76,37 @@ func TestPrepareStartupCatchUpDoesNotStartTheListenerWhenCatchUpFails(t *testing
 	}
 }
 
+func TestPrepareStartupCatchUpStopsBeforeListenerWhenRecoveryIsCanceled(t *testing.T) {
+	stop, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sync := &fakeSyncService{
+		catchUpFunc: func(ctx context.Context) error {
+			if ctx != stop {
+				t.Fatalf("CatchUp context = %v, want startup stop context", ctx)
+			}
+			cancel()
+			return nil
+		},
+	}
+	started := false
+
+	err := PrepareStartupCatchUp(stop, sync, map[string]uuid.UUID{"fast": uuid.New()}, func() error {
+		started = true
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("PrepareStartupCatchUp error = %v, want context.Canceled", err)
+	}
+	if started {
+		t.Fatal("listener started after recovery context was canceled")
+	}
+}
+
 type fakeSyncService struct {
 	setSourceIDs  map[string]uuid.UUID
 	catchUpCalled bool
 	catchUpErr    error
+	catchUpFunc   func(context.Context) error
 	order         []string
 }
 
@@ -91,9 +118,12 @@ func (f *fakeSyncService) SetSourceIDs(sourceIDs map[string]uuid.UUID) {
 	}
 }
 
-func (f *fakeSyncService) CatchUp(context.Context) error {
+func (f *fakeSyncService) CatchUp(ctx context.Context) error {
 	f.order = append(f.order, "catch-up")
 	f.catchUpCalled = true
+	if f.catchUpFunc != nil {
+		return f.catchUpFunc(ctx)
+	}
 	return f.catchUpErr
 }
 

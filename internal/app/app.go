@@ -66,6 +66,9 @@ func PrepareStartupCatchUp(ctx context.Context, sync StartupSynchronizer, source
 	if err := sync.CatchUp(ctx); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if startListener != nil {
 		return startListener()
 	}

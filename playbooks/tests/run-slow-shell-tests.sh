@@ -163,6 +163,18 @@ write_products_file() {
 EOF
 }
 
+write_path_traversal_products_file() {
+    products_file="$1"
+
+    cat <<'EOF' > "$products_file"
+{
+  "products": [
+    {"product": "../eol-cache", "os_ids": ["debian"]}
+  ]
+}
+EOF
+}
+
 write_response_fixtures() {
     responses_dir="$1"
 
@@ -278,6 +290,44 @@ run_helper_fallback_test() {
 
     if ! cmp -s "$expected_cache" "$cache_file"; then
         fail "fallback refresh changed the fresh valid cache"
+    fi
+}
+
+run_helper_path_traversal_test() {
+    helper_dir="$workdir/helper-path-traversal"
+    bin_dir="$helper_dir/bin"
+    responses_dir="$helper_dir/responses"
+    products_file="$helper_dir/eol-products.yml"
+    cache_file="$helper_dir/eol-cache.json"
+    expected_cache="$helper_dir/expected-cache.json"
+    log_file="$helper_dir/commands.log"
+    mkdir -p "$bin_dir"
+
+    write_fake_curl "$bin_dir"
+    write_path_traversal_products_file "$products_file"
+    write_response_fixtures "$responses_dir"
+    printf '%s\n' '{"../eol-cache":[{"cycle":"12","eol":"2028-06-10"}]}' > "$cache_file"
+    cp "$cache_file" "$expected_cache"
+
+    old_inode="$(stat -c '%i' "$cache_file")"
+    if PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_CURL_RESPONSES="$responses_dir" \
+        LOCALIRS_SLOW_EOL_PRODUCTS="$products_file" \
+        LOCALIRS_SLOW_EOL_CACHE="$cache_file" \
+        "$update_eol_cache" >"$helper_dir/stdout.txt" 2>"$helper_dir/stderr.txt"; then
+        fail "path-traversal product unexpectedly succeeded"
+    fi
+
+    new_inode="$(stat -c '%i' "$cache_file")"
+    if [ "$old_inode" != "$new_inode" ]; then
+        fail "path-traversal product replaced the valid cache"
+    fi
+    if ! cmp -s "$expected_cache" "$cache_file"; then
+        fail "path-traversal product changed the valid cache"
+    fi
+    if [ -s "$log_file" ]; then
+        fail "path-traversal product reached curl before validation"
     fi
 }
 
@@ -442,6 +492,7 @@ EOF
 
 run_helper_success_test
 run_helper_fallback_test
+run_helper_path_traversal_test
 run_helper_rejection_tests
 run_wrapper_tests
 

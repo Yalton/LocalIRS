@@ -41,6 +41,7 @@ PY
 configured_products() {
     /usr/bin/python3 - "$products_file" <<'PY'
 import json
+import re
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as handle:
@@ -51,12 +52,13 @@ if not isinstance(products, list) or not products:
     raise SystemExit("products mapping must contain a non-empty products list")
 
 seen = set()
+slug_pattern = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 for entry in products:
     if not isinstance(entry, dict):
         raise SystemExit("products entries must be objects")
     product = entry.get("product")
-    if not isinstance(product, str) or not product:
-        raise SystemExit("products entries must include a non-empty product")
+    if not isinstance(product, str) or not slug_pattern.fullmatch(product):
+        raise SystemExit("products entries must include a safe API product slug")
     if product in seen:
         raise SystemExit("products entries must be unique")
     os_ids = entry.get("os_ids")
@@ -87,6 +89,7 @@ cache_is_valid() {
 
     /usr/bin/python3 - "$cache_path" "$products_file" <<'PY'
 import json
+import re
 import sys
 
 cache_path, products_path = sys.argv[1:3]
@@ -99,12 +102,13 @@ if not isinstance(products, list) or not products:
     raise SystemExit("products mapping must contain a non-empty products list")
 
 expected = []
+slug_pattern = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 for entry in products:
     if not isinstance(entry, dict):
         raise SystemExit("products entries must be objects")
     product = entry.get("product")
-    if not isinstance(product, str) or not product:
-        raise SystemExit("products entries must include a non-empty product")
+    if not isinstance(product, str) or not slug_pattern.fullmatch(product):
+        raise SystemExit("products entries must include a safe API product slug")
     expected.append(product)
 
 with open(cache_path, encoding="utf-8") as handle:
@@ -142,13 +146,15 @@ refresh_cache() {
 
     mkdir -p "$cache_dir"
     temp_dir="$(mktemp -d "$cache_dir/.localirs-eol.XXXXXX")"
+    manifest_file="$temp_dir/manifest"
+    : >"$manifest_file"
     cleanup() {
         rm -rf "$temp_dir"
     }
     trap cleanup EXIT HUP INT TERM
 
     for product in $products; do
-        response_file="$temp_dir/$product.json"
+        response_file="$(mktemp "$temp_dir/response.XXXXXX")" || return 1
         if ! curl --fail --max-time 30 --silent --show-error --location \
             "https://endoflife.date/api/$product.json" >"$response_file"; then
             return 1
@@ -156,21 +162,23 @@ refresh_cache() {
         if ! validate_product_entries "$response_file" "$products_file" 2>/dev/null; then
             return 1
         fi
+        printf '%s\t%s\n' "$product" "$response_file" >>"$manifest_file"
     done
 
     aggregate_file="$temp_dir/eol-cache.json"
-    if ! /usr/bin/python3 - "$aggregate_file" "$temp_dir" $products <<'PY' 2>/dev/null
+    if ! /usr/bin/python3 - "$aggregate_file" "$manifest_file" <<'PY' 2>/dev/null
 import json
-import os
 import sys
 
 output_path = sys.argv[1]
-input_dir = sys.argv[2]
-products = sys.argv[3:]
+manifest_path = sys.argv[2]
 
 payload = {}
-for product in products:
-    with open(os.path.join(input_dir, f"{product}.json"), encoding="utf-8") as handle:
+with open(manifest_path, encoding="utf-8") as manifest:
+    entries = [line.rstrip("\n").split("\t", 1) for line in manifest]
+
+for product, response_path in entries:
+    with open(response_path, encoding="utf-8") as handle:
         payload[product] = json.load(handle)
 
 with open(output_path, "w", encoding="utf-8") as handle:

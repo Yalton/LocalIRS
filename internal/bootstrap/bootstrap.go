@@ -79,9 +79,8 @@ type Options struct {
 	SecretEnv string
 }
 
-// Result reports what Ensure found or created, so the caller can log which
-// start actually did the registration work rather than every start looking
-// identical in the logs.
+// Result reports the source and subscription IDs keyed by sweep name so
+// startup wiring can bind catch-up to every registered sweep cadence.
 type Result struct {
 	Sources       map[string]uuid.UUID
 	Subscriptions map[string]uuid.UUID

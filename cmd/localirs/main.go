@@ -93,17 +93,9 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("bootstrap paimon: %w", err)
 	}
 	logger.Info("paimon bootstrap complete",
-		"source_created", bootstrapResult.SourceCreated,
-		"source_id", bootstrapResult.SourceID,
-		"subscription_created", bootstrapResult.SubscriptionCreated,
-		"subscription_id", bootstrapResult.SubscriptionID,
+		"sources", bootstrapResult.Sources,
+		"subscriptions", bootstrapResult.Subscriptions,
 	)
-
-	services.Sync.SetSourceID(bootstrapResult.SourceID)
-	if err := services.Sync.CatchUp(ctx); err != nil {
-		return fmt.Errorf("catch up missed paimon datasets: %w", err)
-	}
-	logger.Info("paimon dataset catch-up complete", "source_id", bootstrapResult.SourceID)
 
 	// Armed before the listener starts, not after: a signal delivered in the
 	// gap between starting the server and registering the handler would
@@ -126,23 +118,29 @@ func run(logger *slog.Logger) error {
 		readTimeout       = 10 * time.Second
 		writeTimeout      = 10 * time.Second
 	)
-	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: readHeaderTimeout,
-		ReadTimeout:       readTimeout,
-		WriteTimeout:      writeTimeout,
-	}
-
+	var server *http.Server
 	serveErrors := make(chan error, 1)
-	go func() {
-		logger.Info("localirs listening", "addr", cfg.HTTPAddr)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveErrors <- err
-			return
+	if err := app.PrepareStartupCatchUp(ctx, services.Sync, bootstrapResult.Sources, func() error {
+		logger.Info("paimon dataset catch-up complete", "sources", bootstrapResult.Sources)
+		server = &http.Server{
+			Addr:              cfg.HTTPAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
+			WriteTimeout:      writeTimeout,
 		}
-		serveErrors <- nil
-	}()
+		go func() {
+			logger.Info("localirs listening", "addr", cfg.HTTPAddr)
+			if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serveErrors <- err
+				return
+			}
+			serveErrors <- nil
+		}()
+		return nil
+	}); err != nil {
+		return fmt.Errorf("catch up missed paimon datasets: %w", err)
+	}
 
 	select {
 	case err := <-serveErrors:

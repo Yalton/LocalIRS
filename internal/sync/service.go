@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	stdsync "sync"
 	"time"
 
@@ -19,6 +20,11 @@ const (
 	datasetPageSize = 100
 )
 
+var (
+	ErrSourceIDsNotConfigured             = errors.New("Paimon source IDs are not configured")
+	ErrDatasetNotFoundInConfiguredSources = errors.New("dataset not found in configured sources")
+)
+
 // DatasetLister is the part of the Paimon client needed to discover datasets
 // that arrived while LocalIRS was down.
 type DatasetLister interface {
@@ -29,15 +35,7 @@ type DatasetLister interface {
 // raw-payload path. Startup recovery and webhook deliveries must parse and
 // persist data with exactly the same rules.
 type Ingestor interface {
-	Ingest(context.Context, uuid.UUID) (sweep.Record, error)
-}
-
-type sourceBinder interface {
-	SetSourceID(uuid.UUID)
-}
-
-type receivedAtIngestor interface {
-	IngestWithReceivedAt(context.Context, uuid.UUID, time.Time) (sweep.Record, error)
+	IngestWithSource(context.Context, uuid.UUID, uuid.UUID, time.Time) (sweep.Record, error)
 }
 
 type ProcessedRepository interface {
@@ -55,8 +53,9 @@ type Service struct {
 	repo     ProcessedRepository
 	logger   *slog.Logger
 
-	mu       stdsync.Mutex
-	sourceID uuid.UUID
+	mu          stdsync.Mutex
+	sourceIDsMu stdsync.RWMutex
+	sourceIDs   map[string]uuid.UUID
 }
 
 func NewService(lister DatasetLister, ingestor Ingestor, repo ProcessedRepository, logger *slog.Logger) *Service {
@@ -66,17 +65,22 @@ func NewService(lister DatasetLister, ingestor Ingestor, repo ProcessedRepositor
 	return &Service{lister: lister, ingestor: ingestor, repo: repo, logger: logger}
 }
 
-// SetSourceID binds recovery to the source returned by bootstrap. It is a
+// SetSourceIDs binds recovery to the sources returned by bootstrap. It is a
 // setter rather than a constructor argument because app wiring builds the
-// HTTP handler before bootstrap has the authoritative Paimon source ID; the
-// listener is not started until this value is set and catch-up completes.
-func (s *Service) SetSourceID(sourceID uuid.UUID) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sourceID = sourceID
-	if binder, ok := s.ingestor.(sourceBinder); ok {
-		binder.SetSourceID(sourceID)
+// HTTP handler before bootstrap has the authoritative Paimon source IDs; the
+// listener is not started until these values are set and catch-up completes.
+func (s *Service) SetSourceIDs(sourceIDs map[string]uuid.UUID) {
+	s.sourceIDsMu.Lock()
+	defer s.sourceIDsMu.Unlock()
+	if len(sourceIDs) == 0 {
+		s.sourceIDs = nil
+		return
 	}
+	copied := make(map[string]uuid.UUID, len(sourceIDs))
+	for name, sourceID := range sourceIDs {
+		copied[name] = sourceID
+	}
+	s.sourceIDs = copied
 }
 
 // CatchUp processes every dataset newer than the durable checkpoint. The
@@ -90,12 +94,20 @@ func (s *Service) CatchUp(ctx context.Context) error {
 	if err := s.validate(); err != nil {
 		return err
 	}
-	items, err := s.pending(ctx, nil)
+	sources, err := s.configuredSources()
 	if err != nil {
 		return err
 	}
-	_, err = s.ingestPending(ctx, items)
-	return err
+	for _, source := range sources {
+		items, _, err := s.pending(ctx, source.id, nil)
+		if err != nil {
+			return fmt.Errorf("collect source %q datasets: %w", source.name, err)
+		}
+		if _, err := s.ingestPending(ctx, source.id, items); err != nil {
+			return fmt.Errorf("ingest source %q datasets: %w", source.name, err)
+		}
+	}
+	return nil
 }
 
 // Deliver routes a webhook through the same ordered path as startup recovery.
@@ -108,44 +120,85 @@ func (s *Service) Deliver(ctx context.Context, datasetID uuid.UUID) (sweep.Recor
 	if datasetID == uuid.Nil {
 		return sweep.Record{}, errors.New("dataset ID must not be nil")
 	}
-	if err := s.validate(); err != nil {
-		return sweep.Record{}, err
+	if s.repo == nil {
+		return sweep.Record{}, errors.New("synchronizer dependencies are required")
 	}
-	items, err := s.pending(ctx, &datasetID)
+	processed, err := s.repo.IsDatasetProcessed(ctx, datasetID)
 	if err != nil {
-		return sweep.Record{}, err
-	}
-	records, err := s.ingestPending(ctx, items)
-	if record, ok := records[datasetID]; ok {
-		return record, err
-	}
-	if err != nil {
-		return sweep.Record{}, err
-	}
-	processed, checkErr := s.repo.IsDatasetProcessed(ctx, datasetID)
-	if checkErr != nil {
-		return sweep.Record{}, fmt.Errorf("check dataset %s processing marker: %w", datasetID, checkErr)
+		return sweep.Record{}, fmt.Errorf("check dataset %s processing marker: %w", datasetID, err)
 	}
 	if processed {
 		return sweep.Record{}, nil
 	}
-	return sweep.Record{}, fmt.Errorf("dataset %s was not found in Paimon source %s", datasetID, s.sourceID)
+	if s.lister == nil || s.ingestor == nil {
+		return sweep.Record{}, errors.New("synchronizer dependencies are required")
+	}
+	sources, err := s.configuredSources()
+	if err != nil {
+		return sweep.Record{}, err
+	}
+	for _, source := range sources {
+		items, found, err := s.pending(ctx, source.id, &datasetID)
+		if err != nil {
+			return sweep.Record{}, fmt.Errorf("collect source %q datasets: %w", source.name, err)
+		}
+		if !found {
+			continue
+		}
+		records, err := s.ingestPending(ctx, source.id, items)
+		if record, ok := records[datasetID]; ok {
+			return record, err
+		}
+		if err != nil {
+			return sweep.Record{}, fmt.Errorf("ingest source %q datasets: %w", source.name, err)
+		}
+		processed, checkErr := s.repo.IsDatasetProcessed(ctx, datasetID)
+		if checkErr != nil {
+			return sweep.Record{}, fmt.Errorf("check dataset %s processing marker: %w", datasetID, checkErr)
+		}
+		if processed {
+			return sweep.Record{}, nil
+		}
+	}
+	return sweep.Record{}, fmt.Errorf("%w: dataset %s", ErrDatasetNotFoundInConfiguredSources, datasetID)
 }
 
 func (s *Service) validate() error {
 	if s.lister == nil || s.ingestor == nil || s.repo == nil {
 		return errors.New("synchronizer dependencies are required")
 	}
-	if s.sourceID == uuid.Nil {
-		return errors.New("Paimon source ID is not configured")
-	}
 	return nil
 }
 
-func (s *Service) pending(ctx context.Context, target *uuid.UUID) ([]paimon.DatasetMetadata, error) {
-	checkpoint, hasCheckpoint, err := s.repo.LastProcessed(ctx, s.sourceID)
+type configuredSource struct {
+	name string
+	id   uuid.UUID
+}
+
+func (s *Service) configuredSources() ([]configuredSource, error) {
+	s.sourceIDsMu.RLock()
+	defer s.sourceIDsMu.RUnlock()
+	if len(s.sourceIDs) == 0 {
+		return nil, ErrSourceIDsNotConfigured
+	}
+
+	names := make([]string, 0, len(s.sourceIDs))
+	for name := range s.sourceIDs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	sources := make([]configuredSource, 0, len(names))
+	for _, name := range names {
+		sources = append(sources, configuredSource{name: name, id: s.sourceIDs[name]})
+	}
+	return sources, nil
+}
+
+func (s *Service) pending(ctx context.Context, sourceID uuid.UUID, target *uuid.UUID) ([]paimon.DatasetMetadata, bool, error) {
+	checkpoint, hasCheckpoint, err := s.repo.LastProcessed(ctx, sourceID)
 	if err != nil {
-		return nil, fmt.Errorf("read dataset processing checkpoint: %w", err)
+		return nil, false, fmt.Errorf("read dataset processing checkpoint: %w", err)
 	}
 
 	items := make([]paimon.DatasetMetadata, 0)
@@ -154,16 +207,16 @@ func (s *Service) pending(ctx context.Context, target *uuid.UUID) ([]paimon.Data
 	targetFound := false
 	boundaryFound := false
 	for {
-		page, err := s.lister.ListDatasets(ctx, s.sourceID, cursor, datasetPageSize)
+		page, err := s.lister.ListDatasets(ctx, sourceID, cursor, datasetPageSize)
 		if err != nil {
-			return nil, fmt.Errorf("list Paimon datasets: %w", err)
+			return nil, false, fmt.Errorf("list Paimon datasets: %w", err)
 		}
 		for _, item := range page.Items {
 			if item.ID == uuid.Nil {
-				return nil, errors.New("Paimon returned a dataset with a nil ID")
+				return nil, false, errors.New("Paimon returned a dataset with a nil ID")
 			}
-			if item.SourceID != uuid.Nil && item.SourceID != s.sourceID {
-				return nil, fmt.Errorf("Paimon returned dataset %s for source %s while listing source %s", item.ID, item.SourceID, s.sourceID)
+			if item.SourceID != uuid.Nil && item.SourceID != sourceID {
+				return nil, false, fmt.Errorf("Paimon returned dataset %s for source %s while listing source %s", item.ID, item.SourceID, sourceID)
 			}
 			if target != nil && item.ID == *target {
 				targetFound = true
@@ -191,14 +244,14 @@ func (s *Service) pending(ctx context.Context, target *uuid.UUID) ([]paimon.Data
 	}
 
 	if target != nil && !targetFound {
-		return nil, fmt.Errorf("dataset %s was not found in Paimon source %s", *target, s.sourceID)
+		return nil, false, nil
 	}
 
 	sortDatasets(items)
-	return items, nil
+	return items, target == nil || targetFound, nil
 }
 
-func (s *Service) ingestPending(ctx context.Context, items []paimon.DatasetMetadata) (map[uuid.UUID]sweep.Record, error) {
+func (s *Service) ingestPending(ctx context.Context, sourceID uuid.UUID, items []paimon.DatasetMetadata) (map[uuid.UUID]sweep.Record, error) {
 	records := make(map[uuid.UUID]sweep.Record, len(items))
 	for _, item := range items {
 		processed, err := s.repo.IsDatasetProcessed(ctx, item.ID)
@@ -209,12 +262,7 @@ func (s *Service) ingestPending(ctx context.Context, items []paimon.DatasetMetad
 			continue
 		}
 
-		var record sweep.Record
-		if metadataAware, ok := s.ingestor.(receivedAtIngestor); ok {
-			record, err = metadataAware.IngestWithReceivedAt(ctx, item.ID, item.ReceivedAt)
-		} else {
-			record, err = s.ingestor.Ingest(ctx, item.ID)
-		}
+		record, err := s.ingestor.IngestWithSource(ctx, item.ID, sourceID, item.ReceivedAt)
 		records[item.ID] = record
 		if errors.Is(err, sweep.ErrInvalidPayload) {
 			// Parse failures are durably recorded by Ingest and therefore must

@@ -2,8 +2,10 @@ package sweep
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"localirs/internal/finding"
@@ -116,6 +118,53 @@ func TestTheCommittedSlowFixtureSatisfiesTheContract(t *testing.T) {
 
 	if !reachableHealthy || !reachableAllFindings || !reachableNotApplicable || !unavailableCheck || !unreachable {
 		t.Fatalf("slow fixture coverage healthy=%t all_findings=%t not_applicable=%t unavailable=%t unreachable=%t", reachableHealthy, reachableAllFindings, reachableNotApplicable, unavailableCheck, unreachable)
+	}
+}
+
+func TestParseRejectsInvalidSlowCheckStatusAndReason(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/sweep-slow-fixture.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+
+	tests := []struct {
+		name      string
+		old       string
+		new       string
+		wantError string
+	}{
+		{
+			name:      "unknown status",
+			old:       `"status": "unavailable"`,
+			new:       `"status": "broken"`,
+			wantError: `blindspotbox/security_updates has unknown status "broken"`,
+		},
+		{
+			name:      "unavailable without reason",
+			old:       "\"status\": \"unavailable\",\n          \"reason\": \"security metadata query failed\"",
+			new:       `"status": "unavailable"`,
+			wantError: "blindspotbox/security_updates is unavailable with no reason",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := strings.Replace(string(raw), tc.old, tc.new, 1)
+			if mutated == string(raw) {
+				t.Fatalf("fixture mutation %q did not change the payload", tc.name)
+			}
+
+			_, err := Parse([]byte(mutated))
+			if err == nil {
+				t.Fatal("Parse succeeded, want invalid payload error")
+			}
+			if !errors.Is(err, ErrInvalidPayload) {
+				t.Fatalf("Parse error = %v, want ErrInvalidPayload", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("Parse error = %q, want substring %q", err.Error(), tc.wantError)
+			}
+		})
 	}
 }
 

@@ -3,6 +3,7 @@ package rules
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"sort"
 	"testing"
@@ -168,8 +169,10 @@ func TestEvaluateDispatchesBySweepWithoutCrossPackBlindSpots(t *testing.T) {
 		if len(batch.Observations) != 0 {
 			t.Fatalf("slow sweep must not inherit fast blind spots: %#v", batch.Observations)
 		}
-		if got := coverageKeys(batch); !reflect.DeepEqual(got, slowCoveragePairs(slowHostID)) {
-			t.Fatalf("coverage = %v, want %v", got, slowCoveragePairs(slowHostID))
+		wantCoverage := slowCoveragePairs(slowHostID)
+		sort.Strings(wantCoverage)
+		if got := coverageKeys(batch); !reflect.DeepEqual(got, wantCoverage) {
+			t.Fatalf("coverage = %v, want %v", got, wantCoverage)
 		}
 	})
 
@@ -226,9 +229,11 @@ func TestEvaluateDispatchesBySweepWithoutCrossPackBlindSpots(t *testing.T) {
 type fakeStateRepository struct {
 	counts map[uuid.UUID]map[string]int
 	err    error
+	calls  int
 }
 
-func (f fakeStateRepository) ContainerRestartCounts(context.Context, []uuid.UUID) (map[uuid.UUID]map[string]int, error) {
+func (f *fakeStateRepository) ContainerRestartCounts(context.Context, []uuid.UUID) (map[uuid.UUID]map[string]int, error) {
+	f.calls++
 	return f.counts, f.err
 }
 
@@ -240,12 +245,47 @@ func TestServiceLoadsPreviousRestartCounts(t *testing.T) {
 		finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
 		finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
 	})}}
-	service := NewService(fakeStateRepository{counts: map[uuid.UUID]map[string]int{hostID: {"web": 1}}})
+	service := NewService(&fakeStateRepository{counts: map[uuid.UUID]map[string]int{hostID: {"web": 1}}})
 	batch, err := service.Evaluate(context.Background(), input)
 	if err != nil {
 		t.Fatalf("evaluate: %v", err)
 	}
 	if got := observationKeys(batch); !reflect.DeepEqual(got, []string{finding.CheckContainerState + "|web:restarts|" + finding.SeverityWarning}) {
 		t.Fatalf("observations = %v", got)
+	}
+}
+
+func TestServiceSkipsRestartStateForSlowSweep(t *testing.T) {
+	hostID := uuid.New()
+	state := &fakeStateRepository{err: errors.New("restart state must not load for slow sweep")}
+	service := NewService(state)
+
+	batch, err := service.Evaluate(context.Background(), finding.Input{
+		Sweep:       "slow",
+		CollectedAt: slowCollectedAt,
+		Hosts:       []finding.HostInput{reachableHost(hostID, "slowbox", healthySlowChecks("debian", "12", "2028-06-10"))},
+	})
+	if err != nil {
+		t.Fatalf("evaluate slow: %v", err)
+	}
+	if state.calls != 0 {
+		t.Fatalf("slow sweep called restart state repository %d times", state.calls)
+	}
+	if len(batch.Observations) != 0 {
+		t.Fatalf("slow sweep observations = %#v, want none", batch.Observations)
+	}
+	wantCoverage := slowCoveragePairs(hostID)
+	sort.Strings(wantCoverage)
+	if got := coverageKeys(batch); !reflect.DeepEqual(got, wantCoverage) {
+		t.Fatalf("coverage = %v, want %v", got, wantCoverage)
+	}
+}
+
+func TestServiceRejectsUnknownSweep(t *testing.T) {
+	service := NewService(&fakeStateRepository{})
+
+	_, err := service.Evaluate(context.Background(), finding.Input{Sweep: "mystery"})
+	if !errors.Is(err, ErrUnknownSweep) {
+		t.Fatalf("evaluate unknown sweep error = %v, want ErrUnknownSweep", err)
 	}
 }

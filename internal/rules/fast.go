@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -20,6 +21,8 @@ var fastChecks = []string{
 	finding.CheckSystemdFailed,
 	finding.CheckOOMKill,
 }
+
+var ErrUnknownSweep = errors.New("unknown sweep")
 
 // RestartCounts is the previous durable state for each container subject on a
 // host. The state is deliberately kept separate from findings: a healthy
@@ -43,33 +46,43 @@ func NewService(state StateRepository) *Service {
 }
 
 func (s *Service) Evaluate(ctx context.Context, input finding.Input) (finding.Batch, error) {
-	if s == nil || s.state == nil {
-		return Evaluate(input), nil
-	}
+	switch input.Sweep {
+	case "", "fast":
+		if s == nil || s.state == nil {
+			return EvaluateWithPrevious(input, nil), nil
+		}
 
-	hostIDs := make([]uuid.UUID, 0, len(input.Hosts))
-	seen := make(map[uuid.UUID]struct{}, len(input.Hosts))
-	for _, item := range input.Hosts {
-		if item.Host.ID == uuid.Nil {
-			continue
+		hostIDs := make([]uuid.UUID, 0, len(input.Hosts))
+		seen := make(map[uuid.UUID]struct{}, len(input.Hosts))
+		for _, item := range input.Hosts {
+			if item.Host.ID == uuid.Nil {
+				continue
+			}
+			if _, ok := seen[item.Host.ID]; ok {
+				continue
+			}
+			seen[item.Host.ID] = struct{}{}
+			hostIDs = append(hostIDs, item.Host.ID)
 		}
-		if _, ok := seen[item.Host.ID]; ok {
-			continue
+		previous, err := s.state.ContainerRestartCounts(ctx, hostIDs)
+		if err != nil {
+			return finding.Batch{}, fmt.Errorf("load container restart state: %w", err)
 		}
-		seen[item.Host.ID] = struct{}{}
-		hostIDs = append(hostIDs, item.Host.ID)
+		return EvaluateWithPrevious(input, RestartCounts(previous)), nil
+	case "slow":
+		return EvaluateSlow(input), nil
+	default:
+		return finding.Batch{}, fmt.Errorf("%w: %q", ErrUnknownSweep, input.Sweep)
 	}
-	previous, err := s.state.ContainerRestartCounts(ctx, hostIDs)
-	if err != nil {
-		return finding.Batch{}, fmt.Errorf("load container restart state: %w", err)
-	}
-	return EvaluateWithPrevious(input, RestartCounts(previous)), nil
 }
 
 // Evaluate applies the fast rule pack with an empty previous state. It is the
 // convenient pure entry point; production ingestion uses Service so restart
 // increases compare against the database baseline.
 func Evaluate(input finding.Input) finding.Batch {
+	if input.Sweep == "slow" {
+		return EvaluateSlow(input)
+	}
 	return EvaluateWithPrevious(input, nil)
 }
 
@@ -318,6 +331,10 @@ func evaluateOOM(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, 
 }
 
 func decodeArray(raw json.RawMessage, destination any) error {
+	return decodeCheckData(raw, destination)
+}
+
+func decodeCheckData(raw json.RawMessage, destination any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return fmt.Errorf("check data is empty")

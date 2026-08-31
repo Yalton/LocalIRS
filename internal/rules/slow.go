@@ -84,6 +84,26 @@ type imageCVEData struct {
 	Unavailable []imageUnavailable
 }
 
+type staleImagePayload struct {
+	Reference    *string `json:"reference"`
+	LocalDigest  *string `json:"local_digest"`
+	RemoteDigest *string `json:"remote_digest"`
+	Stale        *bool   `json:"stale"`
+}
+
+type imageVulnerabilityPayload struct {
+	ID           *string `json:"id"`
+	Package      *string `json:"package"`
+	Severity     *string `json:"severity"`
+	FixedVersion *string `json:"fixed_version"`
+}
+
+type cveImagePayload struct {
+	Reference       *string                      `json:"reference"`
+	Digest          *string                      `json:"digest"`
+	Vulnerabilities *[]imageVulnerabilityPayload `json:"vulnerabilities"`
+}
+
 type backupData struct {
 	Applicable            bool
 	VMID                  int
@@ -118,6 +138,8 @@ type slowCheckResult struct {
 	observations []finding.Observation
 	covered      bool
 }
+
+const maxBackupWindowSeconds = int64(1<<63-1) / int64(time.Second)
 
 func EvaluateSlow(input finding.Input) finding.Batch {
 	batch := finding.Batch{}
@@ -246,8 +268,8 @@ func evaluateOSEOL(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage)
 
 func evaluateSecurityUpdates(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
-		Applicable *bool            `json:"applicable"`
-		Updates    []securityUpdate `json:"updates"`
+		Applicable *bool             `json:"applicable"`
+		Updates    *[]securityUpdate `json:"updates"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -258,8 +280,27 @@ func evaluateSecurityUpdates(hostID uuid.UUID, raw json.RawMessage) (slowCheckRe
 	if !*payload.Applicable {
 		return slowCheckResult{covered: true}, nil
 	}
+	if payload.Updates == nil {
+		return slowCheckResult{}, fmt.Errorf("security_updates data missing updates")
+	}
 
-	data := securityUpdatesData{Applicable: true, Updates: payload.Updates}
+	data := securityUpdatesData{Applicable: true, Updates: make([]securityUpdate, 0, len(*payload.Updates))}
+	for index, update := range *payload.Updates {
+		update.Name = strings.TrimSpace(update.Name)
+		update.Severity = strings.TrimSpace(update.Severity)
+		update.Source = strings.TrimSpace(update.Source)
+		if update.Name == "" {
+			return slowCheckResult{}, fmt.Errorf("security update %d missing name", index)
+		}
+		if update.Severity == "" {
+			return slowCheckResult{}, fmt.Errorf("security update %d missing severity", index)
+		}
+		if update.Source == "" {
+			return slowCheckResult{}, fmt.Errorf("security update %d missing source", index)
+		}
+		data.Updates = append(data.Updates, update)
+	}
+
 	result := slowCheckResult{covered: true}
 	buckets := map[string][]securityUpdate{}
 	for _, update := range data.Updates {
@@ -305,9 +346,9 @@ func evaluateSecurityUpdates(hostID uuid.UUID, raw json.RawMessage) (slowCheckRe
 
 func evaluateRebootRequired(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
-		Applicable *bool    `json:"applicable"`
-		Required   bool     `json:"required"`
-		Reasons    []string `json:"reasons"`
+		Applicable *bool     `json:"applicable"`
+		Required   *bool     `json:"required"`
+		Reasons    *[]string `json:"reasons"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -318,8 +359,14 @@ func evaluateRebootRequired(hostID uuid.UUID, raw json.RawMessage) (slowCheckRes
 	if !*payload.Applicable {
 		return slowCheckResult{covered: true}, nil
 	}
+	if payload.Required == nil {
+		return slowCheckResult{}, fmt.Errorf("reboot_required data missing required")
+	}
+	if payload.Reasons == nil {
+		return slowCheckResult{}, fmt.Errorf("reboot_required data missing reasons")
+	}
 
-	data := rebootRequiredData{Applicable: true, Required: payload.Required, Reasons: payload.Reasons}
+	data := rebootRequiredData{Applicable: true, Required: *payload.Required, Reasons: *payload.Reasons}
 	result := slowCheckResult{covered: true}
 	if data.Required {
 		result.observations = append(result.observations, finding.Observation{
@@ -335,9 +382,9 @@ func evaluateRebootRequired(hostID uuid.UUID, raw json.RawMessage) (slowCheckRes
 
 func evaluateImageStale(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
-		Applicable  *bool              `json:"applicable"`
-		Images      []staleImage       `json:"images"`
-		Unavailable []imageUnavailable `json:"unavailable"`
+		Applicable  *bool                `json:"applicable"`
+		Images      *[]staleImagePayload `json:"images"`
+		Unavailable *[]imageUnavailable  `json:"unavailable"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -348,8 +395,22 @@ func evaluateImageStale(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult,
 	if !*payload.Applicable {
 		return slowCheckResult{covered: true}, nil
 	}
+	if payload.Images == nil {
+		return slowCheckResult{}, fmt.Errorf("image_stale data missing images")
+	}
+	if payload.Unavailable == nil {
+		return slowCheckResult{}, fmt.Errorf("image_stale data missing unavailable")
+	}
+	images, err := normalizeStaleImages(*payload.Images)
+	if err != nil {
+		return slowCheckResult{}, err
+	}
+	unavailableImages, err := normalizeImageUnavailable(*payload.Unavailable)
+	if err != nil {
+		return slowCheckResult{}, err
+	}
 
-	data := imageStaleData{Applicable: true, Images: payload.Images, Unavailable: payload.Unavailable}
+	data := imageStaleData{Applicable: true, Images: images, Unavailable: unavailableImages}
 	result := slowCheckResult{covered: len(data.Unavailable) == 0}
 	for _, image := range data.Images {
 		if !image.Stale {
@@ -377,9 +438,9 @@ func evaluateImageStale(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult,
 
 func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
-		Applicable  *bool              `json:"applicable"`
-		Images      []cveImage         `json:"images"`
-		Unavailable []imageUnavailable `json:"unavailable"`
+		Applicable  *bool               `json:"applicable"`
+		Images      *[]cveImagePayload  `json:"images"`
+		Unavailable *[]imageUnavailable `json:"unavailable"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -390,8 +451,22 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 	if !*payload.Applicable {
 		return slowCheckResult{covered: true}, nil
 	}
+	if payload.Images == nil {
+		return slowCheckResult{}, fmt.Errorf("image_cve data missing images")
+	}
+	if payload.Unavailable == nil {
+		return slowCheckResult{}, fmt.Errorf("image_cve data missing unavailable")
+	}
+	images, err := normalizeCVEImages(*payload.Images)
+	if err != nil {
+		return slowCheckResult{}, err
+	}
+	unavailableImages, err := normalizeImageUnavailable(*payload.Unavailable)
+	if err != nil {
+		return slowCheckResult{}, err
+	}
 
-	data := imageCVEData{Applicable: true, Images: payload.Images, Unavailable: payload.Unavailable}
+	data := imageCVEData{Applicable: true, Images: images, Unavailable: unavailableImages}
 	result := slowCheckResult{covered: len(data.Unavailable) == 0}
 	seen := map[string]struct{}{}
 	for _, image := range data.Images {
@@ -435,13 +510,99 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 	return result, nil
 }
 
+func normalizeStaleImages(payload []staleImagePayload) ([]staleImage, error) {
+	images := make([]staleImage, 0, len(payload))
+	for index, item := range payload {
+		if item.Reference == nil || strings.TrimSpace(*item.Reference) == "" {
+			return nil, fmt.Errorf("image_stale image %d missing reference", index)
+		}
+		if item.LocalDigest == nil || strings.TrimSpace(*item.LocalDigest) == "" {
+			return nil, fmt.Errorf("image_stale image %d missing local_digest", index)
+		}
+		if item.RemoteDigest == nil || strings.TrimSpace(*item.RemoteDigest) == "" {
+			return nil, fmt.Errorf("image_stale image %d missing remote_digest", index)
+		}
+		if item.Stale == nil {
+			return nil, fmt.Errorf("image_stale image %d missing stale", index)
+		}
+		images = append(images, staleImage{
+			Reference:    strings.TrimSpace(*item.Reference),
+			LocalDigest:  strings.TrimSpace(*item.LocalDigest),
+			RemoteDigest: strings.TrimSpace(*item.RemoteDigest),
+			Stale:        *item.Stale,
+		})
+	}
+	return images, nil
+}
+
+func normalizeCVEImages(payload []cveImagePayload) ([]cveImage, error) {
+	images := make([]cveImage, 0, len(payload))
+	for imageIndex, item := range payload {
+		if item.Reference == nil || strings.TrimSpace(*item.Reference) == "" {
+			return nil, fmt.Errorf("image_cve image %d missing reference", imageIndex)
+		}
+		if item.Digest == nil || strings.TrimSpace(*item.Digest) == "" {
+			return nil, fmt.Errorf("image_cve image %d missing digest", imageIndex)
+		}
+		if item.Vulnerabilities == nil {
+			return nil, fmt.Errorf("image_cve image %d missing vulnerabilities", imageIndex)
+		}
+
+		vulnerabilities := make([]imageVulnerability, 0, len(*item.Vulnerabilities))
+		for vulnerabilityIndex, vulnerability := range *item.Vulnerabilities {
+			if vulnerability.ID == nil || strings.TrimSpace(*vulnerability.ID) == "" {
+				return nil, fmt.Errorf("image_cve image %d vulnerability %d missing id", imageIndex, vulnerabilityIndex)
+			}
+			if vulnerability.Package == nil || strings.TrimSpace(*vulnerability.Package) == "" {
+				return nil, fmt.Errorf("image_cve image %d vulnerability %d missing package", imageIndex, vulnerabilityIndex)
+			}
+			if vulnerability.Severity == nil || strings.TrimSpace(*vulnerability.Severity) == "" {
+				return nil, fmt.Errorf("image_cve image %d vulnerability %d missing severity", imageIndex, vulnerabilityIndex)
+			}
+
+			fixedVersion := ""
+			if vulnerability.FixedVersion != nil {
+				fixedVersion = strings.TrimSpace(*vulnerability.FixedVersion)
+			}
+			vulnerabilities = append(vulnerabilities, imageVulnerability{
+				ID:           strings.TrimSpace(*vulnerability.ID),
+				Package:      strings.TrimSpace(*vulnerability.Package),
+				Severity:     strings.TrimSpace(*vulnerability.Severity),
+				FixedVersion: fixedVersion,
+			})
+		}
+		images = append(images, cveImage{
+			Reference:       strings.TrimSpace(*item.Reference),
+			Digest:          strings.TrimSpace(*item.Digest),
+			Vulnerabilities: vulnerabilities,
+		})
+	}
+	return images, nil
+}
+
+func normalizeImageUnavailable(payload []imageUnavailable) ([]imageUnavailable, error) {
+	unavailable := make([]imageUnavailable, 0, len(payload))
+	for index, item := range payload {
+		item.Reference = strings.TrimSpace(item.Reference)
+		item.Reason = strings.TrimSpace(item.Reason)
+		if item.Reference == "" {
+			return nil, fmt.Errorf("image unavailable entry %d missing reference", index)
+		}
+		if item.Reason == "" {
+			return nil, fmt.Errorf("image unavailable entry %d missing reason", index)
+		}
+		unavailable = append(unavailable, item)
+	}
+	return unavailable, nil
+}
+
 func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
-		Applicable            *bool  `json:"applicable"`
-		VMID                  int    `json:"vmid"`
-		Node                  string `json:"node"`
-		LastSuccessAt         string `json:"last_success_at"`
-		ExpectedWithinSeconds int64  `json:"expected_within_seconds"`
+		Applicable            *bool   `json:"applicable"`
+		VMID                  int     `json:"vmid"`
+		Node                  string  `json:"node"`
+		LastSuccessAt         *string `json:"last_success_at"`
+		ExpectedWithinSeconds int64   `json:"expected_within_seconds"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -452,12 +613,15 @@ func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage
 	if !*payload.Applicable {
 		return slowCheckResult{covered: true}, nil
 	}
+	if payload.LastSuccessAt == nil {
+		return slowCheckResult{}, fmt.Errorf("proxmox_backup_stale data missing last_success_at")
+	}
 
 	data := backupData{
 		Applicable:            true,
 		VMID:                  payload.VMID,
 		Node:                  strings.TrimSpace(payload.Node),
-		LastSuccessAt:         strings.TrimSpace(payload.LastSuccessAt),
+		LastSuccessAt:         strings.TrimSpace(*payload.LastSuccessAt),
 		ExpectedWithinSeconds: payload.ExpectedWithinSeconds,
 	}
 	if data.VMID <= 0 {
@@ -468,6 +632,9 @@ func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage
 	}
 	if data.ExpectedWithinSeconds <= 0 {
 		return slowCheckResult{}, fmt.Errorf("expected_within_seconds must be greater than zero")
+	}
+	if data.ExpectedWithinSeconds > maxBackupWindowSeconds {
+		return slowCheckResult{}, fmt.Errorf("expected_within_seconds is too large")
 	}
 
 	result := slowCheckResult{covered: true}
@@ -514,7 +681,7 @@ func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage
 func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
 		Applicable *bool `json:"applicable"`
-		Datastores []struct {
+		Datastores *[]struct {
 			Node    string `json:"node"`
 			Storage string `json:"storage"`
 			Pct     *int   `json:"pct"`
@@ -529,9 +696,12 @@ func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, er
 	if !*payload.Applicable {
 		return slowCheckResult{covered: true}, nil
 	}
+	if payload.Datastores == nil {
+		return slowCheckResult{}, fmt.Errorf("proxmox_storage data missing datastores")
+	}
 
-	data := storageData{Applicable: true, Datastores: make([]datastore, 0, len(payload.Datastores))}
-	for _, item := range payload.Datastores {
+	data := storageData{Applicable: true, Datastores: make([]datastore, 0, len(*payload.Datastores))}
+	for _, item := range *payload.Datastores {
 		name := strings.TrimSpace(item.Storage)
 		if name == "" {
 			return slowCheckResult{}, fmt.Errorf("datastore storage must not be empty")
@@ -564,7 +734,7 @@ func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, er
 func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
 		Applicable *bool `json:"applicable"`
-		Pools      []struct {
+		Pools      *[]struct {
 			Pool        string `json:"pool"`
 			Health      string `json:"health"`
 			ScrubErrors *int   `json:"scrub_errors"`
@@ -579,9 +749,12 @@ func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, erro
 	if !*payload.Applicable {
 		return slowCheckResult{covered: true}, nil
 	}
+	if payload.Pools == nil {
+		return slowCheckResult{}, fmt.Errorf("zpool_health data missing pools")
+	}
 
-	data := zpoolData{Applicable: true, Pools: make([]poolHealth, 0, len(payload.Pools))}
-	for _, item := range payload.Pools {
+	data := zpoolData{Applicable: true, Pools: make([]poolHealth, 0, len(*payload.Pools))}
+	for _, item := range *payload.Pools {
 		pool := strings.TrimSpace(item.Pool)
 		health := strings.TrimSpace(item.Health)
 		if pool == "" {

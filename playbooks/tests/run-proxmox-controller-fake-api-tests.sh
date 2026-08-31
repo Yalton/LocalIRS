@@ -465,5 +465,11 @@ PY
 run_success_test
 run_invalid_json_test
 run_http_failure_test
-/usr/bin/python3 -m py_compile "$helper"
+/usr/bin/python3 - "$helper" <<'PY'
+from pathlib import Path
+import sys
+
+source_path = Path(sys.argv[1])
+compile(source_path.read_text(encoding="utf-8"), str(source_path), "exec")
+PY
 sh -n "$0"

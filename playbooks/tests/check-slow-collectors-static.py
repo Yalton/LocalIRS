@@ -17,13 +17,16 @@ ROLE_TEXTS = {
     "image_inventory": (ROOT / "playbooks/roles/image_inventory/tasks/main.yml").read_text(),
     "image_stale": (ROOT / "playbooks/roles/image_stale/tasks/main.yml").read_text(),
     "image_cve": (ROOT / "playbooks/roles/image_cve/tasks/main.yml").read_text(),
+    "proxmox_slow": (ROOT / "playbooks/roles/proxmox_slow/tasks/main.yml").read_text(),
     "zpool_health": (ROOT / "playbooks/roles/zpool_health/tasks/main.yml").read_text(),
 }
 HELPER_TEXTS = {
     "image_stale": (ROOT / "playbooks/roles/image_stale/files/localirs-image-stale.py").read_text(),
     "image_cve": (ROOT / "playbooks/roles/image_cve/files/localirs-image-cve.py").read_text(),
+    "proxmox_slow": (ROOT / "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py").read_text(),
 }
 HARNESS_TEXT = (ROOT / "playbooks/tests/run-image-controller-fake-tool-tests.sh").read_text()
+PROXMOX_HARNESS_TEXT = (ROOT / "playbooks/tests/run-proxmox-controller-fake-api-tests.sh").read_text()
 
 COMPAT_TEXT = PLAYBOOK.read_text()
 
@@ -41,7 +44,7 @@ def require(condition: bool, message: str) -> None:
 def main() -> None:
     plays = yaml.safe_load(COMPAT_TEXT)
     require(isinstance(plays, list) and plays, "slow_sweep_compat.yml did not parse as a play list")
-    for role_name in ("image_stale", "image_cve"):
+    for role_name in ("image_stale", "image_cve", "proxmox_slow"):
         tasks = yaml.safe_load(ROLE_TEXTS[role_name])
         require(isinstance(tasks, list) and tasks, f"{role_name} tasks did not parse as a task list")
 
@@ -90,6 +93,29 @@ def main() -> None:
     require("'variant'" in ROLE_TEXTS["image_inventory"], "image_inventory missing variant normalization")
     require("termhang" in HARNESS_TEXT, "fake tool harness missing SIGTERM-resistant timeout coverage")
     require("ghcr.io/example/array" in HARNESS_TEXT, "fake tool harness missing malformed top-level payload coverage")
+    require("localirs_proxmox_backup_by_host" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing backup output fact")
+    require("localirs_proxmox_storage_by_host" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing storage output fact")
+    require("localirs_proxmox_controller_unavailable" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing controller unavailable fact")
+    require("no_log: true" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing no_log protection on credential-bearing tasks")
+    require("proxmox controller processing failed" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing controller failure reason")
+    require("if not isinstance(payload, dict):" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing top-level payload shape validation")
+    require("--cacert" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing CA enforcement")
+    require("--fail" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing curl --fail")
+    require("--connect-timeout" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing curl connect timeout")
+    require("--max-time" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing curl max-time")
+    require("PVEAPIToken=" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing API token auth header")
+    require("--insecure" not in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper still attempts to disable TLS verification")
+    require("proxmox VMID mapping unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed mapping failure reason")
+    require("proxmox backup schedule unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed schedule failure reason")
+    require("proxmox backup history unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed history failure reason")
+    require("proxmox storage data unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed storage failure reason")
+    require("proxmox storage node missing from inventory" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing unknown-node evidence reason")
+    require("AUTH_HEADER=present" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing auth-header assertions")
+    require("secret-response-body" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing secret body leak coverage")
+    require("roguebox" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing unknown storage node coverage")
+    require("store-84" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing storage threshold coverage")
+    require("local-lvm" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing local-lvm coverage")
+    require("truenas-nfs" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing truenas-nfs coverage")
 
     print("slow collector static checks passed")
 

@@ -1,0 +1,97 @@
+---
+- name: Reset proxmox_slow scratch facts
+  ansible.builtin.set_fact:
+    localirs_proxmox_backup_by_host: {}
+    localirs_proxmox_controller_unavailable: []
+    localirs_proxmox_guest_vmid_by_host: {}
+    localirs_proxmox_node_hosts: []
+    localirs_proxmox_storage_by_host: {}
+
+- name: Collect guest VMID facts for proxmox_slow
+  ansible.builtin.set_fact:
+    localirs_proxmox_guest_vmid_by_host: "{{ localirs_proxmox_guest_vmid_by_host | combine({ item: hostvars[item].localirs_vmid }) }}"
+  loop: "{{ groups['all'] | default([]) | difference(['localhost']) }}"
+  when: hostvars[item].localirs_vmid is defined
+
+- name: Collect inventory node hosts for proxmox_slow
+  ansible.builtin.set_fact:
+    localirs_proxmox_node_hosts: "{{ groups['nodes'] | default([]) | difference(['localhost']) }}"
+
+- name: Run proxmox_slow controller enrichment
+  when: >-
+    (localirs_proxmox_guest_vmid_by_host | default({}) | length) > 0
+    or (localirs_proxmox_node_hosts | default([]) | length) > 0
+  block:
+    - name: Create the proxmox_slow controller input file
+      ansible.builtin.tempfile:
+        state: file
+        suffix: -proxmox-slow-input.json
+      register: localirs_proxmox_input_file
+
+    - name: Write the proxmox_slow controller input file
+      ansible.builtin.copy:
+        content: "{{ {
+          'api_url': (localirs_proxmox_api_url | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_API_URL'), true)),
+          'token_id': (localirs_proxmox_token_id | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_TOKEN_ID'), true)),
+          'token_secret': (localirs_proxmox_token_secret | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET'), true)),
+          'ca_file': (localirs_proxmox_ca_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_CA_FILE'), true)),
+          'timeout_seconds': (localirs_proxmox_api_timeout_seconds | default(30)),
+          'connect_timeout_seconds': (localirs_proxmox_connect_timeout_seconds | default(5)),
+          'guest_vmid_by_host': localirs_proxmox_guest_vmid_by_host,
+          'node_hosts': localirs_proxmox_node_hosts
+        } | to_json }}"
+        dest: "{{ localirs_proxmox_input_file.path }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Execute the proxmox_slow helper
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - "{{ role_path }}/files/localirs-proxmox-slow.py"
+          - "{{ localirs_proxmox_input_file.path }}"
+      register: localirs_proxmox_helper
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Report proxmox backup unavailable when the helper failed
+      ansible.builtin.set_fact:
+        localirs_proxmox_backup_by_host: "{{ localirs_proxmox_backup_by_host | default({}) | combine({ item: {'status': 'unavailable', 'reason': 'proxmox controller processing failed'} }) }}"
+      loop: "{{ localirs_proxmox_guest_vmid_by_host.keys() | list }}"
+      when: (localirs_proxmox_helper.rc | default(1)) != 0
+
+    - name: Report proxmox storage unavailable when the helper failed
+      ansible.builtin.set_fact:
+        localirs_proxmox_storage_by_host: "{{ localirs_proxmox_storage_by_host | default({}) | combine({ item: {'status': 'unavailable', 'reason': 'proxmox controller processing failed'} }) }}"
+      loop: "{{ localirs_proxmox_node_hosts | default([]) }}"
+      when: (localirs_proxmox_helper.rc | default(1)) != 0
+
+    - name: Decode the proxmox_slow helper output
+      ansible.builtin.set_fact:
+        localirs_proxmox_helper_payload: "{{ localirs_proxmox_helper.stdout | from_json }}"
+      when: (localirs_proxmox_helper.rc | default(1)) == 0
+
+    - name: Publish proxmox_slow helper output facts
+      ansible.builtin.set_fact:
+        localirs_proxmox_backup_by_host: "{{ localirs_proxmox_helper_payload.backup_by_host | default({}) }}"
+        localirs_proxmox_controller_unavailable: "{{ localirs_proxmox_helper_payload.controller_unavailable | default([]) }}"
+        localirs_proxmox_storage_by_host: "{{ localirs_proxmox_helper_payload.storage_by_host | default({}) }}"
+      when: (localirs_proxmox_helper.rc | default(1)) == 0
+  rescue:
+    - name: Report proxmox backup unavailable when helper output is malformed
+      ansible.builtin.set_fact:
+        localirs_proxmox_backup_by_host: "{{ localirs_proxmox_backup_by_host | default({}) | combine({ item: {'status': 'unavailable', 'reason': 'proxmox controller processing failed'} }) }}"
+      loop: "{{ localirs_proxmox_guest_vmid_by_host.keys() | list }}"
+
+    - name: Report proxmox storage unavailable when helper output is malformed
+      ansible.builtin.set_fact:
+        localirs_proxmox_storage_by_host: "{{ localirs_proxmox_storage_by_host | default({}) | combine({ item: {'status': 'unavailable', 'reason': 'proxmox controller processing failed'} }) }}"
+      loop: "{{ localirs_proxmox_node_hosts | default([]) }}"
+  always:
+    - name: Remove the proxmox_slow controller input file
+      ansible.builtin.file:
+        path: "{{ localirs_proxmox_input_file.path }}"
+        state: absent
+      when: localirs_proxmox_input_file is defined
+      failed_when: false

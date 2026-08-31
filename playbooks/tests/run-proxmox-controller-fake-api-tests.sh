@@ -1,0 +1,469 @@
+#!/bin/sh
+set -eu
+
+repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+helper="$repo_root/playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py"
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+
+fail() {
+    echo "$1" >&2
+    exit 1
+}
+
+assert_contains() {
+    file="$1"
+    pattern="$2"
+    message="$3"
+
+    if ! grep -q -- "$pattern" "$file"; then
+        fail "$message"
+    fi
+}
+
+assert_not_contains() {
+    file="$1"
+    pattern="$2"
+    message="$3"
+
+    if grep -q -- "$pattern" "$file"; then
+        fail "$message"
+    fi
+}
+
+assert_line_count() {
+    file="$1"
+    expected="$2"
+    message="$3"
+    actual="$(wc -l <"$file" | tr -d ' ')"
+
+    if [ "$actual" -ne "$expected" ]; then
+        fail "$message"
+    fi
+}
+
+write_fake_curl() {
+    bin_dir="$1"
+
+    cat <<'EOF' > "$bin_dir/curl"
+#!/bin/sh
+set -eu
+
+log_file="${LOCALIRS_TEST_LOG:?}"
+responses_dir="${LOCALIRS_TEST_RESPONSES:?}"
+mode="${LOCALIRS_TEST_MODE:-success}"
+target_override="${LOCALIRS_TEST_FAIL_TARGET:-}"
+
+auth_header="absent"
+cacert=""
+max_time=""
+connect_timeout=""
+fail_flag="absent"
+insecure_flag="absent"
+url=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -H|--header)
+            case "$2" in
+                Authorization:*)
+                    auth_header="present"
+                    ;;
+            esac
+            shift 2
+            ;;
+        --cacert)
+            cacert="$2"
+            shift 2
+            ;;
+        --max-time)
+            max_time="$2"
+            shift 2
+            ;;
+        --connect-timeout)
+            connect_timeout="$2"
+            shift 2
+            ;;
+        --fail)
+            fail_flag="present"
+            shift
+            ;;
+        --insecure)
+            insecure_flag="present"
+            shift
+            ;;
+        --silent|--show-error)
+            shift
+            ;;
+        *)
+            url="$1"
+            shift
+            ;;
+    esac
+done
+
+case "$url" in
+    */cluster/resources\?type=vm)
+        target="vm-map"
+        ;;
+    */cluster/backup)
+        target="backup-jobs"
+        ;;
+    */cluster/tasks\?typefilter=vzdump\&statusfilter=OK\&limit=500)
+        target="backup-history"
+        ;;
+    */cluster/resources\?type=storage)
+        target="storage"
+        ;;
+    *)
+        printf '%s\n' "unexpected proxmox url: $url" >&2
+        exit 2
+        ;;
+esac
+
+printf 'curl AUTH_HEADER=%s CACERT=%s MAX_TIME=%s CONNECT_TIMEOUT=%s FAIL=%s INSECURE=%s URL=%s\n' \
+    "$auth_header" "$cacert" "$max_time" "$connect_timeout" "$fail_flag" "$insecure_flag" "$url" >>"$log_file"
+
+selected_mode="success"
+if [ -n "$target_override" ] && [ "$target" = "$target_override" ]; then
+    selected_mode="$mode"
+fi
+
+case "$selected_mode" in
+    success)
+        cat "$responses_dir/$target.json"
+        ;;
+    invalid_json)
+        cat "$responses_dir/$target.invalid"
+        ;;
+    http_fail)
+        printf '%s\n' 'secret-response-body' >&1
+        printf '%s\n' 'secret-http-stderr' >&2
+        exit 22
+        ;;
+    *)
+        printf '%s\n' "unknown LOCALIRS_TEST_MODE=$selected_mode" >&2
+        exit 2
+        ;;
+esac
+EOF
+    chmod +x "$bin_dir/curl"
+}
+
+write_input() {
+    input_file="$1"
+    api_url="$2"
+    token_id="$3"
+    token_secret="$4"
+    ca_file="$5"
+
+    cat <<EOF > "$input_file"
+{"api_url":"$api_url","token_id":"$token_id","token_secret":"$token_secret","ca_file":"$ca_file","timeout_seconds":30,"connect_timeout_seconds":5,"guest_vmid_by_host":{"serviceStore":202,"flowController":203,"databox":205,"mediabox":206,"securityMonitoring":207},"node_hosts":["godmachine","nexus","proxbox","proxlink"]}
+EOF
+}
+
+write_success_fixtures() {
+    responses_dir="$1"
+    mkdir -p "$responses_dir"
+
+    cat <<'EOF' > "$responses_dir/vm-map.json"
+{"data":[
+  {"vmid":202,"node":"godmachine","type":"qemu"},
+  {"vmid":205,"node":"nexus","type":"qemu"},
+  {"vmid":206,"node":"proxbox","type":"qemu"},
+  {"vmid":207,"node":"proxlink","type":"qemu"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/backup-jobs.json"
+{"data":[
+  {"id":"daily-1","schedule":"daily","vmid":"202,206,207"},
+  {"id":"schedule-missing","vmid":"205"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/backup-history.json"
+{"data":[
+  {"id":"qemu/202","endtime":1788112800,"status":"OK","type":"vzdump"},
+  {"vmid":207,"endtime":1787961600,"status":"OK","type":"vzdump"}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/storage.json"
+{"data":[
+  {"node":"godmachine","storage":"store-84","disk":84,"maxdisk":100},
+  {"node":"godmachine","storage":"store-85","disk":85,"maxdisk":100},
+  {"node":"nexus","storage":"store-91","disk":91,"maxdisk":100},
+  {"node":"proxbox","storage":"local-lvm","disk":92,"maxdisk":100},
+  {"node":"proxlink","storage":"truenas-nfs","disk":100,"maxdisk":100},
+  {"node":"roguebox","storage":"mystery-store","disk":50,"maxdisk":100}
+]}
+EOF
+
+    cat <<'EOF' > "$responses_dir/vm-map.invalid"
+{"data":[
+EOF
+    cat <<'EOF' > "$responses_dir/backup-jobs.invalid"
+{"data":[
+EOF
+    cat <<'EOF' > "$responses_dir/backup-history.invalid"
+{"data":[
+EOF
+    cat <<'EOF' > "$responses_dir/storage.invalid"
+{"data":[
+EOF
+}
+
+run_success_test() {
+    test_dir="$workdir/success"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    input_file="$test_dir/input.json"
+    stdout_file="$test_dir/stdout.json"
+    stderr_file="$test_dir/stderr.txt"
+    log_file="$test_dir/commands.log"
+    ca_file="$test_dir/proxmox-ca.pem"
+    token_id="localirs@pam!readonly"
+    token_secret="controller-secret"
+
+    mkdir -p "$bin_dir"
+    printf '%s\n' 'ca-bytes' > "$ca_file"
+    write_fake_curl "$bin_dir"
+    write_success_fixtures "$responses_dir"
+    write_input "$input_file" "https://pve.example/api2/json" "$token_id" "$token_secret" "$ca_file"
+
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        /usr/bin/python3 "$helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
+
+    /usr/bin/python3 - "$stdout_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    payload = json.load(handle)
+
+backup = payload["backup_by_host"]
+storage = payload["storage_by_host"]
+
+if backup["serviceStore"] != {
+    "status": "ok",
+    "data": {
+        "applicable": True,
+        "vmid": 202,
+        "node": "godmachine",
+        "last_success_at": "2026-08-30T18:00:00Z",
+        "expected_within_seconds": 93600,
+    },
+}:
+    raise SystemExit(f"serviceStore backup mismatch: {backup['serviceStore']!r}")
+
+if backup["flowController"] != {"status": "unavailable", "reason": "proxmox VMID mapping unavailable"}:
+    raise SystemExit(f"flowController mapping mismatch: {backup['flowController']!r}")
+
+if backup["databox"] != {"status": "unavailable", "reason": "proxmox backup schedule unavailable"}:
+    raise SystemExit(f"databox schedule mismatch: {backup['databox']!r}")
+
+if backup["mediabox"] != {
+    "status": "ok",
+    "data": {
+        "applicable": True,
+        "vmid": 206,
+        "node": "proxbox",
+        "last_success_at": "",
+        "expected_within_seconds": 93600,
+    },
+}:
+    raise SystemExit(f"mediabox no-success mismatch: {backup['mediabox']!r}")
+
+if backup["securityMonitoring"] != {
+    "status": "ok",
+    "data": {
+        "applicable": True,
+        "vmid": 207,
+        "node": "proxlink",
+        "last_success_at": "2026-08-29T00:00:00Z",
+        "expected_within_seconds": 93600,
+    },
+}:
+    raise SystemExit(f"securityMonitoring stale mismatch: {backup['securityMonitoring']!r}")
+
+expected_storage = {
+    "godmachine": {
+        "status": "ok",
+        "data": {
+            "applicable": True,
+            "datastores": [
+                {"node": "godmachine", "storage": "store-84", "pct": 84},
+                {"node": "godmachine", "storage": "store-85", "pct": 85},
+            ],
+            "unavailable": [],
+        },
+    },
+    "nexus": {
+        "status": "ok",
+        "data": {
+            "applicable": True,
+            "datastores": [
+                {"node": "nexus", "storage": "store-91", "pct": 91},
+            ],
+            "unavailable": [],
+        },
+    },
+    "proxbox": {
+        "status": "ok",
+        "data": {
+            "applicable": True,
+            "datastores": [
+                {"node": "proxbox", "storage": "local-lvm", "pct": 92},
+            ],
+            "unavailable": [],
+        },
+    },
+    "proxlink": {
+        "status": "ok",
+        "data": {
+            "applicable": True,
+            "datastores": [
+                {"node": "proxlink", "storage": "truenas-nfs", "pct": 100},
+            ],
+            "unavailable": [],
+        },
+    },
+}
+if storage != expected_storage:
+    raise SystemExit(f"storage mismatch: {storage!r}")
+
+if payload["controller_unavailable"] != [
+    {"check": "proxmox_storage", "node": "roguebox", "storage": "mystery-store", "reason": "proxmox storage node missing from inventory"}
+]:
+    raise SystemExit(f"controller_unavailable mismatch: {payload['controller_unavailable']!r}")
+PY
+
+    assert_not_contains "$stdout_file" "$token_id" "proxmox helper leaked the token id to stdout"
+    assert_not_contains "$stdout_file" "$token_secret" "proxmox helper leaked the token secret to stdout"
+    assert_not_contains "$stdout_file" "secret-response-body" "proxmox helper leaked an API body to stdout"
+    assert_not_contains "$stderr_file" "$token_id" "proxmox helper leaked the token id to stderr"
+    assert_not_contains "$stderr_file" "$token_secret" "proxmox helper leaked the token secret to stderr"
+    assert_not_contains "$stderr_file" "secret-http-stderr" "proxmox helper leaked a raw HTTP error to stderr"
+    assert_not_contains "$log_file" "$token_id" "fake curl log captured the token id"
+    assert_not_contains "$log_file" "$token_secret" "fake curl log captured the token secret"
+    assert_line_count "$log_file" 4 "proxmox helper command count changed unexpectedly"
+    assert_contains "$log_file" "AUTH_HEADER=present" "proxmox helper did not send the Authorization header"
+    assert_contains "$log_file" "CACERT=$ca_file" "proxmox helper did not pass the configured CA file"
+    assert_contains "$log_file" "MAX_TIME=30" "proxmox helper did not bound total curl time"
+    assert_contains "$log_file" "CONNECT_TIMEOUT=5" "proxmox helper did not bound curl connect time"
+    assert_contains "$log_file" "FAIL=present" "proxmox helper did not require curl --fail"
+    assert_contains "$log_file" "INSECURE=absent" "proxmox helper attempted to bypass TLS verification"
+    assert_contains "$log_file" '/cluster/resources?type=vm' "proxmox helper did not query VM mappings"
+    assert_contains "$log_file" '/cluster/backup' "proxmox helper did not query backup jobs"
+    assert_contains "$log_file" '/cluster/tasks?typefilter=vzdump&statusfilter=OK&limit=500' "proxmox helper did not query backup history"
+    assert_contains "$log_file" '/cluster/resources?type=storage' "proxmox helper did not query storage data"
+}
+
+run_invalid_json_test() {
+    test_dir="$workdir/invalid-json"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    input_file="$test_dir/input.json"
+    stdout_file="$test_dir/stdout.json"
+    stderr_file="$test_dir/stderr.txt"
+    log_file="$test_dir/commands.log"
+    ca_file="$test_dir/proxmox-ca.pem"
+
+    mkdir -p "$bin_dir"
+    printf '%s\n' 'ca-bytes' > "$ca_file"
+    write_fake_curl "$bin_dir"
+    write_success_fixtures "$responses_dir"
+    write_input "$input_file" "https://pve.example/api2/json" "localirs@pam!readonly" "controller-secret" "$ca_file"
+
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        LOCALIRS_TEST_MODE="invalid_json" \
+        LOCALIRS_TEST_FAIL_TARGET="backup-history" \
+        /usr/bin/python3 "$helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
+
+    /usr/bin/python3 - "$stdout_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    payload = json.load(handle)
+
+for host, result in payload["backup_by_host"].items():
+    if result != {"status": "unavailable", "reason": "proxmox backup history unavailable"}:
+        raise SystemExit(f"{host} invalid-json result mismatch: {result!r}")
+
+expected_storage = {
+    "godmachine": {"status": "ok", "data": {"applicable": True, "datastores": [{"node": "godmachine", "storage": "store-84", "pct": 84}, {"node": "godmachine", "storage": "store-85", "pct": 85}], "unavailable": []}},
+    "nexus": {"status": "ok", "data": {"applicable": True, "datastores": [{"node": "nexus", "storage": "store-91", "pct": 91}], "unavailable": []}},
+    "proxbox": {"status": "ok", "data": {"applicable": True, "datastores": [{"node": "proxbox", "storage": "local-lvm", "pct": 92}], "unavailable": []}},
+    "proxlink": {"status": "ok", "data": {"applicable": True, "datastores": [{"node": "proxlink", "storage": "truenas-nfs", "pct": 100}], "unavailable": []}},
+}
+if payload["storage_by_host"] != expected_storage:
+    raise SystemExit("storage results should survive backup-history JSON failures")
+PY
+
+    assert_not_contains "$stdout_file" "controller-secret" "invalid JSON run leaked a secret to stdout"
+    assert_not_contains "$stderr_file" "controller-secret" "invalid JSON run leaked a secret to stderr"
+}
+
+run_http_failure_test() {
+    test_dir="$workdir/http-failure"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    input_file="$test_dir/input.json"
+    stdout_file="$test_dir/stdout.json"
+    stderr_file="$test_dir/stderr.txt"
+    log_file="$test_dir/commands.log"
+    ca_file="$test_dir/proxmox-ca.pem"
+
+    mkdir -p "$bin_dir"
+    printf '%s\n' 'ca-bytes' > "$ca_file"
+    write_fake_curl "$bin_dir"
+    write_success_fixtures "$responses_dir"
+    write_input "$input_file" "https://pve.example/api2/json" "localirs@pam!readonly" "controller-secret" "$ca_file"
+
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        LOCALIRS_TEST_MODE="http_fail" \
+        LOCALIRS_TEST_FAIL_TARGET="storage" \
+        /usr/bin/python3 "$helper" "$input_file" >"$stdout_file" 2>"$stderr_file"
+
+    /usr/bin/python3 - "$stdout_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    payload = json.load(handle)
+
+expected_backup = {
+    "serviceStore": {"status": "ok", "data": {"applicable": True, "vmid": 202, "node": "godmachine", "last_success_at": "2026-08-30T18:00:00Z", "expected_within_seconds": 93600}},
+    "flowController": {"status": "unavailable", "reason": "proxmox VMID mapping unavailable"},
+    "databox": {"status": "unavailable", "reason": "proxmox backup schedule unavailable"},
+    "mediabox": {"status": "ok", "data": {"applicable": True, "vmid": 206, "node": "proxbox", "last_success_at": "", "expected_within_seconds": 93600}},
+    "securityMonitoring": {"status": "ok", "data": {"applicable": True, "vmid": 207, "node": "proxlink", "last_success_at": "2026-08-29T00:00:00Z", "expected_within_seconds": 93600}},
+}
+if payload["backup_by_host"] != expected_backup:
+    raise SystemExit("backup results should survive storage HTTP failures")
+
+for host, result in payload["storage_by_host"].items():
+    if result != {"status": "unavailable", "reason": "proxmox storage data unavailable"}:
+        raise SystemExit(f"{host} storage HTTP failure mismatch: {result!r}")
+PY
+
+    assert_not_contains "$stdout_file" "secret-response-body" "HTTP failure run leaked the response body to stdout"
+    assert_not_contains "$stderr_file" "secret-http-stderr" "HTTP failure run leaked curl stderr"
+    assert_not_contains "$stdout_file" "controller-secret" "HTTP failure run leaked the token secret to stdout"
+    assert_not_contains "$stderr_file" "controller-secret" "HTTP failure run leaked the token secret to stderr"
+}
+
+run_success_test
+run_invalid_json_test
+run_http_failure_test
+/usr/bin/python3 -m py_compile "$helper"
+sh -n "$0"

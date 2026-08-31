@@ -173,6 +173,14 @@ def parse_time_token(raw: str) -> int | None:
     return int(match.group(1)) * 60 + int(match.group(2))
 
 
+def parse_minute_token(raw: str) -> int | None:
+    token = raw.strip()
+    match = re.fullmatch(r"([0-5]?[0-9])", token)
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
 def parse_day_expr(raw: str) -> list[int] | None:
     token = raw.strip().lower()
     if token in {"daily", "*"}:
@@ -236,21 +244,33 @@ def parse_schedule_window(schedule: str) -> int | None:
             return None
         base_time, separator, repeat_every = spec.partition("/")
         start_minute = parse_time_token(base_time)
-        if start_minute is None:
-            return None
         if not separator:
+            if start_minute is None:
+                return None
             time_values.add(start_minute)
             continue
-        if ":" not in base_time:
-            return None
         interval_minutes = coerce_int(repeat_every)
-        if interval_minutes is None or interval_minutes <= 0 or interval_minutes >= 60:
+        if interval_minutes is None or interval_minutes <= 0:
             return None
-        next_hour = ((start_minute // 60) + 1) * 60
-        minute = start_minute
-        while minute < next_hour:
-            time_values.add(minute)
-            minute += interval_minutes
+        if ":" in base_time:
+            if start_minute is None:
+                return None
+            next_hour = ((start_minute // 60) + 1) * 60
+            minute = start_minute
+            while minute < next_hour:
+                time_values.add(minute)
+                minute += interval_minutes
+            continue
+
+        start_minute_of_hour = parse_minute_token(base_time)
+        if start_minute_of_hour is None:
+            return None
+        for hour in range(24):
+            minute = hour * 60 + start_minute_of_hour
+            next_hour = (hour + 1) * 60
+            while minute < next_hour:
+                time_values.add(minute)
+                minute += interval_minutes
 
     offsets = sorted({day * 24 * 60 + minute for day in day_values for minute in time_values})
     if not offsets:

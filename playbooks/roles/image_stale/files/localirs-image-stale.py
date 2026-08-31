@@ -17,6 +17,8 @@ SKOPEO_FAILED_REASON = "skopeo inspect failed"
 SKOPEO_TIMEOUT_REASON = "skopeo inspect timed out"
 SKOPEO_MALFORMED_REASON = "skopeo inspect returned malformed JSON"
 SKOPEO_MISSING_DIGEST_REASON = "skopeo inspect missing remote digest"
+DEFAULT_TIMEOUT_SECONDS = 300
+MAX_TIMEOUT_SECONDS = 300
 TIMEOUT_KILL_GRACE_SECONDS = 0.2
 
 
@@ -104,6 +106,15 @@ def run_skopeo(reference: str, platform: tuple[str, str, str], auth_file: str, c
     return {"remote_digest": remote_digest}
 
 
+def normalize_timeout_seconds(value: object) -> int:
+    if value in (None, ""):
+        return DEFAULT_TIMEOUT_SECONDS
+    timeout_seconds = int(value)
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive")
+    return min(timeout_seconds, MAX_TIMEOUT_SECONDS)
+
+
 def host_result_for_inventory(status: dict[str, object]) -> dict[str, object] | None:
     if not status:
         return None
@@ -130,7 +141,7 @@ def main() -> int:
         hosts = payload.get("hosts", {})
         auth_file = str(payload.get("auth_file", "") or "")
         ca_file = str(payload.get("ca_file", "") or "")
-        timeout_seconds = int(payload.get("timeout_seconds", 300) or 300)
+        timeout_seconds = normalize_timeout_seconds(payload.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
     except (IndexError, OSError, TypeError, ValueError, json.JSONDecodeError):
         return 2
 

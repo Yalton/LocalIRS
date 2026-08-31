@@ -19,7 +19,9 @@ TRIVY_FAILED_REASON = "trivy image scan failed"
 TRIVY_TIMEOUT_REASON = "trivy image scan timed out"
 TRIVY_MALFORMED_REASON = "trivy image scan returned malformed JSON"
 TRIVY_LIMIT_REASON = "trivy image payload exceeded 2000 vulnerabilities"
+DEFAULT_TIMEOUT_SECONDS = 300
 LIMIT = 2000
+MAX_TIMEOUT_SECONDS = 300
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
 TIMEOUT_KILL_GRACE_SECONDS = 0.2
 
@@ -160,6 +162,15 @@ def run_trivy(target: str, auth_file: str, ca_file: str, timeout_seconds: int) -
     return {"vulnerabilities": vulnerabilities}
 
 
+def normalize_timeout_seconds(value: object) -> int:
+    if value in (None, ""):
+        return DEFAULT_TIMEOUT_SECONDS
+    timeout_seconds = int(value)
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive")
+    return min(timeout_seconds, MAX_TIMEOUT_SECONDS)
+
+
 def host_result_for_inventory(status: dict[str, object]) -> dict[str, object] | None:
     if not status:
         return None
@@ -186,7 +197,7 @@ def main() -> int:
         hosts = payload.get("hosts", {})
         auth_file = str(payload.get("auth_file", "") or "")
         ca_file = str(payload.get("ca_file", "") or "")
-        timeout_seconds = int(payload.get("timeout_seconds", 300) or 300)
+        timeout_seconds = normalize_timeout_seconds(payload.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS))
     except (IndexError, OSError, TypeError, ValueError, json.JSONDecodeError):
         return 2
 

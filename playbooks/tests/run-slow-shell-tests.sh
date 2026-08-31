@@ -88,6 +88,9 @@ write_fake_eol_helper() {
 #!/bin/sh
 set -eu
 printf 'update-eol-cache\n' >>"${LOCALIRS_TEST_LOG:?}"
+if [ "${LOCALIRS_TEST_EOL_HELPER_MODE:-success}" = "fail" ]; then
+    exit 1
+fi
 EOF
     chmod +x "$helper_path"
 }
@@ -470,9 +473,24 @@ EOF
     assert_contains "$log_file" '^update-eol-cache$' "slow sweep did not invoke the EOL cache helper"
     assert_contains "$log_file" '^ansible-playbook$' "slow sweep did not invoke ansible-playbook"
     assert_contains "$ansible_args" '^localirs_sweep=slow$' "slow sweep did not pass localirs_sweep=slow to ansible"
+    assert_contains "$ansible_args" '^localirs_os_eol_cache_usable=true$' "slow sweep did not mark a usable EOL cache"
     assert_contains "$ansible_args" "slow_sweep.yml" "slow sweep did not target slow_sweep.yml"
     assert_not_contains "$ansible_args" "LOCALIRS_SLOW_" "slow sweep leaked controller env names into ansible arguments"
     assert_not_contains "$ansible_args" "deployment-secret" "slow sweep leaked a controller secret into ansible arguments"
+
+    : > "$log_file"
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_ARGS="$ansible_args" \
+        LOCALIRS_TEST_PAYLOAD="$payload_file" \
+        LOCALIRS_TEST_EOL_HELPER_MODE="fail" \
+        LOCALIRS_SLOW_ENV_FILE="$env_file" \
+        LOCALIRS_UPDATE_EOL_CACHE_BIN="$helper_path" \
+        "$run_sweep" slow >"$wrapper_dir/helper-fail.stdout" 2>"$stderr_file"
+
+    assert_line_count "$log_file" 2 "slow sweep with an unusable EOL cache should still invoke the helper then ansible-playbook"
+    assert_contains "$ansible_args" '^localirs_os_eol_cache_usable=false$' "slow sweep did not mark an unusable EOL cache"
+    assert_contains "$stderr_file" "warning: EOL cache refresh failed; slow sweep will continue without refreshed lifecycle data" "slow sweep did not warn when the EOL cache helper failed"
 
     : > "$log_file"
     if PATH="$bin_dir:$PATH" \

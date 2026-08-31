@@ -39,7 +39,7 @@
         - name: Report host-local slow checks unavailable after privileged collection failed
           become: false
           vars:
-            localirs_slow_failure_reason: "{{ (ansible_failed_result.msg | default('') | trim) or (ansible_failed_result.module_stderr | default('') | trim) or 'privileged slow checks failed' }}"
+            localirs_slow_failure_reason: "privileged slow checks failed"
           ansible.builtin.set_fact:
             localirs_check_os_eol: "{{ localirs_check_os_eol | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
             localirs_check_security_updates: "{{ localirs_check_security_updates | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
@@ -62,6 +62,7 @@
       - proxmox_storage
       - zpool_health
     localirs_target_hosts: "{{ groups['all'] | difference(['localhost']) }}"
+    localirs_os_eol_cache_usable_flag: "{{ localirs_os_eol_cache_usable | default(false) | bool }}"
     localirs_slow_eol_cache_file: "{{ localirs_eol_cache_path | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_EOL_CACHE'), true) }}"
     localirs_slow_eol_products_file: "{{ localirs_eol_products_path | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_EOL_PRODUCTS'), true) }}"
   tasks:
@@ -102,7 +103,7 @@
 
         - name: Mark os_eol controller inputs ready
           ansible.builtin.set_fact:
-            localirs_os_eol_controller_ready: "{{ localirs_os_eol_products is mapping and localirs_os_eol_products.products is defined and localirs_os_eol_products.products is sequence and localirs_os_eol_cache is mapping }}"
+            localirs_os_eol_controller_ready: "{{ localirs_os_eol_cache_usable_flag and localirs_os_eol_products is mapping and localirs_os_eol_products.products is defined and localirs_os_eol_products.products is sequence and localirs_os_eol_cache is mapping }}"
       rescue:
         - name: Leave os_eol controller inputs unavailable
           ansible.builtin.set_fact:
@@ -167,6 +168,29 @@
                 'eol': localirs_os_eol_date | trim
               }
             }
+          }}
+
+    - name: Join proxmox controller unavailable evidence for reachable node hosts
+      ansible.builtin.set_fact:
+        localirs_proxmox_storage_by_host: "{{ localirs_proxmox_storage_by_host | combine({ item: localirs_proxmox_storage_with_controller_unavailable }, recursive=true) }}"
+      loop: "{{ localirs_target_hosts }}"
+      when: >-
+        (localirs_proxmox_controller_unavailable | default([]) | length) > 0
+        and (localirs_hosts[item].reachable | default(false) | bool)
+        and ((localirs_proxmox_storage_by_host[item] | default({})).status | default('')) == 'ok'
+        and (((localirs_proxmox_storage_by_host[item] | default({})).data | default({})).applicable | default(false) | bool)
+      vars:
+        localirs_proxmox_storage_host_result: "{{ localirs_proxmox_storage_by_host[item] }}"
+        localirs_proxmox_storage_host_data: "{{ localirs_proxmox_storage_host_result.data | default({}) }}"
+        localirs_proxmox_storage_with_controller_unavailable: >-
+          {{
+            localirs_proxmox_storage_host_result
+            | combine({
+                'data': localirs_proxmox_storage_host_data
+                | combine({
+                    'unavailable': (localirs_proxmox_storage_host_data.unavailable | default([])) + (localirs_proxmox_controller_unavailable | default([]))
+                  }, recursive=true)
+              }, recursive=true)
           }}
 
     - name: Assemble the eight slow checks for each reachable host

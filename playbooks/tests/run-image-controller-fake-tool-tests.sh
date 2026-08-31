@@ -406,6 +406,40 @@ PY
     fi
 }
 
+run_timeout_clamp_test() {
+    /usr/bin/python3 - "$stale_helper" "$cve_helper" <<'PY'
+import importlib.util
+import sys
+
+def load_module(path: str, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+stale = load_module(sys.argv[1], "localirs_image_stale")
+cve = load_module(sys.argv[2], "localirs_image_cve")
+
+for module in (stale, cve):
+    if module.normalize_timeout_seconds(1) != 1:
+        raise SystemExit(f"{module.__name__} changed the minimum positive timeout")
+    if module.normalize_timeout_seconds(300) != 300:
+        raise SystemExit(f"{module.__name__} changed the maximum allowed timeout")
+    if module.normalize_timeout_seconds(301) != 300:
+        raise SystemExit(f"{module.__name__} did not clamp values above 300 seconds")
+    if module.normalize_timeout_seconds(None) != 300:
+        raise SystemExit(f"{module.__name__} lost the default timeout")
+    for invalid in (0, -1):
+        try:
+            module.normalize_timeout_seconds(invalid)
+        except ValueError:
+            continue
+        raise SystemExit(f"{module.__name__} accepted invalid timeout {invalid}")
+PY
+}
+
 run_stale_test
 run_cve_test
+run_timeout_clamp_test
 sh -n "$0"

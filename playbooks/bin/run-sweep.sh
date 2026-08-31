@@ -76,13 +76,16 @@ load_slow_env() {
 
 refresh_slow_eol_cache() {
     helper_bin="${LOCALIRS_UPDATE_EOL_CACHE_BIN:-$playbook_dir/bin/update-eol-cache.sh}"
+    localirs_slow_eol_cache_usable=false
 
     if [ ! -x "$helper_bin" ]; then
         echo "EOL cache helper is unavailable" >&2
         exit 1
     fi
 
-    if ! "$helper_bin"; then
+    if "$helper_bin"; then
+        localirs_slow_eol_cache_usable=true
+    else
         echo "warning: EOL cache refresh failed; slow sweep will continue without refreshed lifecycle data" >&2
     fi
 }
@@ -106,11 +109,18 @@ if [ "$sweep" = "slow" ]; then
     refresh_slow_eol_cache
 fi
 
-if ! ansible-playbook \
-      -i "$playbook_dir/inventory.yml" \
-      -e "localirs_sweep=$sweep" \
-      -e "localirs_output=$output" \
-      "$playbook_dir/${sweep}_sweep.yml" >&2; then
+set -- \
+    -i "$playbook_dir/inventory.yml" \
+    -e "localirs_sweep=$sweep" \
+    -e "localirs_output=$output"
+
+if [ "$sweep" = "slow" ]; then
+    set -- "$@" -e "localirs_os_eol_cache_usable=$localirs_slow_eol_cache_usable"
+fi
+
+set -- "$@" "$playbook_dir/${sweep}_sweep.yml"
+
+if ! ansible-playbook "$@" >&2; then
     echo "ansible-playbook failed for the $sweep sweep" >&2
     exit 1
 fi

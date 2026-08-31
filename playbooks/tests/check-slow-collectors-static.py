@@ -10,6 +10,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAYBOOK = ROOT / "playbooks/tests/slow_sweep_compat.yml"
+ASSEMBLY_INVENTORY = ROOT / "playbooks/tests/inventory-slow-compat.yml"
+ASSEMBLY_PLAYBOOK = ROOT / "playbooks/tests/slow_sweep_assembly_compat.yml"
+ASSEMBLY_RUNNER = ROOT / "playbooks/tests/run-slow-assembly-compat.sh"
 SLOW_SWEEP = ROOT / "playbooks/slow_sweep.yml"
 INVENTORY = ROOT / "playbooks/inventory.yml"
 SLOW_FIXTURE = ROOT / "testdata/sweep-slow-fixture.json"
@@ -32,6 +35,16 @@ HARNESS_TEXT = (ROOT / "playbooks/tests/run-image-controller-fake-tool-tests.sh"
 PROXMOX_HARNESS_TEXT = (ROOT / "playbooks/tests/run-proxmox-controller-fake-api-tests.sh").read_text()
 
 COMPAT_TEXT = PLAYBOOK.read_text()
+SLOW_SWEEP_TEXT = SLOW_SWEEP.read_text()
+
+
+def find_named_task(tasks: object, name: str) -> dict[str, object] | None:
+    if not isinstance(tasks, list):
+        return None
+    for task in tasks:
+        if isinstance(task, dict) and task.get("name") == name:
+            return task
+    return None
 
 
 def fail(message: str) -> None:
@@ -46,10 +59,17 @@ def require(condition: bool, message: str) -> None:
 
 def main() -> None:
     require(SLOW_SWEEP.is_file(), "slow_sweep.yml is missing")
+    require(ASSEMBLY_INVENTORY.is_file(), "inventory-slow-compat.yml is missing")
+    require(ASSEMBLY_PLAYBOOK.is_file(), "slow_sweep_assembly_compat.yml is missing")
+    require(ASSEMBLY_RUNNER.is_file(), "run-slow-assembly-compat.sh is missing")
     plays = yaml.safe_load(COMPAT_TEXT)
     require(isinstance(plays, list) and plays, "slow_sweep_compat.yml did not parse as a play list")
-    slow_plays = yaml.safe_load(SLOW_SWEEP.read_text())
+    slow_plays = yaml.safe_load(SLOW_SWEEP_TEXT)
     require(isinstance(slow_plays, list) and len(slow_plays) == 2, "slow_sweep.yml did not parse as a two-play list")
+    assembly_items = yaml.safe_load(ASSEMBLY_PLAYBOOK.read_text())
+    require(isinstance(assembly_items, list) and len(assembly_items) >= 3, "slow_sweep_assembly_compat.yml did not parse as a setup/import/assert playbook")
+    assembly_inventory = yaml.safe_load(ASSEMBLY_INVENTORY.read_text())
+    require(isinstance(assembly_inventory, dict), "inventory-slow-compat.yml did not parse as a mapping")
     for role_name in ("image_stale", "image_cve", "proxmox_slow"):
         tasks = yaml.safe_load(ROLE_TEXTS[role_name])
         require(isinstance(tasks, list) and tasks, f"{role_name} tasks did not parse as a task list")
@@ -66,6 +86,20 @@ def main() -> None:
         require("stderr" not in text, f"{role_name} still references stderr in reason handling")
         require("module_stderr" not in text, f"{role_name} still references module_stderr in reason handling")
         require("msg" not in text, f"{role_name} still references msg in reason handling")
+
+    rescue_task = find_named_task((slow_plays[0] or {}).get("tasks"), "Run privileged slow host-local checks")
+    require(isinstance(rescue_task, dict), "slow_sweep.yml missing the privileged slow host-local block")
+    rescue_steps = rescue_task.get("rescue")
+    sanitize_task = find_named_task(rescue_steps, "Report host-local slow checks unavailable after privileged collection failed")
+    require(isinstance(sanitize_task, dict), "slow_sweep.yml missing the sanitized privileged rescue task")
+    rescue_vars = sanitize_task.get("vars", {})
+    require(isinstance(rescue_vars, dict), "slow_sweep.yml privileged rescue vars must stay structured")
+    require(rescue_vars.get("localirs_slow_failure_reason") == "privileged slow checks failed", "slow_sweep.yml privileged rescue reason must be fixed and non-secret")
+    require("ansible_failed_result" not in SLOW_SWEEP_TEXT, "slow_sweep.yml still references raw ansible_failed_result data")
+    require("module_stderr" not in SLOW_SWEEP_TEXT, "slow_sweep.yml still references raw module_stderr data")
+    require("localirs_os_eol_cache_usable" in SLOW_SWEEP_TEXT, "slow_sweep.yml missing the wrapper-provided EOL cache usability flag")
+    require("localirs_proxmox_controller_unavailable" in SLOW_SWEEP_TEXT, "slow_sweep.yml missing the proxmox controller unavailable join")
+    require("'unavailable': (localirs_proxmox_storage_host_data.unavailable | default([])) + (localirs_proxmox_controller_unavailable | default([]))" in SLOW_SWEEP_TEXT, "slow_sweep.yml missing proxmox controller unavailable evidence wiring")
 
     require("reboot marker check failed" in ROLE_TEXTS["reboot_required"], "reboot_required missing fixed Debian marker failure reason")
     require("dict2items" in ROLE_TEXTS["zpool_health"], "zpool_health missing mapping normalization for zpool pools")
@@ -87,6 +121,8 @@ def main() -> None:
     require("start_new_session=True" in HELPER_TEXTS["image_stale"], "image_stale helper missing isolated process-group timeout handling")
     require("signal.SIGKILL" in HELPER_TEXTS["image_stale"], "image_stale helper missing forced timeout termination")
     require("if not isinstance(payload, dict):" in HELPER_TEXTS["image_stale"], "image_stale helper missing top-level payload shape validation")
+    require("normalize_timeout_seconds" in HELPER_TEXTS["image_stale"], "image_stale helper missing timeout normalization")
+    require("MAX_TIMEOUT_SECONDS = 300" in HELPER_TEXTS["image_stale"], "image_stale helper missing the 300-second timeout clamp")
     require("image stale controller processing failed" in ROLE_TEXTS["image_stale"], "image_stale missing controller failure reason")
     require("image inventory unavailable" in HELPER_TEXTS["image_cve"], "image_cve missing inventory passthrough reason")
     require("trivy image payload exceeded 2000 vulnerabilities" in HELPER_TEXTS["image_cve"], "image_cve helper missing payload cap reason")
@@ -94,11 +130,17 @@ def main() -> None:
     require("start_new_session=True" in HELPER_TEXTS["image_cve"], "image_cve helper missing isolated process-group timeout handling")
     require("signal.SIGKILL" in HELPER_TEXTS["image_cve"], "image_cve helper missing forced timeout termination")
     require("if not isinstance(payload, dict):" in HELPER_TEXTS["image_cve"], "image_cve helper missing top-level payload shape validation")
+    require("normalize_timeout_seconds" in HELPER_TEXTS["image_cve"], "image_cve helper missing timeout normalization")
+    require("MAX_TIMEOUT_SECONDS = 300" in HELPER_TEXTS["image_cve"], "image_cve helper missing the 300-second timeout clamp")
     require("image CVE controller processing failed" in ROLE_TEXTS["image_cve"], "image_cve missing controller failure reason")
+    clamped_timeout = "[300, [1, (localirs_image_tool_timeout_seconds | default(300) | int)] | max] | min"
+    require(clamped_timeout in ROLE_TEXTS["image_stale"], "image_stale role missing the timeout clamp before helper input")
+    require(clamped_timeout in ROLE_TEXTS["image_cve"], "image_cve role missing the timeout clamp before helper input")
     require("'architecture'" in ROLE_TEXTS["image_inventory"], "image_inventory missing architecture normalization")
     require("'variant'" in ROLE_TEXTS["image_inventory"], "image_inventory missing variant normalization")
     require("termhang" in HARNESS_TEXT, "fake tool harness missing SIGTERM-resistant timeout coverage")
     require("ghcr.io/example/array" in HARNESS_TEXT, "fake tool harness missing malformed top-level payload coverage")
+    require("normalize_timeout_seconds(301) != 300" in HARNESS_TEXT, "fake tool harness missing the >300 timeout clamp regression")
     require("localirs_proxmox_backup_by_host" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing backup output fact")
     require("localirs_proxmox_storage_by_host" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing storage output fact")
     require("localirs_proxmox_controller_unavailable" in ROLE_TEXTS["proxmox_slow"], "proxmox_slow missing controller unavailable fact")
@@ -153,6 +195,31 @@ def main() -> None:
     require("localirs_image_cve_by_host" in slow_text, "slow_sweep.yml missing image_cve join")
     require("LOCALIRS_SLOW_EOL_CACHE" in slow_text, "slow_sweep.yml missing EOL cache input")
     require("LOCALIRS_SLOW_EOL_PRODUCTS" in slow_text, "slow_sweep.yml missing EOL products input")
+
+    assembly_setup = assembly_items[0]
+    assembly_import = assembly_items[1]
+    assembly_assert = assembly_items[2]
+    require(isinstance(assembly_setup, dict) and assembly_setup.get("hosts") == "localhost", "slow_sweep_assembly_compat.yml must set up fixtures on localhost")
+    require(isinstance(assembly_import, dict) and assembly_import.get("import_playbook") == "../slow_sweep.yml", "slow_sweep_assembly_compat.yml must import slow_sweep.yml")
+    require(isinstance(assembly_assert, dict) and assembly_assert.get("hosts") == "localhost", "slow_sweep_assembly_compat.yml must assert results on localhost")
+    assembly_text = ASSEMBLY_PLAYBOOK.read_text()
+    require("unreachablebox" in assembly_text, "slow_sweep_assembly_compat.yml must assert the unreachable-host case")
+    require("proxmox storage node missing from inventory" in assembly_text, "slow_sweep_assembly_compat.yml must assert proxmox unknown-node evidence")
+    require("os lifecycle data unavailable" in assembly_text, "slow_sweep_assembly_compat.yml must assert the unusable EOL cache result")
+    require('localirs_slow_compat_expect_eol_available' in assembly_text, "slow_sweep_assembly_compat.yml must cover both EOL cache usability scenarios")
+
+    compat_children = ((assembly_inventory.get("all") or {}).get("children")) or {}
+    require(isinstance(compat_children, dict), "inventory-slow-compat.yml missing all.children")
+    for group_name in ("guests", "nodes", "standalone"):
+        require(group_name in compat_children, f"inventory-slow-compat.yml missing {group_name}")
+    require("unreachablebox" in (((compat_children.get("standalone") or {}).get("hosts")) or {}), "inventory-slow-compat.yml missing the unreachable compat host")
+
+    assembly_runner_text = ASSEMBLY_RUNNER.read_text()
+    require("ansible-playbook" in assembly_runner_text, "run-slow-assembly-compat.sh must invoke ansible-playbook")
+    require("inventory-slow-compat.yml" in assembly_runner_text, "run-slow-assembly-compat.sh must use inventory-slow-compat.yml")
+    require("slow_sweep_assembly_compat.yml" in assembly_runner_text, "run-slow-assembly-compat.sh must run the assembly compat playbook")
+    require("run_case true true" in assembly_runner_text, "run-slow-assembly-compat.sh missing the cache-usable scenario")
+    require("run_case false false" in assembly_runner_text, "run-slow-assembly-compat.sh missing the cache-unusable scenario")
 
     inventory = yaml.safe_load(INVENTORY.read_text())
     require(isinstance(inventory, dict), "inventory.yml did not parse as a mapping")

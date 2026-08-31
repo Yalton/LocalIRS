@@ -28,7 +28,7 @@
         content: "{{ {
           'auth_file': (localirs_image_registry_auth_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_REGISTRY_AUTH_FILE'), true)),
           'ca_file': (localirs_image_registry_ca_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_REGISTRY_CA_FILE') | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_CA_FILE'), true), true)),
-          'timeout_seconds': (localirs_image_tool_timeout_seconds | default(300)),
+          'timeout_seconds': ([300, [1, (localirs_image_tool_timeout_seconds | default(300) | int)] | max] | min),
           'hosts': localirs_image_cve_input_hosts
         } | to_json }}"
         dest: "{{ localirs_image_cve_input_file.path }}"

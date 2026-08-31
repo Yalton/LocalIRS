@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"localirs/internal/finding"
 	"gopkg.in/yaml.v3"
+	"localirs/internal/finding"
 )
 
 // TestTheCommittedFixtureSatisfiesTheContract is the gate the fast sweep

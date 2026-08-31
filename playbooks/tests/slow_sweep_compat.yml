@@ -22,14 +22,15 @@
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-security-updates-apt-test
+    tool_dir: "{{ fixture_dir }}/bin"
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate fake apt output
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -44,7 +45,7 @@
               printf '%s\n' 'Listing...'
               printf '%s\n' 'openssl/stable-security 3.0.17 amd64 [upgradable from: 3.0.16]'
               printf '%s\n' 'bash/stable-updates 5.2 amd64 [upgradable from: 5.1]'
-            dest: "{{ fixture_dir }}/apt"
+            dest: "{{ tool_dir }}/apt"
             mode: "0700"
 
         - name: Run security_updates against apt fixture output
@@ -66,20 +67,63 @@
             path: "{{ fixture_dir }}"
             state: absent
 
+- name: Verify security_updates hides apt query stderr
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-security-updates-apt-failure-test
+    tool_dir: "{{ fixture_dir }}/bin"
+  environment:
+    PATH: "{{ tool_dir }}"
+  tasks:
+    - name: Isolate failing apt output
+      block:
+        - name: Create the fixture tool directory
+          ansible.builtin.file:
+            path: "{{ tool_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a fake apt command that leaks stderr
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              printf '%s\n' 'secret-token-on-stderr' >&2
+              exit 7
+            dest: "{{ tool_dir }}/apt"
+            mode: "0700"
+
+        - name: Run security_updates against failing apt output
+          ansible.builtin.include_role:
+            name: security_updates
+
+        - name: Assert the apt failure reason is fixed
+          ansible.builtin.assert:
+            that:
+              - localirs_check_security_updates.status == "unavailable"
+              - localirs_check_security_updates.reason == "apt security query failed"
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent
+
 - name: Verify security_updates accepts dnf security output
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-security-updates-dnf-test
+    tool_dir: "{{ fixture_dir }}/bin"
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate fake dnf output
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -93,7 +137,7 @@
               fi
               printf '%s\n' 'FEDORA-2026-0001 Important/Sec. openssl-3.0.17-1.fc40.x86_64'
               printf '%s\n' 'FEDORA-2026-0002 Moderate/Sec. sudo-1.9.15-1.fc40.x86_64'
-            dest: "{{ fixture_dir }}/dnf"
+            dest: "{{ tool_dir }}/dnf"
             mode: "0700"
 
         - name: Run security_updates against dnf fixture output
@@ -122,14 +166,15 @@
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-reboot-required-present-test
+    tool_dir: "{{ fixture_dir }}/bin"
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate the reboot marker fixture
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -138,7 +183,7 @@
             content: |
               #!/bin/sh
               exit 0
-            dest: "{{ fixture_dir }}/apt"
+            dest: "{{ tool_dir }}/apt"
             mode: "0700"
 
         - name: Create a reboot marker file
@@ -173,14 +218,15 @@
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-reboot-required-absent-test
+    tool_dir: "{{ fixture_dir }}/bin"
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate the missing marker fixture
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -189,7 +235,7 @@
             content: |
               #!/bin/sh
               exit 0
-            dest: "{{ fixture_dir }}/apt"
+            dest: "{{ tool_dir }}/apt"
             mode: "0700"
 
         - name: Run reboot_required with no marker file
@@ -211,20 +257,78 @@
             path: "{{ fixture_dir }}"
             state: absent
 
+- name: Verify reboot_required treats a failed Debian marker probe as unavailable
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-reboot-required-failure-test
+    tool_dir: "{{ fixture_dir }}/bin"
+    locked_dir: "{{ fixture_dir }}/locked"
+  environment:
+    PATH: "{{ tool_dir }}"
+  tasks:
+    - name: Isolate the failed marker fixture
+      block:
+        - name: Create the fixture tool directory
+          ansible.builtin.file:
+            path: "{{ tool_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a fake apt command
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              exit 0
+            dest: "{{ tool_dir }}/apt"
+            mode: "0700"
+
+        - name: Create an unreadable parent directory
+          ansible.builtin.file:
+            path: "{{ locked_dir }}"
+            state: directory
+            mode: "0000"
+
+        - name: Run reboot_required with an unreadable marker path
+          ansible.builtin.include_role:
+            name: reboot_required
+          vars:
+            localirs_reboot_required_marker_path: "{{ locked_dir }}/reboot-required"
+
+        - name: Assert marker probe failure becomes unavailable
+          ansible.builtin.assert:
+            that:
+              - localirs_check_reboot_required.status == "unavailable"
+              - localirs_check_reboot_required.reason == "reboot marker check failed"
+      always:
+        - name: Restore directory permissions for cleanup
+          ansible.builtin.file:
+            path: "{{ locked_dir }}"
+            mode: "0700"
+          failed_when: false
+
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent
+          failed_when: false
+
 - name: Verify image_inventory normalizes Docker references and digests
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-image-inventory-test
+    tool_dir: "{{ fixture_dir }}/bin"
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate fake Docker commands
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -245,7 +349,7 @@
               fi
               printf '%s\n' 'docker received unexpected arguments' >&2
               exit 1
-            dest: "{{ fixture_dir }}/docker"
+            dest: "{{ tool_dir }}/docker"
             mode: "0700"
 
         - name: Run image_inventory against Docker fixtures
@@ -272,14 +376,15 @@
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-image-inventory-missing-docker-test
+    tool_dir: "{{ fixture_dir }}/bin"
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate an empty tool path
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -299,21 +404,68 @@
             path: "{{ fixture_dir }}"
             state: absent
 
+- name: Verify image_inventory hides Docker probe stderr
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-image-inventory-probe-failure-test
+    tool_dir: "{{ fixture_dir }}/bin"
+  environment:
+    PATH: "{{ tool_dir }}"
+  tasks:
+    - name: Isolate a failing Docker probe
+      block:
+        - name: Create the fixture tool directory
+          ansible.builtin.file:
+            path: "{{ tool_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a fake docker command that leaks stderr
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              if [ "$1" = "info" ]; then
+                printf '%s\n' 'docker-password-on-stderr' >&2
+                exit 1
+              fi
+              printf '%s\n' 'docker received unexpected arguments' >&2
+              exit 1
+            dest: "{{ tool_dir }}/docker"
+            mode: "0700"
+
+        - name: Run image_inventory against the failing probe
+          ansible.builtin.include_role:
+            name: image_inventory
+
+        - name: Assert the Docker probe failure reason is fixed
+          ansible.builtin.assert:
+            that:
+              - localirs_image_inventory.status == "unavailable"
+              - localirs_image_inventory.reason == "docker daemon probe failed"
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent
+
 - name: Verify zpool_health skips hosts without the inventory flag
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-zpool-health-disabled-test
+    tool_dir: "{{ fixture_dir }}/bin"
     localirs_zpool_health: false
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate a zpool trap command
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -323,7 +475,7 @@
               #!/bin/sh
               printf '%s\n' 'zpool should not have been called' >&2
               exit 1
-            dest: "{{ fixture_dir }}/zpool"
+            dest: "{{ tool_dir }}/zpool"
             mode: "0700"
 
         - name: Run zpool_health with the flag disabled
@@ -348,15 +500,16 @@
   gather_facts: false
   vars:
     fixture_dir: /tmp/localirs-zpool-health-test
+    tool_dir: "{{ fixture_dir }}/bin"
     localirs_zpool_health: true
   environment:
-    PATH: "{{ fixture_dir }}:/bin"
+    PATH: "{{ tool_dir }}"
   tasks:
     - name: Isolate fake zpool JSON output
       block:
-        - name: Create the fixture directory
+        - name: Create the fixture tool directory
           ansible.builtin.file:
-            path: "{{ fixture_dir }}"
+            path: "{{ tool_dir }}"
             state: directory
             mode: "0700"
 
@@ -368,8 +521,8 @@
                 printf '%s\n' 'zpool received unexpected arguments' >&2
                 exit 1
               fi
-              printf '%s\n' '[{"pool":"tank","state":"DEGRADED","scan":"scrub repaired 0B in 00:10:00 with 3 errors on Sat Aug 29 03:45:11 2026"}]'
-            dest: "{{ fixture_dir }}/zpool"
+              printf '%s\n' '{"pools":{"tank":{"name":"tank","state":"DEGRADED","scan":{"function":"scrub","state":"finished","errors":3}}}}'
+            dest: "{{ tool_dir }}/zpool"
             mode: "0700"
 
         - name: Run zpool_health against JSON fixture output
@@ -385,6 +538,49 @@
               - localirs_check_zpool_health.data.pools[0].pool == "tank"
               - localirs_check_zpool_health.data.pools[0].health == "DEGRADED"
               - localirs_check_zpool_health.data.pools[0].scrub_errors == 3
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent
+
+- name: Verify zpool_health hides zpool stderr
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-zpool-health-failure-test
+    tool_dir: "{{ fixture_dir }}/bin"
+    localirs_zpool_health: true
+  environment:
+    PATH: "{{ tool_dir }}"
+  tasks:
+    - name: Isolate a failing zpool command
+      block:
+        - name: Create the fixture tool directory
+          ansible.builtin.file:
+            path: "{{ tool_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a fake zpool command that leaks stderr
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              printf '%s\n' 'sensitive-zpool-stderr' >&2
+              exit 4
+            dest: "{{ tool_dir }}/zpool"
+            mode: "0700"
+
+        - name: Run zpool_health against the failing command
+          ansible.builtin.include_role:
+            name: zpool_health
+
+        - name: Assert the zpool failure reason is fixed
+          ansible.builtin.assert:
+            that:
+              - localirs_check_zpool_health.status == "unavailable"
+              - localirs_check_zpool_health.reason == "zpool status failed"
       always:
         - name: Remove the fixture directory
           ansible.builtin.file:

@@ -5,17 +5,12 @@
     localirs_image_inventory_entries: []
     localirs_image_inventory_missing_digests: []
 
-- name: Probe Docker daemon availability
+- name: Detect Docker CLI availability
   ansible.builtin.command:
-    argv: [docker, info]
-  register: localirs_docker_info
+    argv: [/bin/sh, -c, "command -v docker >/dev/null 2>&1"]
+  register: localirs_docker_has_cli
   changed_when: false
   failed_when: false
-
-- name: Normalize Docker probe failure text
-  ansible.builtin.set_fact:
-    localirs_docker_failure_reason: "{{ (localirs_docker_info.stderr | default('') | trim) or (localirs_docker_info.msg | default('') | trim) or (localirs_docker_info.module_stderr | default('') | trim) or 'docker info failed' }}"
-  when: (localirs_docker_info.rc | default(1)) != 0
 
 - name: Report image inventory as not applicable when Docker is absent
   ansible.builtin.set_fact:
@@ -24,18 +19,25 @@
       data:
         applicable: false
         images: []
-  when: >-
-    (localirs_docker_info.rc | default(1)) != 0
-    and (localirs_docker_failure_reason | default('') is search('No such file or directory|not found'))
+  when: (localirs_docker_has_cli.rc | default(1)) != 0
+
+- name: Probe Docker daemon availability
+  ansible.builtin.command:
+    argv: [docker, info]
+  register: localirs_docker_info
+  changed_when: false
+  failed_when: false
+  when: (localirs_docker_has_cli.rc | default(1)) == 0
 
 - name: Report image inventory as unavailable when Docker probe failed
   ansible.builtin.set_fact:
     localirs_image_inventory:
       status: unavailable
-      reason: "{{ localirs_docker_failure_reason }}"
+      reason: "docker daemon probe failed"
   when: >-
+    (localirs_docker_has_cli.rc | default(1)) == 0
+    and
     (localirs_docker_info.rc | default(1)) != 0
-    and not (localirs_docker_failure_reason | default('') is search('No such file or directory|not found'))
 
 - name: List referenced Docker images
   ansible.builtin.command:
@@ -49,7 +51,7 @@
   ansible.builtin.set_fact:
     localirs_image_inventory:
       status: unavailable
-      reason: "{{ (localirs_docker_ps.stderr | default('') | trim) or (localirs_docker_ps.msg | default('') | trim) or 'docker ps failed' }}"
+      reason: "docker image listing failed"
   when: >-
     (localirs_docker_info.rc | default(1)) == 0
     and (localirs_docker_ps.rc | default(1)) != 0
@@ -89,7 +91,7 @@
   ansible.builtin.set_fact:
     localirs_image_inventory:
       status: unavailable
-      reason: "{{ ((localirs_docker_image_inspects.results | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | map(attribute='stderr') | list | first) | default('') | trim) or ((localirs_docker_image_inspects.results | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | map(attribute='msg') | list | first) | default('') | trim) or 'docker image inspect failed' }}"
+      reason: "docker image inspect failed"
   when: >-
     (localirs_docker_info.rc | default(1)) == 0
     and (localirs_docker_ps.rc | default(1)) == 0

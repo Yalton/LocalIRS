@@ -48,7 +48,7 @@
   ansible.builtin.set_fact:
     localirs_check_security_updates:
       status: unavailable
-      reason: "{{ (localirs_apt_security_updates.stderr | default('') | trim) or (localirs_apt_security_updates.msg | default('') | trim) or 'apt security query failed' }}"
+      reason: "apt security query failed"
   when: >-
     (localirs_security_has_apt.rc | default(1)) == 0
     and (localirs_apt_security_updates.rc | default(1)) != 0
@@ -57,7 +57,7 @@
   ansible.builtin.set_fact:
     localirs_check_security_updates:
       status: unavailable
-      reason: "{{ (localirs_dnf_security_updates.stderr | default('') | trim) or (localirs_dnf_security_updates.msg | default('') | trim) or 'dnf security query failed' }}"
+      reason: "dnf security query failed"
   when: >-
     (localirs_security_has_apt.rc | default(1)) != 0
     and (localirs_security_has_dnf.rc | default(1)) == 0

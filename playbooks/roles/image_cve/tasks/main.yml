@@ -33,6 +33,7 @@
         } | to_json }}"
         dest: "{{ localirs_image_cve_input_file.path }}"
         mode: "0600"
+      no_log: true
 
     - name: Execute the image_cve helper
       ansible.builtin.command:
@@ -43,6 +44,7 @@
       register: localirs_image_cve_helper
       changed_when: false
       failed_when: false
+      no_log: true
 
     - name: Report image_cve unavailable when the helper failed
       ansible.builtin.set_fact:

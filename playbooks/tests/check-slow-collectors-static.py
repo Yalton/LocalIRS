@@ -47,6 +47,21 @@ def find_named_task(tasks: object, name: str) -> dict[str, object] | None:
     return None
 
 
+def find_named_task_recursive(tasks: object, name: str) -> dict[str, object] | None:
+    if not isinstance(tasks, list):
+        return None
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        if task.get("name") == name:
+            return task
+        for child_key in ("block", "rescue", "always"):
+            nested = find_named_task_recursive(task.get(child_key), name)
+            if nested is not None:
+                return nested
+    return None
+
+
 def fail(message: str) -> None:
     print(message, file=sys.stderr)
     raise SystemExit(1)
@@ -73,6 +88,25 @@ def main() -> None:
     for role_name in ("image_stale", "image_cve", "proxmox_slow"):
         tasks = yaml.safe_load(ROLE_TEXTS[role_name])
         require(isinstance(tasks, list) and tasks, f"{role_name} tasks did not parse as a task list")
+
+    protected_image_tasks = {
+        "image_stale": (
+            "Write the image_stale controller input file",
+            "Execute the image_stale helper",
+        ),
+        "image_cve": (
+            "Write the image_cve controller input file",
+            "Execute the image_cve helper",
+        ),
+    }
+    for role_name, task_names in protected_image_tasks.items():
+        tasks = yaml.safe_load(ROLE_TEXTS[role_name])
+        for task_name in task_names:
+            task = find_named_task_recursive(tasks, task_name)
+            require(
+                isinstance(task, dict) and task.get("no_log") is True,
+                f"{role_name} task {task_name!r} must set no_log: true",
+            )
 
     for idx, play in enumerate(plays, start=1):
         env = play.get("environment", {})

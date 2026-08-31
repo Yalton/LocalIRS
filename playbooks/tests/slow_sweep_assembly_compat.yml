@@ -185,8 +185,8 @@
           - (localirs_slow_compat_payload.hosts.keys() | list | sort) == localirs_slow_compat_expected_hosts
           - not localirs_slow_compat_payload.hosts.unreachablebox.reachable
           - localirs_slow_compat_payload.hosts.unreachablebox.checks == {}
-          - not localirs_slow_compat_payload.hosts.pi-one.checks.proxmox_backup_stale.data.applicable
-          - not localirs_slow_compat_payload.hosts.pi-one.checks.proxmox_storage.data.applicable
+          - not localirs_slow_compat_payload.hosts['pi-one'].checks.proxmox_backup_stale.data.applicable
+          - not localirs_slow_compat_payload.hosts['pi-one'].checks.proxmox_storage.data.applicable
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.zpool_health.data.applicable
           - localirs_slow_compat_payload.hosts.flowController.checks.reboot_required.status == "unavailable"
           - localirs_slow_compat_payload.hosts.flowController.checks.reboot_required.reason == "reboot marker check failed"

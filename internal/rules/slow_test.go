@@ -188,20 +188,42 @@ func TestEvaluateSlowBackupStalenessUsesStrictlyGreaterThanWindow(t *testing.T) 
 }
 
 func TestEvaluateSlowZpoolHealthRequiresExactOnline(t *testing.T) {
-	hostID := uuid.MustParse("11000000-0000-0000-0000-000000000004")
+	tests := []struct {
+		name         string
+		health       string
+		wantCritical bool
+	}{
+		{name: "exact ONLINE is healthy", health: "ONLINE"},
+		{name: "leading whitespace is critical", health: " ONLINE", wantCritical: true},
+		{name: "trailing whitespace is critical", health: "ONLINE ", wantCritical: true},
+	}
 
-	batch := EvaluateSlow(slowInput(
-		slowCollectedAt,
-		reachableHost(hostID, "zfslowerbox", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckZpoolHealth, check(finding.StatusOK, `{"applicable":true,"pools":[{"pool":"tank-lowercase","health":"online","scrub_errors":0}]}`, ""),
-		)),
-	))
+	for index, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hostID := uuid.MustParse(fmt.Sprintf("11000000-0000-0000-0000-%012d", index+4))
+			raw := fmt.Sprintf(`{"applicable":true,"pools":[{"pool":"tank","health":%q,"scrub_errors":0}]}`, tc.health)
+			batch := EvaluateSlow(slowInput(
+				slowCollectedAt,
+				reachableHost(hostID, "zfslowerbox", withSlowChecks(
+					healthySlowChecks("debian", "12", "2028-06-10"),
+					finding.CheckZpoolHealth, check(finding.StatusOK, raw, ""),
+				)),
+			))
 
-	assertSlowObservations(t, batch, []expectedSlowObservation{
-		{hostID: hostID, check: finding.CheckZpoolHealth, subject: "tank-lowercase", severity: finding.SeverityCritical, evidence: `{"pool":"tank-lowercase","health":"online","scrub_errors":0}`},
-	})
-	assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
+			var want []expectedSlowObservation
+			if tc.wantCritical {
+				want = []expectedSlowObservation{{
+					hostID:   hostID,
+					check:    finding.CheckZpoolHealth,
+					subject:  "tank",
+					severity: finding.SeverityCritical,
+					evidence: fmt.Sprintf(`{"pool":"tank","health":%q,"scrub_errors":0}`, tc.health),
+				}}
+			}
+			assertSlowObservations(t, batch, want)
+			assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
+		})
+	}
 }
 
 func TestEvaluateSlowMalformedBlindSpotsAndApplicability(t *testing.T) {

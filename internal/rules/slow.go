@@ -805,11 +805,12 @@ func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, erro
 	data := zpoolData{Applicable: true, Pools: make([]poolHealth, 0, len(*payload.Pools))}
 	for _, item := range *payload.Pools {
 		pool := strings.TrimSpace(item.Pool)
-		health := strings.TrimSpace(item.Health)
+		health := item.Health
+		normalizedHealth := strings.TrimSpace(health)
 		if pool == "" {
 			return slowCheckResult{}, fmt.Errorf("zpool pool must not be empty")
 		}
-		if health == "" {
+		if normalizedHealth == "" {
 			return slowCheckResult{}, fmt.Errorf("zpool %q health must not be empty", pool)
 		}
 		if item.ScrubErrors == nil || *item.ScrubErrors < 0 {

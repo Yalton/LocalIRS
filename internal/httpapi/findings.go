@@ -82,7 +82,10 @@ func (h *handler) operatorAuthorized(w http.ResponseWriter, r *http.Request) boo
 }
 
 func (h *handler) handleFindingsList(w http.ResponseWriter, r *http.Request) {
-	if !h.operatorAuthorized(w, r) {
+	header := r.Header.Get("Authorization")
+	if !h.deps.Auth.ValidAuthorizationHeader(header) &&
+		(h.deps.ReaderAuth == nil || !h.deps.ReaderAuth.ValidAuthorizationHeader(header)) {
+		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 	if h.deps.Findings == nil {

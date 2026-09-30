@@ -95,9 +95,18 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	if err != nil {
 		return nil, Services{}, err
 	}
+	var reader *auth.Validator
+	if cfg.ReadToken != "" {
+		v, err := auth.New(cfg.ReadToken)
+		if err != nil {
+			return nil, Services{}, err
+		}
+		reader = &v
+	}
 
 	handler := httpapi.NewHandler(httpapi.Dependencies{
 		Auth:           validator,
+		ReaderAuth:     reader,
 		Sweeps:         sweepsSvc,
 		Findings:       store,
 		Deliverer:      syncSvc,

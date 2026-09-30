@@ -22,9 +22,10 @@ const maxWebhookBytes int64 = 64 * 1024
 type Dependencies struct {
 	// Auth is reserved for operator-facing routes. It is deliberately separate
 	// from the Paimon webhook credential and is not used by /healthz.
-	Auth     auth.Validator
-	Sweeps   *sweep.Service
-	Findings finding.Repository
+	Auth       auth.Validator
+	ReaderAuth *auth.Validator // accepted only by GET /api/v1/findings
+	Sweeps     *sweep.Service
+	Findings   finding.Repository
 	// Deliverer is the ordered synchronization path used in production. The
 	// direct Sweeps fallback keeps this handler usable by phase-1a callers and
 	// tests that do not need Paimon-wide recovery.

@@ -35,6 +35,22 @@ func TestLoadConfigAppliesDefaults(t *testing.T) {
 	}
 }
 
+func TestReadTokenMustDifferFromOperatorToken(t *testing.T) {
+	pairs := minimalEnv()
+	pairs["LOCALIRS_READ_TOKEN"] = pairs["LOCALIRS_AUTH_TOKEN"]
+	if _, err := LoadConfigFrom(env(pairs)); err == nil {
+		t.Fatal("same reader and operator token accepted")
+	}
+	pairs["LOCALIRS_READ_TOKEN"] = "reader-token"
+	cfg, err := LoadConfigFrom(env(pairs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ReadToken != "reader-token" {
+		t.Fatalf("ReadToken = %q", cfg.ReadToken)
+	}
+}
+
 func TestLoadConfigRequiresEveryMandatoryVariable(t *testing.T) {
 	for _, missing := range []string{
 		"LOCALIRS_DATABASE_URL",

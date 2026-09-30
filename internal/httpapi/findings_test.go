@@ -91,6 +91,40 @@ func TestFindingsRequireTheOperatorBearerToken(t *testing.T) {
 	}
 }
 
+func TestReaderTokenCanListButCannotMutateFindings(t *testing.T) {
+	repo := &fakeFindingRepository{}
+	operator, err := auth.New("operator-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := auth.New("reader-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(Dependencies{Auth: operator, ReaderAuth: &reader, Findings: repo})
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/api/v1/findings", http.StatusOK},
+		{http.MethodPost, "/api/v1/findings/finding-1/ack", http.StatusUnauthorized},
+		{http.MethodPost, "/api/v1/findings/finding-1/suppress", http.StatusUnauthorized},
+		{http.MethodPost, "/api/v1/suppressions", http.StatusUnauthorized},
+		{http.MethodDelete, "/api/v1/suppressions/" + uuid.NewString(), http.StatusUnauthorized},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer reader-token")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s %s: %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+	if repo.ackID != "" || repo.suppressID != "" || repo.deletedSuppression != uuid.Nil || repo.createdSuppression != (finding.SuppressionInput{}) {
+		t.Fatal("reader mutated finding state")
+	}
+}
+
 func TestFindingsListPassesFiltersAndReturnsOperatorFields(t *testing.T) {
 	item := finding.Finding{
 		FindingID: "finding-1", HostID: uuid.New(), HostName: "serviceStore",

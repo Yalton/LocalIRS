@@ -1,4 +1,6 @@
 ---
+# Immutable squashfs snap mounts report 100% used by design; exclude them
+# from pressure checks while retaining their writable parent filesystems.
 # Block usage and inode usage are separate exhaustion modes with the same
 # consequence, and a filesystem can hit either one alone -- a host can be full
 # of tiny files with plenty of free bytes, or vice versa -- so both are
@@ -13,7 +15,7 @@
 # every nested entry -- confirmed by running both forms and diffing shape.
 - name: Collect block usage
   ansible.builtin.command:
-    argv: [findmnt, -J, -l, -o, "TARGET,USE%"]
+    argv: [findmnt, -J, -l, -o, "TARGET,FSTYPE,USE%"]
   register: localirs_findmnt
   changed_when: false
   failed_when: false
@@ -117,7 +119,7 @@
       }] }}"
   loop: >-
     {{
-      ((localirs_findmnt.stdout | from_json).filesystems)
+      ((localirs_findmnt.stdout | from_json).filesystems | rejectattr('fstype', 'equalto', 'squashfs') | list)
       if ((localirs_findmnt.rc | default(1)) == 0 and (localirs_df_inodes.rc | default(1)) == 0)
       else []
     }}

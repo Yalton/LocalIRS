@@ -20,11 +20,11 @@
           ansible.builtin.copy:
             content: |
               #!/bin/sh
-              if [ "$#" -ne 4 ] || [ "$1" != "-J" ] || [ "$2" != "-l" ] || [ "$3" != "-o" ] || [ "$4" != "TARGET,USE%" ]; then
+              if [ "$#" -ne 4 ] || [ "$1" != "-J" ] || [ "$2" != "-l" ] || [ "$3" != "-o" ] || [ "$4" != "TARGET,FSTYPE,USE%" ]; then
                 printf '%s\n' 'findmnt received an incorrectly split output list' >&2
                 exit 1
               fi
-              printf '%s\n' '{"filesystems":[{"target":"/","use%":"42%"}]}'
+              printf '%s\n' '{"filesystems":[{"target":"/","fstype":"ext4","use%":"42%"},{"target":"/snap/core20/1","fstype":"squashfs","use%":"100%"}]}'
             dest: "{{ fixture_dir }}/findmnt"
             mode: "0700"
 
@@ -36,7 +36,7 @@
                 printf '%s\n' 'df: ipcent: No such file or directory' >&2
                 exit 1
               fi
-              printf 'Mounted on IUse%%\n/ 7%%\n'
+              printf 'Mounted on IUse%%\n/ 7%%\n/snap/core20/1 100%%\n'
             dest: "{{ fixture_dir }}/df"
             mode: "0700"
 

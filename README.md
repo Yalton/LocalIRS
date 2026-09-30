@@ -409,10 +409,17 @@ The protected controller file is `/etc/localirs/slow.env`. The wrapper rejects
 the run unless the file exists, is readable by the current Paimon/collector
 service account, is owned by that same account, and has no group or other
 permission bits set. In practice that means an owner-only mode such as `0400`
-or `0600`; the repo tests pin `0600`. The required variable names are:
+or `0600`; tests pin `0600`. The required names are:
 
 - `LOCALIRS_SLOW_EOL_CACHE`
 - `LOCALIRS_SLOW_EOL_PRODUCTS`
+
+These are the only required slow sweep settings. The following settings are
+optional. Without Proxmox API access, VM backup and node storage metadata are
+reported as unavailable while host-local Ansible checks still run. Registry
+authentication is optional for publicly accessible images; scans requiring
+private registry access may be unavailable without it.
+
 - `LOCALIRS_SLOW_PROXMOX_API_URL`
 - `LOCALIRS_SLOW_PROXMOX_TOKEN_ID`
 - `LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET`

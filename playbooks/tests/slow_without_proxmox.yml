@@ -1,0 +1,29 @@
+---
+- name: Verify slow sweep omits Proxmox API access when unconfigured
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Add a guest fixture
+      ansible.builtin.add_host:
+        name: guest_fixture
+        groups: guests
+        localirs_vmid: 101
+
+    - name: Add a node fixture
+      ansible.builtin.add_host:
+        name: node_fixture
+        groups: nodes
+
+    - name: Run Proxmox enrichment boundary
+      ansible.builtin.include_role:
+        name: proxmox_slow
+
+    - name: Verify no hypervisor metadata was claimed
+      ansible.builtin.assert:
+        that:
+          - not (localirs_proxmox_configured | bool)
+          - localirs_proxmox_backup_by_host.guest_fixture.status == 'unavailable'
+          - localirs_proxmox_storage_by_host.node_fixture.status == 'unavailable'
+          - localirs_proxmox_backup_by_host.guest_fixture.reason == 'Proxmox API access not configured'
+          - localirs_proxmox_storage_by_host.node_fixture.reason == 'Proxmox API access not configured'

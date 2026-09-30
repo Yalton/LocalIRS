@@ -67,11 +67,6 @@ load_slow_env() {
 
     require_slow_var LOCALIRS_SLOW_EOL_CACHE
     require_slow_var LOCALIRS_SLOW_EOL_PRODUCTS
-    require_slow_var LOCALIRS_SLOW_PROXMOX_API_URL
-    require_slow_var LOCALIRS_SLOW_PROXMOX_TOKEN_ID
-    require_slow_var LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET
-    require_slow_var LOCALIRS_SLOW_PROXMOX_CA_FILE
-    require_slow_var LOCALIRS_SLOW_REGISTRY_AUTH_FILE
 }
 
 refresh_slow_eol_cache() {

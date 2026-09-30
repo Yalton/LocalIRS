@@ -393,7 +393,8 @@ run_wrapper_tests() {
     payload_file="$wrapper_dir/payload.json"
     stdout_file="$wrapper_dir/stdout.txt"
     stderr_file="$wrapper_dir/stderr.txt"
-    env_file="$wrapper_dir/slow.env"
+  env_file="$wrapper_dir/slow.env"
+  ansible_only_env="$wrapper_dir/slow-ansible-only.env"
     insecure_env="$wrapper_dir/slow-insecure.env"
     expected_hosts="serviceStore flowController databox mediabox securityMonitoring truenas botbox gameServers webBox mlbox ansibleBox LLCBox"
     expected_host_count=12
@@ -412,7 +413,12 @@ LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET=deployment-secret
 LOCALIRS_SLOW_PROXMOX_CA_FILE=/etc/ssl/certs/ca-certificates.crt
 LOCALIRS_SLOW_REGISTRY_AUTH_FILE=/etc/localirs/containers-auth.json
 EOF
-    chmod 600 "$env_file"
+  chmod 600 "$env_file"
+  cat <<EOF > "$ansible_only_env"
+LOCALIRS_SLOW_EOL_CACHE=$wrapper_dir/eol-cache.json
+LOCALIRS_SLOW_EOL_PRODUCTS=$wrapper_dir/eol-products.yml
+EOF
+  chmod 600 "$ansible_only_env"
     cp "$env_file" "$insecure_env"
     chmod 644 "$insecure_env"
 
@@ -476,9 +482,22 @@ EOF
     assert_contains "$ansible_args" '^localirs_os_eol_cache_usable=true$' "slow sweep did not mark a usable EOL cache"
     assert_contains "$ansible_args" "slow_sweep.yml" "slow sweep did not target slow_sweep.yml"
     assert_not_contains "$ansible_args" "LOCALIRS_SLOW_" "slow sweep leaked controller env names into ansible arguments"
-    assert_not_contains "$ansible_args" "deployment-secret" "slow sweep leaked a controller secret into ansible arguments"
+  assert_not_contains "$ansible_args" "deployment-secret" "slow sweep leaked a controller secret into ansible arguments"
 
-    : > "$log_file"
+  : > "$log_file"
+  PATH="$bin_dir:$PATH" \
+    LOCALIRS_TEST_LOG="$log_file" \
+    LOCALIRS_TEST_ARGS="$ansible_args" \
+    LOCALIRS_TEST_PAYLOAD="$payload_file" \
+    LOCALIRS_SLOW_ENV_FILE="$ansible_only_env" \
+    LOCALIRS_UPDATE_EOL_CACHE_BIN="$helper_path" \
+    "$run_sweep" slow >"$wrapper_dir/ansible-only.stdout" 2>"$stderr_file"
+  assert_line_count "$log_file" 2 "Ansible-only slow sweep should invoke helper and ansible-playbook"
+  if ! cmp -s "$payload_file" "$wrapper_dir/ansible-only.stdout"; then
+    fail "Ansible-only slow sweep stdout did not match payload"
+  fi
+
+  : > "$log_file"
     PATH="$bin_dir:$PATH" \
         LOCALIRS_TEST_LOG="$log_file" \
         LOCALIRS_TEST_ARGS="$ansible_args" \

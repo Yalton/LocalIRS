@@ -15,6 +15,7 @@ type Config struct {
 	HTTPAddr      string
 	DatabaseURL   string
 	AuthToken     string
+	ReadToken     string
 	PaimonBaseURL string
 	PaimonToken   string
 	// PaimonWebhookURL is where Paimon should POST dataset.discovered
@@ -66,6 +67,10 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 	authToken, err := required("LOCALIRS_AUTH_TOKEN")
 	if err != nil {
 		return Config{}, err
+	}
+	readToken := strings.TrimSpace(getenv("LOCALIRS_READ_TOKEN"))
+	if readToken != "" && readToken == authToken {
+		return Config{}, fmt.Errorf("LOCALIRS_READ_TOKEN must differ from LOCALIRS_AUTH_TOKEN")
 	}
 	paimonBaseURL, err := required("LOCALIRS_PAIMON_BASE_URL")
 	if err != nil {
@@ -123,6 +128,7 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		HTTPAddr:               httpAddr,
 		DatabaseURL:            databaseURL,
 		AuthToken:              authToken,
+		ReadToken:              readToken,
 		PaimonBaseURL:          strings.TrimRight(paimonBaseURL, "/"),
 		PaimonToken:            paimonToken,
 		PaimonWebhookURL:       paimonWebhookURL,

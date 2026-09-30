@@ -262,6 +262,11 @@ and withholds coverage, so the next sweep cannot falsely resolve the old
 issue. Findings retain the exact Paimon `dataset_id` and extracted JSON
 evidence. The authenticated operator API is:
 
+Set `LOCALIRS_READ_TOKEN` to a separate secret to let a client list findings
+without granting the operator's acknowledgment or suppression permissions.
+The reader token is accepted only by `GET /api/v1/findings`; leave it unset
+to disable read-only access. `/healthz` remains unauthenticated.
+
 ```text
 GET  /api/v1/findings?host=&check=&status=&severity=
 POST /api/v1/findings/{id}/ack       {"note":"..."}

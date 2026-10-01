@@ -195,6 +195,7 @@
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_stale.data.applicable
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_cve.data.applicable
           - localirs_slow_compat_payload.hosts.truenas.checks.zpool_health.data.applicable
+          - hostvars['openbsd_compat']['localirs_connection_probe'].rc == 0
           - localirs_slow_compat_payload.hosts.openbsd_compat.checks.os_eol.status == "unavailable"
           - localirs_slow_compat_payload.hosts.openbsd_compat.checks.security_updates.status == "unavailable"
           - localirs_slow_compat_payload.hosts.openbsd_compat.checks.reboot_required.status == "unavailable"

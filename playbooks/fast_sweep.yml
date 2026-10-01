@@ -22,7 +22,7 @@
     - name: Probe the Ansible connection without privilege escalation
       become: false
       ansible.builtin.command:
-        argv: [/bin/true]
+        argv: ['true']
       register: localirs_connection_probe
       changed_when: false
       failed_when: false
@@ -59,24 +59,26 @@
             localirs_check_container_state: "{{ localirs_check_container_state | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
             localirs_check_systemd_failed: "{{ localirs_check_systemd_failed | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
             localirs_check_oom_kill: "{{ localirs_check_oom_kill | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
-      when: (localirs_platform | default('linux') | lower) != 'openbsd'
+      when: (localirs_platform | default('linux') | lower) == 'linux'
 
-    - name: Report fast checks unavailable for the pending OpenBSD collector
+    - name: Report fast checks unavailable for unsupported platforms
       become: false
+      vars:
+        localirs_pending_reason: "{{ {'freebsd': 'FreeBSD', 'openbsd': 'OpenBSD'}.get(localirs_platform | lower, localirs_platform) ~ ' fast collector pending' }}"
       ansible.builtin.set_fact:
         localirs_check_disk_pressure:
           status: unavailable
-          reason: "OpenBSD fast collector pending"
+          reason: "{{ localirs_pending_reason }}"
         localirs_check_container_state:
           status: unavailable
-          reason: "OpenBSD fast collector pending"
+          reason: "{{ localirs_pending_reason }}"
         localirs_check_systemd_failed:
           status: unavailable
-          reason: "OpenBSD fast collector pending"
+          reason: "{{ localirs_pending_reason }}"
         localirs_check_oom_kill:
           status: unavailable
-          reason: "OpenBSD fast collector pending"
-      when: (localirs_platform | default('linux') | lower) == 'openbsd'
+          reason: "{{ localirs_pending_reason }}"
+      when: (localirs_platform | default('linux') | lower) != 'linux'
 
 - name: Assemble the sweep document
   hosts: localhost

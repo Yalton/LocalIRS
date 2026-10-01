@@ -27,7 +27,9 @@ all:
           localirs_vmid: 207
         truenas:
           localirs_vmid: 208
-          localirs_platform: openbsd
+          ansible_user: yalt
+          ansible_python_interpreter: /usr/local/bin/python3
+          localirs_platform: freebsd
           localirs_zpool_health: true
         botbox:
           localirs_vmid: 209

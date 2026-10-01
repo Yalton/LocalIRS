@@ -11,3 +11,6 @@ all:
     test_openbsd:
       ansible_connection: local
       localirs_platform: openbsd
+    test_freebsd:
+      ansible_connection: local
+      localirs_platform: freebsd

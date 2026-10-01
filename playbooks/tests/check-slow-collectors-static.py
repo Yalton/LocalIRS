@@ -226,8 +226,8 @@ def main() -> None:
     require('"exclude":"205,206,207"' in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing exclude-string coverage")
     require("backup-history-500.json" in PROXMOX_HARNESS_TEXT, "proxmox fake API harness missing paginated backup-history coverage")
     slow_text = SLOW_SWEEP.read_text()
-    require("OpenBSD fast collector pending" in FAST_SWEEP_TEXT, "fast_sweep.yml missing the pending OpenBSD collector guard")
-    require("OpenBSD slow collector pending" in slow_text, "slow_sweep.yml missing the pending OpenBSD collector guard")
+    require("fast collector pending" in FAST_SWEEP_TEXT, "fast_sweep.yml missing the pending OpenBSD collector guard")
+    require("slow collector pending" in slow_text, "slow_sweep.yml missing the pending OpenBSD collector guard")
     require("localirs_platform" in FAST_SWEEP_TEXT and "localirs_platform" in slow_text, "platform guards are missing from a sweep playbook")
     require("ignore_unreachable: true" in slow_text, "slow_sweep.yml missing ignore_unreachable")
     require("groups['all']" in slow_text, "slow_sweep.yml must assemble from groups['all']")
@@ -280,7 +280,7 @@ def main() -> None:
     require(isinstance(children, dict) and children, "inventory.yml missing all.children")
     guests = children.get("guests") or {}
     truenas = (guests.get("hosts") or {}).get("truenas") if isinstance(guests, dict) else None
-    require(isinstance(truenas, dict) and truenas.get("localirs_platform") == "openbsd", "inventory.yml must mark truenas as openbsd")
+    require(isinstance(truenas, dict) and truenas.get("localirs_platform") == "freebsd", "inventory.yml must mark truenas as openbsd")
     for group in children.values():
         if not isinstance(group, dict):
             continue

@@ -9,7 +9,7 @@
     - name: Probe the Ansible connection without privilege escalation
       become: false
       ansible.builtin.command:
-        argv: [/bin/true]
+        argv: ['true']
       register: localirs_connection_probe
       changed_when: false
       failed_when: false
@@ -46,27 +46,29 @@
             localirs_check_reboot_required: "{{ localirs_check_reboot_required | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
             localirs_image_inventory: "{{ localirs_image_inventory | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
             localirs_check_zpool_health: "{{ localirs_check_zpool_health | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
-      when: (localirs_platform | default('linux') | lower) != 'openbsd'
+      when: (localirs_platform | default('linux') | lower) == 'linux'
 
-    - name: Report slow checks unavailable for the pending OpenBSD collector
+    - name: Report slow checks unavailable for unsupported platforms
       become: false
+      vars:
+        localirs_pending_reason: "{{ {'freebsd': 'FreeBSD', 'openbsd': 'OpenBSD'}.get(localirs_platform | lower, localirs_platform) ~ ' slow collector pending' }}"
       ansible.builtin.set_fact:
         localirs_check_os_eol:
           status: unavailable
-          reason: "OpenBSD slow collector pending"
+          reason: "{{ localirs_pending_reason }}"
         localirs_check_security_updates:
           status: unavailable
-          reason: "OpenBSD slow collector pending"
+          reason: "{{ localirs_pending_reason }}"
         localirs_check_reboot_required:
           status: unavailable
-          reason: "OpenBSD slow collector pending"
+          reason: "{{ localirs_pending_reason }}"
         localirs_image_inventory:
           status: unavailable
-          reason: "OpenBSD slow collector pending"
+          reason: "{{ localirs_pending_reason }}"
         localirs_check_zpool_health:
           status: unavailable
-          reason: "OpenBSD slow collector pending"
-      when: (localirs_platform | default('linux') | lower) == 'openbsd'
+          reason: "{{ localirs_pending_reason }}"
+      when: (localirs_platform | default('linux') | lower) != 'linux'
 
 - name: Assemble the slow sweep document
   hosts: localhost

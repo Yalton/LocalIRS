@@ -442,8 +442,15 @@ func (p *Postgres) ContainerRestartCounts(ctx context.Context, hostIDs []uuid.UU
 }
 
 func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now time.Time) ([]finding.Finding, error) {
-	if query.Status != "" && !validFindingStatus(query.Status) {
-		return nil, fmt.Errorf("%w: unknown finding status %q", finding.ErrInvalidInput, query.Status)
+	statuses := map[string]bool{}
+	if query.Status != "" {
+		for _, status := range strings.Split(query.Status, ",") {
+			status = strings.TrimSpace(status)
+			if !validFindingStatus(status) {
+				return nil, fmt.Errorf("%w: unknown finding status %q", finding.ErrInvalidInput, status)
+			}
+			statuses[status] = true
+		}
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT f.finding_id, f.host_id, h.name, f.check_name, f.subject, f.severity,
@@ -478,7 +485,7 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 		if ackNoteValue.Valid {
 			item.AckNote = ackNoteValue.String
 		}
-		if query.Status != "" && item.EffectiveStatus(now) != query.Status {
+		if len(statuses) > 0 && !statuses[item.EffectiveStatus(now)] {
 			continue
 		}
 		items = append(items, item)
@@ -486,33 +493,8 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if severityRank(items[i].Severity) != severityRank(items[j].Severity) {
-			return severityRank(items[i].Severity) < severityRank(items[j].Severity)
-		}
-		if items[i].HostName != items[j].HostName {
-			return items[i].HostName < items[j].HostName
-		}
-		if items[i].Check != items[j].Check {
-			return items[i].Check < items[j].Check
-		}
-		if items[i].Subject != items[j].Subject {
-			return items[i].Subject < items[j].Subject
-		}
-		return items[i].FindingID < items[j].FindingID
-	})
+	sort.Slice(items, func(i, j int) bool { return finding.Less(items[i], items[j]) })
 	return items, nil
-}
-
-func severityRank(value string) int {
-	switch value {
-	case finding.SeverityCritical:
-		return 0
-	case finding.SeverityWarning:
-		return 1
-	default:
-		return 2
-	}
 }
 
 func validFindingStatus(value string) bool {

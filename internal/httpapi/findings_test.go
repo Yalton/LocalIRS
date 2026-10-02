@@ -209,3 +209,83 @@ func TestSuppressionRoutesRequireAuthAndSupportCRUD(t *testing.T) {
 		t.Fatalf("delete suppression status=%d id=%v", rec.Code, repo.deletedSuppression)
 	}
 }
+
+func pagedFindings() []finding.Finding {
+	items := make([]finding.Finding, 0, 5)
+	for _, name := range []string{"alpha", "bravo", "charlie", "delta", "echo"} {
+		items = append(items, finding.Finding{
+			FindingID: "finding-" + name, HostID: uuid.New(), HostName: name,
+			Check: finding.CheckDiskPressure, Subject: "/", Severity: finding.SeverityWarning,
+			LifecycleStatus: finding.LifecycleOngoing, Disposition: finding.DispositionActive,
+			Evidence: json.RawMessage(`{}`), DatasetID: uuid.New(),
+		})
+	}
+	return items
+}
+
+type findingsPage struct {
+	Items      []map[string]any `json:"items"`
+	Total      int              `json:"total"`
+	NextCursor *string          `json:"next_cursor"`
+	AsOf       time.Time        `json:"as_of"`
+}
+
+func TestFindingsLimitReturnsCursorPagesWithTheFullTotal(t *testing.T) {
+	repo := &fakeFindingRepository{items: pagedFindings()}
+	h := findingsHandler(t, repo)
+
+	var seen []string
+	target := "/api/v1/findings?status=new,ongoing&limit=2"
+	for pages := 0; ; pages++ {
+		if pages > 5 {
+			t.Fatal("pagination did not terminate")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, authorizedRequest(http.MethodGet, target, ""))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		var page findingsPage
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode page: %v", err)
+		}
+		if page.Total != 5 || len(page.Items) > 2 || page.AsOf.IsZero() {
+			t.Fatalf("page = %#v, want total 5, at most 2 items and as_of", page)
+		}
+		for _, item := range page.Items {
+			seen = append(seen, item["finding_id"].(string))
+		}
+		if page.NextCursor == nil {
+			break
+		}
+		target = "/api/v1/findings?status=new,ongoing&limit=2&cursor=" + *page.NextCursor
+	}
+	if repo.query.Status != "new,ongoing" {
+		t.Fatalf("query = %#v, want the status list passed through", repo.query)
+	}
+	if strings.Join(seen, " ") != "finding-alpha finding-bravo finding-charlie finding-delta finding-echo" {
+		t.Fatalf("seen = %v, want every finding once in order", seen)
+	}
+}
+
+func TestFindingsWithoutLimitKeepTheLegacyArray(t *testing.T) {
+	repo := &fakeFindingRepository{items: pagedFindings()}
+	h := findingsHandler(t, repo)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, authorizedRequest(http.MethodGet, "/api/v1/findings", ""))
+	var response []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || len(response) != 5 {
+		t.Fatalf("legacy response = %s err=%v, want a 5-item array", rec.Body.String(), err)
+	}
+}
+
+func TestFindingsRejectBadPaginationParameters(t *testing.T) {
+	h := findingsHandler(t, &fakeFindingRepository{items: pagedFindings()})
+	for _, query := range []string{"limit=0", "limit=-1", "limit=1001", "limit=ten", "limit=2&cursor=%21%21", "cursor=e30"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, authorizedRequest(http.MethodGet, "/api/v1/findings?"+query, ""))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400", query, rec.Code)
+		}
+	}
+}

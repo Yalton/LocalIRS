@@ -1,0 +1,51 @@
+---
+# FreeBSD logs an OOM kill to the kernel message buffer as
+# "pid N (name), jid J, uid U, was killed: <reason>". dmesg reads that buffer
+# without privilege (security.bsd.unprivileged_read_msgbuf); /var/log/messages
+# is root-only. The buffer has no timestamps and covers the current boot only,
+# so `at` names the boot, and repeated kills of one process in one boot are
+# one event.
+- name: Read the boot time
+  ansible.builtin.command:
+    argv: [sysctl, -n, kern.boottime]
+  register: localirs_freebsd_boottime
+  changed_when: false
+  failed_when: false
+
+- name: Read the kernel message buffer
+  ansible.builtin.command:
+    argv: [dmesg, -a]
+  register: localirs_freebsd_dmesg
+  changed_when: false
+  failed_when: false
+
+- name: Report oom_kill as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_oom_kill:
+      status: unavailable
+      reason: "{{ (localirs_freebsd_dmesg.stderr | default('') | trim) or (localirs_freebsd_boottime.stderr | default('') | trim) or 'dmesg or kern.boottime unreadable' }}"
+  when: >-
+    (localirs_freebsd_dmesg.rc | default(1)) != 0
+    or (localirs_freebsd_boottime.rc | default(1)) != 0
+    or not ((localirs_freebsd_boottime.stdout | default('')) is search('sec = [0-9]+'))
+
+- name: Build the OOM kill entries
+  vars:
+    localirs_boot_epoch: "{{ localirs_freebsd_boottime.stdout | regex_search('sec = ([0-9]+)', '\\1') | first }}"
+  ansible.builtin.set_fact:
+    localirs_oom_entries: "{{ (localirs_oom_entries | default([])) + [{'process': item, 'at': 'boot ' ~ ('%Y-%m-%dT%H:%M:%SZ' | strftime(localirs_boot_epoch | int, utc=true))}] }}"
+  loop: >-
+    {{
+      (localirs_freebsd_dmesg.stdout_lines
+        | select('search', '^pid [0-9]+ [(].*[)], .*was killed')
+        | map('regex_replace', '^pid [0-9]+ [(](.*?)[)], .*$', '\1')
+        | unique | list)
+      if localirs_check_oom_kill is not defined else []
+    }}
+
+- name: Report oom_kill
+  ansible.builtin.set_fact:
+    localirs_check_oom_kill:
+      status: ok
+      data: "{{ localirs_oom_entries | default([]) }}"
+  when: localirs_check_oom_kill is not defined

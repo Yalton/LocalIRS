@@ -48,6 +48,43 @@
             localirs_check_zpool_health: "{{ localirs_check_zpool_health | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
       when: (localirs_platform | default('linux') | lower) == 'linux'
 
+    # TrueNAS CORE grants no passwordless sudo, so FreeBSD checks run as the
+    # connecting user. Its OS updates come from the TrueNAS update train, not
+    # pkg, and it runs no Docker, so those two checks do not apply.
+    - name: Run unprivileged FreeBSD slow host-local checks
+      become: false
+      block:
+        - name: Run os_eol check (FreeBSD)
+          ansible.builtin.include_role:
+            name: os_eol
+
+        - name: Report security_updates as not applicable (FreeBSD)
+          ansible.builtin.set_fact:
+            localirs_check_security_updates:
+              status: ok
+              data:
+                applicable: false
+                updates: []
+
+        - name: Run reboot_required check (FreeBSD)
+          ansible.builtin.include_role:
+            name: reboot_required
+            tasks_from: freebsd
+
+        - name: Report image_inventory as not applicable (FreeBSD)
+          ansible.builtin.set_fact:
+            localirs_image_inventory:
+              status: ok
+              data:
+                applicable: false
+                images: []
+
+        - name: Run zpool_health check (FreeBSD)
+          ansible.builtin.include_role:
+            name: zpool_health
+            tasks_from: "{{ 'freebsd' if (localirs_zpool_health | default(false) | bool) else 'main' }}"
+      when: (localirs_platform | default('linux') | lower) == 'freebsd'
+
     - name: Report slow checks unavailable for unsupported platforms
       become: false
       vars:
@@ -68,7 +105,7 @@
         localirs_check_zpool_health:
           status: unavailable
           reason: "{{ localirs_pending_reason }}"
-      when: (localirs_platform | default('linux') | lower) != 'linux'
+      when: (localirs_platform | default('linux') | lower) not in ['linux', 'freebsd']
 
 - name: Assemble the slow sweep document
   hosts: localhost

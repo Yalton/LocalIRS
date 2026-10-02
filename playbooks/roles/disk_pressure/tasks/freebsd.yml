@@ -1,0 +1,41 @@
+---
+# FreeBSD (TrueNAS CORE): df reports block and inode usage in one call and
+# needs no privilege. Pseudo filesystems carry no capacity of their own, and
+# nullfs mounts (jail mounts) repeat their parent dataset's numbers, so all
+# are excluded. Output columns: Filesystem 1K-blocks Used Avail Capacity
+# iused ifree %iused Mounted-on; the mountpoint is everything from the ninth
+# field on, which keeps a mountpoint containing a space intact. ZFS dataset
+# names cannot contain spaces, so the first field never spills over.
+- name: Collect block and inode usage
+  ansible.builtin.command:
+    argv: [df, -k, -i, -t, "nodevfs,fdescfs,procfs,linprocfs,linsysfs,nullfs"]
+  register: localirs_freebsd_df
+  changed_when: false
+  failed_when: false
+
+- name: Report disk_pressure as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_disk_pressure:
+      status: unavailable
+      reason: "{{ (localirs_freebsd_df.stderr | default('') | trim) or (localirs_freebsd_df.msg | default('') | trim) or 'df failed' }}"
+  when: (localirs_freebsd_df.rc | default(1)) != 0
+
+# A "-" percentage means the filesystem has no fixed capacity of that kind,
+# so 0 is the correct value, as on Linux.
+- name: Build the mount usage entries
+  ansible.builtin.set_fact:
+    localirs_disk_pressure_entries: >-
+      {{ (localirs_disk_pressure_entries | default([])) + [{
+        'mount': item.split()[8:] | join(' '),
+        'pct': 0 if item.split()[4] == '-' else (item.split()[4] | replace('%', '') | int),
+        'inode_pct': 0 if item.split()[7] == '-' else (item.split()[7] | replace('%', '') | int)
+      }] }}
+  loop: "{{ localirs_freebsd_df.stdout_lines[1:] if (localirs_freebsd_df.rc | default(1)) == 0 else [] }}"
+  when: item.split() | length >= 9
+
+- name: Report disk_pressure
+  ansible.builtin.set_fact:
+    localirs_check_disk_pressure:
+      status: ok
+      data: "{{ localirs_disk_pressure_entries | default([]) }}"
+  when: (localirs_freebsd_df.rc | default(1)) == 0

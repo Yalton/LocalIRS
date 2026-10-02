@@ -1,0 +1,10 @@
+---
+# FreeBSD has no systemd. The nearest equivalent, an enabled rc service that
+# is not running, cannot be read without root: run unprivileged, `service X
+# status` reports cron, mountd and smartd as stopped while they run. Saying
+# so is better than a list of false failures.
+- name: Report systemd_failed as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_systemd_failed:
+      status: unavailable
+      reason: FreeBSD has no systemd; rc service status needs root, which this host does not grant

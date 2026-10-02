@@ -38,6 +38,10 @@
           - hostvars['test_freebsd']['localirs_connection_probe'].rc == 0
           - localirs_hosts.test_freebsd.reachable | bool
           - localirs_hosts.test_freebsd.checks | length == 4
-          - localirs_hosts.test_freebsd.checks.disk_pressure.status == "unavailable"
-          - localirs_hosts.test_freebsd.checks.disk_pressure.reason == "FreeBSD fast collector pending"
+          # test_freebsd runs the FreeBSD collectors against a Linux host, so
+          # only their routing is deterministic here; freebsd_compat.yml
+          # checks their parsing against FreeBSD command fixtures.
+          - localirs_hosts.test_freebsd.checks.systemd_failed.status == "unavailable"
+          - localirs_hosts.test_freebsd.checks.systemd_failed.reason is search("FreeBSD has no systemd")
+          - localirs_hosts.test_freebsd.checks.disk_pressure.reason | default('') is not search("pending")
           - localirs_payload.hosts.test_freebsd.checks | length == 4

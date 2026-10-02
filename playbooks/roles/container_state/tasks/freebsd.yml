@@ -1,0 +1,40 @@
+---
+# TrueNAS CORE has no Docker; its containers are iocage jails, which
+# `iocage list` reports without privilege (columns: jid, name, state,
+# release, ip4). A jail that is down is reported as cleanly exited: iocage
+# keeps no exit status, and a jail stopped on purpose must not raise a
+# finding. A host without iocage has no usable container runtime, the same
+# outcome as a Linux host without Docker.
+- name: List iocage jails
+  ansible.builtin.command:
+    argv: [iocage, list, -h]
+  register: localirs_iocage_list
+  changed_when: false
+  failed_when: false
+
+- name: Report container_state as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_container_state:
+      status: unavailable
+      reason: "{{ 'iocage not installed or not usable: ' ~ ((localirs_iocage_list.stderr | default('') | trim) or (localirs_iocage_list.msg | default('') | trim) or 'unknown error') }}"
+  when: (localirs_iocage_list.rc | default(1)) != 0
+
+- name: Build the list of jails
+  ansible.builtin.set_fact:
+    localirs_container_entries: >-
+      {{ (localirs_container_entries | default([])) + [{
+        'name': item.split()[1] | trim,
+        'state': 'running' if (item.split()[2] | trim) == 'up' else 'exited',
+        'exit_code': 0,
+        'health': 'none',
+        'restart_count': 0
+      }] }}
+  loop: "{{ localirs_iocage_list.stdout_lines if (localirs_iocage_list.rc | default(1)) == 0 else [] }}"
+  when: item.split() | length >= 3 and (item.split()[1] | trim | length > 0)
+
+- name: Report container_state
+  ansible.builtin.set_fact:
+    localirs_check_container_state:
+      status: ok
+      data: "{{ localirs_container_entries | default([]) }}"
+  when: (localirs_iocage_list.rc | default(1)) == 0

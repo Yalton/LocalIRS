@@ -58,6 +58,14 @@ payload_file="${LOCALIRS_TEST_PAYLOAD:?}"
 printf 'ansible-playbook\n' >>"$log_file"
 printf '%s\n' "$@" >"$ansible_args"
 
+if [ "${LOCALIRS_TEST_ANSIBLE_MODE:-}" = "hang" ]; then
+    # A stalled sweep: a long-lived grandchild (standing in for an ssh
+    # client) plus a playbook that never finishes.
+    sleep 600 &
+    printf '%s\n' "$!" >"${LOCALIRS_TEST_GRANDCHILD_PID:?}"
+    wait
+fi
+
 output=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -384,6 +392,82 @@ run_helper_rejection_tests() {
     assert_contains "$stderr_file" "valid cached EOL data is unavailable" "stale cache rejection did not explain the failure"
 }
 
+assert_process_gone() {
+    pid_file="$1"
+    message="$2"
+    attempts=0
+
+    [ -s "$pid_file" ] || fail "$message (no grandchild pid recorded)"
+    pid="$(cat "$pid_file")"
+    while kill -0 "$pid" 2>/dev/null; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -gt 30 ]; then
+            kill -9 "$pid" 2>/dev/null || true
+            fail "$message"
+        fi
+        sleep 0.1
+    done
+}
+
+run_timeout_tests() {
+    timeout_dir="$workdir/timeout"
+    bin_dir="$timeout_dir/bin"
+    log_file="$timeout_dir/commands.log"
+    ansible_args="$timeout_dir/ansible-args.txt"
+    payload_file="$timeout_dir/payload.json"
+    stderr_file="$timeout_dir/stderr.txt"
+    grandchild_pid="$timeout_dir/grandchild.pid"
+
+    mkdir -p "$bin_dir"
+    write_fake_ansible "$bin_dir"
+    write_payload "$payload_file"
+
+    if PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_ARGS="$ansible_args" \
+        LOCALIRS_TEST_PAYLOAD="$payload_file" \
+        LOCALIRS_TEST_ANSIBLE_MODE=hang \
+        LOCALIRS_TEST_GRANDCHILD_PID="$grandchild_pid" \
+        LOCALIRS_SWEEP_TIMEOUT_SECONDS=1 \
+        "$run_sweep" fast >"$timeout_dir/stdout.txt" 2>"$stderr_file"; then
+        fail "a hung fast sweep unexpectedly succeeded"
+    fi
+    assert_contains "$stderr_file" "timed out after 1s" "a hung fast sweep did not report its timeout"
+    assert_process_gone "$grandchild_pid" "a timed-out sweep left its playbook's children running"
+
+    : >"$grandchild_pid"
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_ARGS="$ansible_args" \
+        LOCALIRS_TEST_PAYLOAD="$payload_file" \
+        LOCALIRS_TEST_ANSIBLE_MODE=hang \
+        LOCALIRS_TEST_GRANDCHILD_PID="$grandchild_pid" \
+        "$run_sweep" fast >"$timeout_dir/stdout.txt" 2>"$stderr_file" &
+    sweep_pid=$!
+    attempts=0
+    until [ -s "$grandchild_pid" ]; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -le 50 ] || fail "the hung sweep never started its playbook"
+        sleep 0.1
+    done
+    # What sudo relays when Paimon's own timeout fires.
+    kill -TERM "$sweep_pid"
+    if wait "$sweep_pid"; then
+        fail "a terminated sweep unexpectedly succeeded"
+    fi
+    assert_process_gone "$grandchild_pid" "SIGTERM to run-sweep.sh left its playbook's children running"
+
+    if PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_ARGS="$ansible_args" \
+        LOCALIRS_TEST_PAYLOAD="$payload_file" \
+        LOCALIRS_SWEEP_TIMEOUT_SECONDS=soon \
+        "$run_sweep" fast >"$timeout_dir/stdout.txt" 2>"$stderr_file"; then
+        fail "a non-numeric sweep timeout was accepted"
+    fi
+    assert_contains "$stderr_file" "LOCALIRS_SWEEP_TIMEOUT_SECONDS must be a positive integer" "a bad sweep timeout was not explained"
+}
+
 run_wrapper_tests() {
     wrapper_dir="$workdir/wrapper"
     bin_dir="$wrapper_dir/bin"
@@ -532,6 +616,7 @@ run_helper_fallback_test
 run_helper_path_traversal_test
 run_helper_rejection_tests
 run_wrapper_tests
+run_timeout_tests
 
 sh -n "$update_eol_cache"
 sh -n "$run_sweep"

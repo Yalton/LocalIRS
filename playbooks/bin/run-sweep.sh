@@ -115,7 +115,45 @@ fi
 
 set -- "$@" "$playbook_dir/${sweep}_sweep.yml"
 
-if ! ansible-playbook "$@" >&2; then
+# Bound the playbook below Paimon's own source timeout (240s fast, 1800s
+# slow) so a stalled host fails this sweep cleanly. timeout(1) runs the
+# playbook in its own process group and kills that whole group: ansible's
+# forks and ssh clients included. Paimon cannot do this itself, because it
+# runs as a different user and may only signal sudo; a playbook left running
+# keeps the shared SSH ControlMaster connection busy and stalls every later
+# sweep.
+case "$sweep" in
+    fast) default_timeout=220 ;;
+    slow) default_timeout=1740 ;;
+esac
+sweep_timeout="${LOCALIRS_SWEEP_TIMEOUT_SECONDS:-$default_timeout}"
+case "$sweep_timeout" in
+    ''|*[!0-9]*|0)
+        echo "LOCALIRS_SWEEP_TIMEOUT_SECONDS must be a positive integer" >&2
+        exit 1
+        ;;
+esac
+
+# The playbook runs as a background job so that a SIGTERM relayed by sudo
+# (Paimon's timeout firing first) interrupts wait and is passed on to
+# timeout(1), which signals the playbook's process group.
+timeout --kill-after=10 "$sweep_timeout" ansible-playbook "$@" >&2 &
+playbook_pid=$!
+trap 'kill -TERM "$playbook_pid" 2>/dev/null || true' TERM INT HUP
+playbook_status=0
+wait "$playbook_pid" || playbook_status=$?
+if [ "$playbook_status" -gt 128 ] && kill -0 "$playbook_pid" 2>/dev/null; then
+    # wait was interrupted by the trap; collect the real exit status.
+    playbook_status=0
+    wait "$playbook_pid" || playbook_status=$?
+fi
+trap - TERM INT HUP
+
+if [ "$playbook_status" -eq 124 ]; then
+    echo "ansible-playbook timed out after ${sweep_timeout}s for the $sweep sweep" >&2
+    exit 1
+fi
+if [ "$playbook_status" -ne 0 ]; then
     echo "ansible-playbook failed for the $sweep sweep" >&2
     exit 1
 fi

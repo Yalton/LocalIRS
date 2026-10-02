@@ -19,6 +19,12 @@
   # cannot start a privileged command at all (for example, missing sudo).
   ignore_unreachable: true
   any_errors_fatal: false
+  # A host that stalls (a hung mount, a slow disk waking, a wedged SSH
+  # channel) must cost only its own checks, not the whole fleet's sweep.
+  # Every task on a host is cut off after this many seconds; the rescue below
+  # turns that into unavailable checks for the host, and the sweep finishes
+  # well inside run-sweep.sh's own limit.
+  timeout: "{{ localirs_task_timeout | default(60) | int }}"
   pre_tasks:
     - name: Probe the Ansible connection without privilege escalation
       become: false
@@ -86,6 +92,15 @@
           ansible.builtin.include_role:
             name: oom_kill
             tasks_from: freebsd
+      rescue:
+        - name: Report FreeBSD checks unavailable after collection failed
+          vars:
+            localirs_fast_failure_reason: "{{ (ansible_failed_result.msg | default('') | trim) or 'FreeBSD fast checks failed' }}"
+          ansible.builtin.set_fact:
+            localirs_check_disk_pressure: "{{ localirs_check_disk_pressure | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
+            localirs_check_container_state: "{{ localirs_check_container_state | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
+            localirs_check_systemd_failed: "{{ localirs_check_systemd_failed | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
+            localirs_check_oom_kill: "{{ localirs_check_oom_kill | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
       when: (localirs_platform | default('linux') | lower) == 'freebsd'
 
     - name: Report fast checks unavailable for unsupported platforms

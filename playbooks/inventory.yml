@@ -28,6 +28,9 @@ all:
           localirs_vmid: 208
           ansible_user: yalt
           ansible_python_interpreter: /usr/local/bin/python3
+          # Stage modules on local tmpfs, not in the home directory on the
+          # datavault pool, where a fast sweep once stalled creating its tmp.
+          ansible_remote_tmp: /tmp/.ansible-yalt
           localirs_platform: freebsd
           localirs_zpool_health: true
         botbox:

@@ -1,0 +1,48 @@
+---
+- name: Install a become command that never returns
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Provide the hanging become executable
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          exec sleep 600
+        dest: /tmp/localirs-stuck-become
+        mode: "0700"
+
+- name: Run the production fast sweep with a short task timeout
+  ansible.builtin.import_playbook: ../fast_sweep.yml
+  vars:
+    localirs_sweep: fast
+    localirs_output: /tmp/localirs-stuck-host.json
+    localirs_task_timeout: 3
+
+- name: Verify a stalled host costs only its own checks
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Read the emitted sweep document
+      ansible.builtin.slurp:
+        src: /tmp/localirs-stuck-host.json
+      register: localirs_payload_file
+
+    - name: Assert the stalled host is reachable with timed-out checks
+      vars:
+        localirs_payload: "{{ localirs_payload_file.content | b64decode | from_json }}"
+        localirs_stuck: "{{ localirs_payload.hosts.test_stuck }}"
+      ansible.builtin.assert:
+        that:
+          - localirs_stuck.reachable | bool
+          - localirs_stuck.checks | length == 4
+          - localirs_stuck.checks.values() | map(attribute='status') | unique | list == ['unavailable']
+          - localirs_stuck.checks.disk_pressure.reason is search('expected time frame')
+        fail_msg: "{{ localirs_stuck | to_json }}"
+
+    - name: Remove the test fixtures
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/tmp/localirs-stuck-become, /tmp/localirs-stuck-host.json]

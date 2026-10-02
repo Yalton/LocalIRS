@@ -445,6 +445,7 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 	statuses := map[string]bool{}
 	if query.Status != "" {
 		for _, status := range strings.Split(query.Status, ",") {
+			status = strings.TrimSpace(status)
 			if !validFindingStatus(status) {
 				return nil, fmt.Errorf("%w: unknown finding status %q", finding.ErrInvalidInput, status)
 			}

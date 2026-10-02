@@ -415,7 +415,7 @@ func TestFindingRepositoryTracksContainerStateAndManualDisposition(t *testing.T)
 	if err != nil || len(items) != 0 {
 		t.Fatalf("open findings while suppressed = %#v err=%v", items, err)
 	}
-	items, err = store.ListFindings(ctx, finding.Query{Status: "ongoing,suppressed"}, at.Add(5*time.Minute))
+	items, err = store.ListFindings(ctx, finding.Query{Status: "ongoing, suppressed"}, at.Add(5*time.Minute))
 	if err != nil || len(items) != 1 {
 		t.Fatalf("ongoing or suppressed = %#v err=%v", items, err)
 	}

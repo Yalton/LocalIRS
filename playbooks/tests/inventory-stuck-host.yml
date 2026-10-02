@@ -1,0 +1,8 @@
+---
+all:
+  hosts:
+    test_stuck:
+      ansible_connection: local
+      # Every privileged task hangs, standing in for a host that stalls.
+      ansible_become_method: sudo
+      ansible_become_exe: /tmp/localirs-stuck-become

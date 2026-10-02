@@ -5,6 +5,9 @@
   become: true
   ignore_unreachable: true
   any_errors_fatal: false
+  # Bounds each host task so one stalled host cannot hold the sweep; see the
+  # fast sweep. Package-manager queries are slow, hence the longer default.
+  timeout: "{{ localirs_task_timeout | default(300) | int }}"
   pre_tasks:
     - name: Probe the Ansible connection without privilege escalation
       become: false
@@ -83,6 +86,16 @@
           ansible.builtin.include_role:
             name: zpool_health
             tasks_from: "{{ 'freebsd' if (localirs_zpool_health | default(false) | bool) else 'main' }}"
+      rescue:
+        - name: Report FreeBSD slow checks unavailable after collection failed
+          vars:
+            localirs_slow_failure_reason: "{{ (ansible_failed_result.msg | default('') | trim) or 'FreeBSD slow checks failed' }}"
+          ansible.builtin.set_fact:
+            localirs_check_os_eol: "{{ localirs_check_os_eol | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_check_security_updates: "{{ localirs_check_security_updates | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_check_reboot_required: "{{ localirs_check_reboot_required | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_image_inventory: "{{ localirs_image_inventory | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
+            localirs_check_zpool_health: "{{ localirs_check_zpool_health | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
       when: (localirs_platform | default('linux') | lower) == 'freebsd'
 
     - name: Report slow checks unavailable for unsupported platforms

@@ -6,9 +6,8 @@
 # guest, so nothing sweeps it and its absence must never look like a failure.
 # pi-one, pi-two, devbox, kasm, and proxbox are offline, while proxlink,
 # godmachine, and nexus are Proxmox hosts outside the SSH sweep scope. All of
-# them are intentionally absent from this production inventory. truenas stays
-# declared because it is an in-scope OpenBSD host, but needs a platform-specific
-# collector before its slow checks can be considered complete.
+# them are intentionally absent from this production inventory. truenas is
+# TrueNAS CORE (FreeBSD) and runs the unprivileged FreeBSD collectors.
 all:
   vars:
     ansible_user: ansible_admin

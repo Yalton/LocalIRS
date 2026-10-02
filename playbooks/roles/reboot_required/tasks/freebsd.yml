@@ -1,0 +1,31 @@
+---
+# FreeBSD needs a reboot when the installed kernel (freebsd-version -k)
+# differs from the running one (-r). Both are readable without privilege.
+- name: Read installed and running kernel versions
+  ansible.builtin.command:
+    argv: [freebsd-version, -k, -r]
+  register: localirs_freebsd_kernels
+  changed_when: false
+  failed_when: false
+
+- name: Report reboot_required as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_reboot_required:
+      status: unavailable
+      reason: "{{ (localirs_freebsd_kernels.stderr | default('') | trim) or (localirs_freebsd_kernels.msg | default('') | trim) or 'freebsd-version failed' }}"
+  when: >-
+    (localirs_freebsd_kernels.rc | default(1)) != 0
+    or (localirs_freebsd_kernels.stdout_lines | default([]) | length) != 2
+
+- name: Report reboot_required
+  vars:
+    localirs_installed_kernel: "{{ localirs_freebsd_kernels.stdout_lines[0] | trim }}"
+    localirs_running_kernel: "{{ localirs_freebsd_kernels.stdout_lines[1] | trim }}"
+  ansible.builtin.set_fact:
+    localirs_check_reboot_required:
+      status: ok
+      data:
+        applicable: true
+        required: "{{ localirs_installed_kernel != localirs_running_kernel }}"
+        reasons: "{{ [] if localirs_installed_kernel == localirs_running_kernel else ['installed kernel ' ~ localirs_installed_kernel ~ ' differs from running kernel ' ~ localirs_running_kernel] }}"
+  when: localirs_check_reboot_required is not defined

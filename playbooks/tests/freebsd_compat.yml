@@ -1,0 +1,111 @@
+---
+# Exercises the FreeBSD (TrueNAS CORE) collectors against command fixtures:
+# the parsing a quiet TrueNAS never reaches live (an OOM kill, a degraded pool
+# with scrub errors, a pending kernel, a mountpoint with a space).
+- name: Verify the FreeBSD collectors against command fixtures
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-freebsd-test
+  environment:
+    PATH: "{{ fixture_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  tasks:
+    - name: Isolate the fake FreeBSD commands
+      block:
+        - name: Create the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide the command fixtures
+          ansible.builtin.copy:
+            content: "{{ item.content }}"
+            dest: "{{ fixture_dir }}/{{ item.name }}"
+            mode: "0700"
+          loop:
+            - name: df
+              content: |
+                #!/bin/sh
+                printf '%s\n' \
+                  'Filesystem 1024-blocks Used Avail Capacity iused ifree %iused Mounted on' \
+                  'boot-pool/ROOT/13.0-U6.8 30397476 1575944 28821532 5% 82908 57643064 0% /' \
+                  'datavault/Media 100 93 7 93% 10 2 83% /mnt/datavault/My Media' \
+                  'tmpfs 4096 8 4088 0% 10 - - /mnt'
+            - name: iocage
+              content: |
+                #!/bin/sh
+                printf '1\tplex\tup\t13.2-RELEASE\t192.168.50.140\n-\tanalyzer\tdown\t13.2-RELEASE\t192.168.50.133\n'
+            - name: sysctl
+              content: |
+                #!/bin/sh
+                printf '%s\n' '{ sec = 1790800000, usec = 0 } Thu Oct  1 12:26:40 2026'
+            - name: dmesg
+              content: |
+                #!/bin/sh
+                printf '%s\n' \
+                  'pid 812 (python3.9), jid 0, uid 0, was killed: out of swap space' \
+                  'swap_pager: out of swap space' \
+                  'pid 815 (python3.9), jid 0, uid 0, was killed: failed to reclaim memory' \
+                  'pid 900 (smbd), jid 0, uid 0, was killed: out of swap space'
+            - name: freebsd-version
+              content: |
+                #!/bin/sh
+                printf '%s\n' 13.1-RELEASE-p9 13.1-RELEASE-p7
+            - name: zpool
+              content: |
+                #!/bin/sh
+                if [ "$1" = list ]; then
+                  printf 'boot-pool\tONLINE\ndatavault\tDEGRADED\n'
+                  exit 0
+                fi
+                case "$2" in
+                  boot-pool) printf '%s\n' '  scan: scrub repaired 0B in 00:01:02 with 0 errors on Sun Sep 27 03:46:02 2026' ;;
+                  datavault) printf '%s\n' '  scan: scrub repaired 12K in 09:16:29 with 3 errors on Sun Sep 27 09:16:29 2026' ;;
+                esac
+
+        - name: Run the FreeBSD fast collectors
+          ansible.builtin.include_role:
+            name: "{{ item }}"
+            tasks_from: freebsd
+          loop: [disk_pressure, container_state, systemd_failed, oom_kill]
+
+        - name: Run the FreeBSD slow collectors
+          ansible.builtin.include_role:
+            name: "{{ item }}"
+            tasks_from: freebsd
+          loop: [reboot_required, zpool_health]
+
+        - name: Assert the collectors produced the sweep contract
+          ansible.builtin.assert:
+            that:
+              - localirs_check_disk_pressure.status == "ok"
+              - >-
+                localirs_check_disk_pressure.data == [
+                {"mount": "/", "pct": 5, "inode_pct": 0},
+                {"mount": "/mnt/datavault/My Media", "pct": 93, "inode_pct": 83},
+                {"mount": "/mnt", "pct": 0, "inode_pct": 0}]
+              - >-
+                localirs_check_container_state.data == [
+                {"name": "plex", "state": "running", "exit_code": 0, "health": "none", "restart_count": 0},
+                {"name": "analyzer", "state": "exited", "exit_code": 0, "health": "none", "restart_count": 0}]
+              - localirs_check_systemd_failed.status == "unavailable"
+              - >-
+                localirs_check_oom_kill.data == [
+                {"process": "python3.9", "at": "boot 2026-09-30T20:26:40Z"},
+                {"process": "smbd", "at": "boot 2026-09-30T20:26:40Z"}]
+              - localirs_check_reboot_required.data.required | bool
+              - >-
+                localirs_check_reboot_required.data.reasons ==
+                ["installed kernel 13.1-RELEASE-p9 differs from running kernel 13.1-RELEASE-p7"]
+              - >-
+                localirs_check_zpool_health.data.pools == [
+                {"pool": "boot-pool", "health": "ONLINE", "scrub_errors": 0},
+                {"pool": "datavault", "health": "DEGRADED", "scrub_errors": 3}]
+            fail_msg: "{{ {'disk': localirs_check_disk_pressure, 'containers': localirs_check_container_state, 'oom': localirs_check_oom_kill, 'reboot': localirs_check_reboot_required, 'zpool': localirs_check_zpool_health} | to_json }}"
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent

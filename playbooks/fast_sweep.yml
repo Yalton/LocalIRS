@@ -1,6 +1,7 @@
 ---
-# Every Linux-compatible host runs its checks; platform exceptions publish
-# explicit unavailable evidence and a final localhost play assembles one document.
+# Every Linux-compatible host runs its checks, FreeBSD hosts run unprivileged
+# equivalents, other platforms publish explicit unavailable evidence, and a
+# final localhost play assembles one document.
 #
 # gather_facts is off: nothing here needs Ansible's fact set (no os family,
 # no interfaces, no mounts-via-facts), and gathering it on twelve hosts costs
@@ -61,6 +62,32 @@
             localirs_check_oom_kill: "{{ localirs_check_oom_kill | default({'status': 'unavailable', 'reason': localirs_fast_failure_reason}) }}"
       when: (localirs_platform | default('linux') | lower) == 'linux'
 
+    # TrueNAS CORE: the host grants no passwordless sudo, so every FreeBSD
+    # check runs as the connecting user.
+    - name: Run unprivileged FreeBSD fast checks
+      become: false
+      block:
+        - name: Run disk pressure check (FreeBSD)
+          ansible.builtin.include_role:
+            name: disk_pressure
+            tasks_from: freebsd
+
+        - name: Run container state check (FreeBSD)
+          ansible.builtin.include_role:
+            name: container_state
+            tasks_from: freebsd
+
+        - name: Run failed service check (FreeBSD)
+          ansible.builtin.include_role:
+            name: systemd_failed
+            tasks_from: freebsd
+
+        - name: Run OOM kill check (FreeBSD)
+          ansible.builtin.include_role:
+            name: oom_kill
+            tasks_from: freebsd
+      when: (localirs_platform | default('linux') | lower) == 'freebsd'
+
     - name: Report fast checks unavailable for unsupported platforms
       become: false
       vars:
@@ -78,7 +105,7 @@
         localirs_check_oom_kill:
           status: unavailable
           reason: "{{ localirs_pending_reason }}"
-      when: (localirs_platform | default('linux') | lower) != 'linux'
+      when: (localirs_platform | default('linux') | lower) not in ['linux', 'freebsd']
 
 - name: Assemble the sweep document
   hosts: localhost

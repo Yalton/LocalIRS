@@ -1,0 +1,54 @@
+---
+# OpenZFS before 2.3 has no `zpool status -j`, so health comes from
+# `zpool list` and scrub errors from the scan line of `zpool status`
+# ("scrub repaired 0B in ... with N errors"). A pool never scrubbed has no
+# such line and reports 0. Both commands run without privilege.
+- name: Reset zpool scratch facts
+  ansible.builtin.set_fact:
+    localirs_zpool_entries: []
+
+- name: List pools and their health
+  ansible.builtin.command:
+    argv: [zpool, list, -H, -o, "name,health"]
+  register: localirs_freebsd_zpool_list
+  changed_when: false
+  failed_when: false
+
+- name: Read each pool's status
+  ansible.builtin.command:
+    argv: [zpool, status, "{{ item.split()[0] }}"]
+  register: localirs_freebsd_zpool_status
+  changed_when: false
+  failed_when: false
+  loop: "{{ localirs_freebsd_zpool_list.stdout_lines if (localirs_freebsd_zpool_list.rc | default(1)) == 0 else [] }}"
+
+- name: Report zpool_health as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_zpool_health:
+      status: unavailable
+      reason: "{{ 'zpool status failed' if (localirs_freebsd_zpool_list.rc | default(1)) == 0 else ((localirs_freebsd_zpool_list.stderr | default('') | trim) or 'zpool list failed') }}"
+  when: >-
+    (localirs_freebsd_zpool_list.rc | default(1)) != 0
+    or (localirs_freebsd_zpool_status.results | default([]) | selectattr('rc', 'ne', 0) | list | length) > 0
+
+- name: Build the pool entries
+  vars:
+    localirs_scan: "{{ item.stdout | default('') | regex_search('with ([0-9]+) errors', '\\1') }}"
+  ansible.builtin.set_fact:
+    localirs_zpool_entries: >-
+      {{ localirs_zpool_entries + [{
+        'pool': item.item.split()[0],
+        'health': item.item.split()[1] | trim,
+        'scrub_errors': (localirs_scan | first | int) if localirs_scan else 0
+      }] }}
+  loop: "{{ localirs_freebsd_zpool_status.results | default([]) }}"
+  when: localirs_check_zpool_health is not defined
+
+- name: Report zpool_health
+  ansible.builtin.set_fact:
+    localirs_check_zpool_health:
+      status: ok
+      data:
+        applicable: true
+        pools: "{{ localirs_zpool_entries }}"
+  when: localirs_check_zpool_health is not defined

@@ -375,9 +375,30 @@ registry. The offline `pi-one`, `pi-two`, `devbox`, `kasm`, and `proxbox`
 hosts, plus the out-of-scope Proxmox hosts `proxlink`, `godmachine`, and
 `nexus`, are intentionally absent from this production inventory. They may
 still appear in test fixtures that exercise unreachable or unknown-node
-behavior. `truenas` remains listed as an in-scope host, but its OpenBSD-specific
-collector is pending; both sweep playbooks skip their Linux host-local roles
-there and publish explained `unavailable` checks until that collector exists.
+behavior.
+
+`truenas` (TrueNAS CORE, FreeBSD 13, `localirs_platform: freebsd`) runs
+FreeBSD equivalents of the host-local checks, all as the connecting user,
+because the host grants no passwordless sudo:
+
+- `disk_pressure`: `df -k -i`, excluding pseudo and nullfs (jail) mounts.
+- `container_state`: iocage jails from `iocage list`. A jail that is down is
+  reported as cleanly exited, because iocage keeps no exit status.
+- `systemd_failed`: `unavailable`. FreeBSD has no systemd, and rc service
+  status reads wrongly without root.
+- `oom_kill`: kill lines in the kernel message buffer (`dmesg -a`). The buffer
+  has no timestamps, so `at` names the boot.
+- `os_eol`: `/etc/os-release` joined to the `freebsd` endoflife.date product.
+- `security_updates` and `image_inventory`: not applicable, because TrueNAS
+  updates come from its own update train and it runs no Docker.
+- `reboot_required`: the installed and running kernel versions differ
+  (`freebsd-version -k -r`).
+- `zpool_health`: `zpool list` and the scrub line of `zpool status`, because
+  OpenZFS 2.1 has no `zpool status -j`.
+
+`playbooks/tests/freebsd_compat.yml` checks this parsing against FreeBSD
+command fixtures. Other non-Linux platforms still publish explained
+`unavailable` checks.
 
 ## Slow sweep operations contract
 
@@ -504,12 +525,14 @@ Commands that must run on the protected `ansibleBox` deployment, from
 
 ```sh
 cd /opt/localirs
+export ANSIBLE_ROLES_PATH="$PWD/playbooks/roles"   # the tests/ playbooks include roles
 ansible-playbook --syntax-check playbooks/fast_sweep.yml
 ansible-playbook --syntax-check playbooks/slow_sweep.yml
 ansible-playbook -i playbooks/tests/inventory-reachability.yml playbooks/tests/fast_sweep_reachability.yml
 ansible-playbook -i playbooks/tests/inventory-become-failure.yml playbooks/tests/fast_sweep_become_failure.yml
 ansible-playbook playbooks/tests/disk_pressure_compat.yml
 ansible-playbook playbooks/tests/systemd_failed_compat.yml
+ansible-playbook playbooks/tests/freebsd_compat.yml
 ansible-playbook -i playbooks/tests/inventory-slow-compat.yml playbooks/tests/slow_sweep_compat.yml
 playbooks/tests/run-slow-shell-tests.sh
 playbooks/tests/run-slow-assembly-compat.sh

@@ -411,6 +411,17 @@ func TestFindingRepositoryTracksContainerStateAndManualDisposition(t *testing.T)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("suppressed finding = %#v err=%v", items, err)
 	}
+	items, err = store.ListFindings(ctx, finding.Query{Status: "new,ongoing"}, at.Add(5*time.Minute))
+	if err != nil || len(items) != 0 {
+		t.Fatalf("open findings while suppressed = %#v err=%v", items, err)
+	}
+	items, err = store.ListFindings(ctx, finding.Query{Status: "ongoing,suppressed"}, at.Add(5*time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("ongoing or suppressed = %#v err=%v", items, err)
+	}
+	if _, err := store.ListFindings(ctx, finding.Query{Status: "new,bogus"}, at); !errors.Is(err, finding.ErrInvalidInput) {
+		t.Fatalf("unknown status in list err = %v, want ErrInvalidInput", err)
+	}
 }
 
 func TestSuppressionRulesMatchSlashSubjectsAndCanBeRemoved(t *testing.T) {

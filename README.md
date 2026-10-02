@@ -268,13 +268,28 @@ The reader token is accepted only by `GET /api/v1/findings`; leave it unset
 to disable read-only access. `/healthz` remains unauthenticated.
 
 ```text
-GET  /api/v1/findings?host=&check=&status=&severity=
+GET  /api/v1/findings?host=&check=&status=&severity=&limit=&cursor=
 POST /api/v1/findings/{id}/ack       {"note":"..."}
 POST /api/v1/findings/{id}/suppress  {"until":"RFC3339","note":"..."}
 GET  /api/v1/suppressions
 POST /api/v1/suppressions
 DELETE /api/v1/suppressions/{id}
 ```
+
+`status` accepts a comma-separated list (`status=new,ongoing` is every open
+finding). Without `limit` the list is a bare JSON array, as before. With
+`limit` (1 to 1000) the response is a page:
+
+```json
+{"items": [...], "total": 5121, "next_cursor": "opaque", "as_of": "RFC3339"}
+```
+
+`total` counts every finding matching the filters, not just this page. Pass
+`next_cursor` back as `cursor` with the same filters and limit to get the next
+page; it is `null` on the last page. The cursor holds the sort key (severity,
+host, check, subject, finding ID) of the last item, so findings that resolve
+or appear between requests do not shift a page boundary. Each item keeps its
+Paimon `dataset_id` as provenance.
 
 Repeated resolve/reopen cycles trigger a 24-hour automatic suppression after
 the fourth reopen. Manual suppression rules use simple `*` and `?` patterns

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,7 +15,10 @@ import (
 	"localirs/internal/finding"
 )
 
-const maxOperatorBodyBytes int64 = 16 * 1024
+const (
+	maxOperatorBodyBytes int64 = 16 * 1024
+	maxFindingsPageLimit       = 1000
+)
 
 type findingResponse struct {
 	FindingID     string          `json:"finding_id"`
@@ -31,6 +35,15 @@ type findingResponse struct {
 	DatasetID     uuid.UUID       `json:"dataset_id"`
 	AckNote       string          `json:"ack_note,omitempty"`
 	SuppressUntil *time.Time      `json:"suppress_until,omitempty"`
+}
+
+// findingsPageResponse is the paged list shape, returned only when the client
+// asks for a limit; without one the list stays a bare array for old clients.
+type findingsPageResponse struct {
+	Items      []findingResponse `json:"items"`
+	Total      int               `json:"total"`
+	NextCursor *string           `json:"next_cursor"`
+	AsOf       time.Time         `json:"as_of"`
 }
 
 type ackRequest struct {
@@ -92,21 +105,64 @@ func (h *handler) handleFindingsList(w http.ResponseWriter, r *http.Request) {
 		h.writeRepositoryFailure(w, "findings repository is not configured", nil)
 		return
 	}
-	query := finding.Query{
-		Host: r.URL.Query().Get("host"), Check: r.URL.Query().Get("check"),
-		Status: r.URL.Query().Get("status"), Severity: r.URL.Query().Get("severity"),
+	values := r.URL.Query()
+	limit, after, err := parsePagination(values.Get("limit"), values.Get("cursor"))
+	if err != nil {
+		h.writeInvalidOperatorInput(w, err)
+		return
 	}
-	items, err := h.deps.Findings.ListFindings(r.Context(), query, h.deps.Now().UTC())
+	query := finding.Query{
+		Host: values.Get("host"), Check: values.Get("check"),
+		Status: values.Get("status"), Severity: values.Get("severity"),
+	}
+	now := h.deps.Now().UTC()
+	items, err := h.deps.Findings.ListFindings(r.Context(), query, now)
 	if err != nil {
 		h.writeRepositoryFailure(w, "list findings", err)
 		return
 	}
+	if limit == 0 {
+		writeJSON(w, http.StatusOK, toFindingResponses(items, now))
+		return
+	}
+	page, next := finding.Page(items, after, limit)
+	response := findingsPageResponse{Items: toFindingResponses(page, now), Total: len(items), AsOf: now}
+	if next != nil {
+		encoded := next.Encode()
+		response.NextCursor = &encoded
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// parsePagination reads the optional limit and cursor. A zero limit means
+// the caller did not ask for pages; a cursor without a limit is an error.
+func parsePagination(limitValue, cursorValue string) (int, *finding.Cursor, error) {
+	if limitValue == "" {
+		if cursorValue != "" {
+			return 0, nil, errors.New("cursor requires limit")
+		}
+		return 0, nil, nil
+	}
+	limit, err := strconv.Atoi(limitValue)
+	if err != nil || limit < 1 || limit > maxFindingsPageLimit {
+		return 0, nil, fmt.Errorf("limit must be between 1 and %d", maxFindingsPageLimit)
+	}
+	if cursorValue == "" {
+		return limit, nil, nil
+	}
+	cursor, err := finding.ParseCursor(cursorValue)
+	if err != nil {
+		return 0, nil, err
+	}
+	return limit, &cursor, nil
+}
+
+func toFindingResponses(items []finding.Finding, now time.Time) []findingResponse {
 	response := make([]findingResponse, 0, len(items))
-	now := h.deps.Now().UTC()
 	for _, item := range items {
 		response = append(response, toFindingResponse(item, now))
 	}
-	writeJSON(w, http.StatusOK, response)
+	return response
 }
 
 func toFindingResponse(item finding.Finding, now time.Time) findingResponse {

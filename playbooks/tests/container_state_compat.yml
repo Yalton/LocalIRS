@@ -1,0 +1,56 @@
+---
+# Runs the container_state role against a fake `docker` so the image and
+# Compose label parsing is proven without a Docker daemon: one Compose
+# container with a healthcheck, one bare container with null labels.
+- name: Verify container_state reads image and Compose details
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-container-state-test
+  environment:
+    PATH: "{{ fixture_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  tasks:
+    - name: Isolate the fake docker command
+      block:
+        - name: Create the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a docker fixture
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              case "$1" in
+                info) exit 0 ;;
+                ps) printf '%s\n' c1 c2 ;;
+                inspect) printf '%s\n' '[{"Name":"/apps-postgres-1","Image":"sha256:9d1e","RestartCount":0,"State":{"Status":"running","ExitCode":0,"Health":{"Status":"healthy"}},"Config":{"Image":"postgres:17-alpine","Labels":{"com.docker.compose.project":"apps","com.docker.compose.project.working_dir":"/opt/stacks/apps","com.docker.compose.service":"postgres"}}},{"Name":"/loner","Image":"sha256:77aa","RestartCount":3,"State":{"Status":"exited","ExitCode":1},"Config":{"Image":"busybox:1.36","Labels":null}}]' ;;
+                *) exit 1 ;;
+              esac
+            dest: "{{ fixture_dir }}/docker"
+            mode: "0700"
+
+        - name: Run container_state against the fixture
+          ansible.builtin.include_role:
+            name: container_state
+
+        - name: Assert the image and Compose details reached the role contract
+          ansible.builtin.assert:
+            that:
+              - localirs_check_container_state.status == "ok"
+              - >-
+                localirs_check_container_state.data == [
+                {"name": "apps-postgres-1", "state": "running", "exit_code": 0, "health": "healthy", "restart_count": 0,
+                 "image": "postgres:17-alpine", "image_id": "sha256:9d1e", "compose_project": "apps",
+                 "compose_working_dir": "/opt/stacks/apps", "compose_service": "postgres"},
+                {"name": "loner", "state": "exited", "exit_code": 1, "health": "none", "restart_count": 3,
+                 "image": "busybox:1.36", "image_id": "sha256:77aa", "compose_project": "",
+                 "compose_working_dir": "", "compose_service": ""}]
+            fail_msg: "{{ localirs_check_container_state | to_json }}"
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent

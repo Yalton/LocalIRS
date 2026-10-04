@@ -112,10 +112,36 @@ type ContainerState struct {
 	RestartCount int
 }
 
+// Container is one container from a host's latest container_state data:
+// the image it runs and, when Compose started it, the project, folder and
+// service. HostName, DatasetID and UpdatedAt are filled when it is listed.
+type Container struct {
+	HostID            uuid.UUID
+	HostName          string
+	Name              string
+	State             string
+	Image             string
+	ImageID           string
+	ComposeProject    string
+	ComposeWorkingDir string
+	ComposeService    string
+	DatasetID         uuid.UUID
+	UpdatedAt         time.Time
+}
+
+// ContainerInventory replaces one host's container list. The evaluator
+// emits it only when container_state succeeded, so a blind sweep keeps the
+// previous list.
+type ContainerInventory struct {
+	HostID     uuid.UUID
+	Containers []Container
+}
+
 type Batch struct {
 	Observations    []Observation
 	Coverage        []Coverage
 	ContainerStates []ContainerState
+	Inventories     []ContainerInventory
 }
 
 // Evaluator turns one parsed sweep into observations and authoritative

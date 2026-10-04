@@ -533,6 +533,7 @@ ansible-playbook -i playbooks/tests/inventory-become-failure.yml playbooks/tests
 ansible-playbook playbooks/tests/disk_pressure_compat.yml
 ansible-playbook playbooks/tests/systemd_failed_compat.yml
 ansible-playbook playbooks/tests/freebsd_compat.yml
+ansible-playbook playbooks/tests/container_state_compat.yml
 ansible-playbook -i playbooks/tests/inventory-stuck-host.yml playbooks/tests/fast_sweep_stuck_host.yml
 ansible-playbook -i playbooks/tests/inventory-slow-compat.yml playbooks/tests/slow_sweep_compat.yml
 playbooks/tests/run-slow-shell-tests.sh

@@ -15,7 +15,7 @@
           - localirs_check_os_eol.data.applicable
           - localirs_check_os_eol.data.os_id | length > 0
           - localirs_check_os_eol.data.version_id | length > 0
-          - localirs_check_os_eol.data.appliance in ["", "truenas_scale", "proxmox_ve"]
+          - localirs_check_os_eol.data.appliance in ["none", "truenas_scale", "proxmox_ve"]
 
 - name: Verify security_updates accepts apt security output
   hosts: localhost

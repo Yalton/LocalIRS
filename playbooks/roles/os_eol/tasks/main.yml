@@ -16,7 +16,7 @@
     argv:
       - /bin/sh
       - -c
-      - if [ -x /usr/bin/midclt ]; then echo truenas_scale; elif [ -x /usr/bin/pveversion ]; then echo proxmox_ve; fi
+      - if [ -x /usr/bin/midclt ]; then echo truenas_scale; elif [ -x /usr/bin/pveversion ]; then echo proxmox_ve; else echo none; fi
   register: localirs_os_appliance
   changed_when: false
   failed_when: false

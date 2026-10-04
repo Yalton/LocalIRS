@@ -46,7 +46,7 @@ type securityUpdatesData struct {
 // knownAppliances and knownPackageManagers bound the optional hints the
 // collectors report; any other value is dropped rather than passed on.
 var (
-	knownAppliances      = map[string]bool{"truenas_scale": true, "proxmox_ve": true}
+	knownAppliances      = map[string]bool{"truenas_scale": true, "proxmox_ve": true, "none": true}
 	knownPackageManagers = map[string]bool{"apt": true, "dnf": true}
 )
 

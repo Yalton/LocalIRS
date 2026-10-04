@@ -775,3 +775,43 @@ func equalJSONValue(got json.RawMessage, want string) bool {
 	}
 	return reflect.DeepEqual(gotValue, wantValue)
 }
+
+// The collectors' appliance and package manager hints reach the evidence, so
+// downstream plans need not guess them; unknown values are dropped.
+func TestEvaluateSlowCarriesKnownApplianceAndPackageManagerHints(t *testing.T) {
+	for _, tc := range []struct {
+		name, appliance, packageManager string
+		wantEOL, wantUpdates            string
+	}{
+		{
+			name: "known hints", appliance: "TrueNAS_SCALE", packageManager: "apt",
+			wantEOL:     `{"appliance":"truenas_scale","applicable":true,"eol":"2026-08-01","os_id":"debian","version_id":"12"}`,
+			wantUpdates: `{"count":1,"package_manager":"apt","severity":"unknown","truncated":false,"updates":[{"name":"openssl","severity":"unknown","source":"stable-security"}]}`,
+		},
+		{
+			name: "unknown hints", appliance: "toaster; rm -rf /", packageManager: "pacman",
+			wantEOL:     `{"applicable":true,"eol":"2026-08-01","os_id":"debian","version_id":"12"}`,
+			wantUpdates: `{"count":1,"severity":"unknown","truncated":false,"updates":[{"name":"openssl","severity":"unknown","source":"stable-security"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hostID := uuid.MustParse("21000000-0000-0000-0000-000000000005")
+			batch := EvaluateSlow(slowInput(
+				slowCollectedAt,
+				reachableHost(hostID, "nas", withSlowChecks(
+					healthySlowChecks("debian", "12", "2028-06-10"),
+					finding.CheckOSEOL, check(finding.StatusOK, fmt.Sprintf(`{"applicable":true,"os_id":"debian","version_id":"12","eol":"2026-08-01","appliance":%q}`, tc.appliance), ""),
+					finding.CheckSecurityUpdates, check(finding.StatusOK, fmt.Sprintf(`{"applicable":true,"package_manager":%q,"updates":[{"name":"openssl","severity":"unknown","source":"stable-security"}]}`, tc.packageManager), ""),
+				)),
+			))
+			got := map[string]string{}
+			for _, o := range batch.Observations {
+				got[o.Check] = string(o.Evidence)
+			}
+			if got[finding.CheckOSEOL] != tc.wantEOL || got[finding.CheckSecurityUpdates] != tc.wantUpdates {
+				t.Fatalf("evidence = %v", got)
+			}
+			assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
+		})
+	}
+}

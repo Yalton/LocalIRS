@@ -10,6 +10,17 @@
   changed_when: false
   failed_when: false
 
+- name: Detect appliance distributions built on a general-purpose OS
+  ansible.builtin.command:
+    # TrueNAS SCALE and Proxmox VE report ID=debian; their own tools tell them apart.
+    argv:
+      - /bin/sh
+      - -c
+      - if [ -x /usr/bin/midclt ]; then echo truenas_scale; elif [ -x /usr/bin/pveversion ]; then echo proxmox_ve; else echo none; fi
+  register: localirs_os_appliance
+  changed_when: false
+  failed_when: false
+
 - name: Report os_eol as unavailable when os-release cannot be read
   ansible.builtin.set_fact:
     localirs_check_os_eol:
@@ -43,6 +54,7 @@
         applicable: true
         os_id: "{{ localirs_os_eol_os_id }}"
         version_id: "{{ localirs_os_eol_version_id }}"
+        appliance: "{{ localirs_os_appliance.stdout | default('') | trim }}"
   when: >-
     (localirs_os_release.rc | default(1)) == 0
     and (localirs_os_eol_os_id | default('') | length) > 0

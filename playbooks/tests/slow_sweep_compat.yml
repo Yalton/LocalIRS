@@ -15,6 +15,7 @@
           - localirs_check_os_eol.data.applicable
           - localirs_check_os_eol.data.os_id | length > 0
           - localirs_check_os_eol.data.version_id | length > 0
+          - localirs_check_os_eol.data.appliance in ["none", "truenas_scale", "proxmox_ve"]
 
 - name: Verify security_updates accepts apt security output
   hosts: localhost
@@ -61,6 +62,7 @@
               - localirs_check_security_updates.data.updates[0].name == "openssl"
               - localirs_check_security_updates.data.updates[0].severity == "unknown"
               - localirs_check_security_updates.data.updates[0].source == "stable-security"
+              - localirs_check_security_updates.data.package_manager == "apt"
       always:
         - name: Remove the fixture directory
           ansible.builtin.file:
@@ -154,6 +156,7 @@
               - localirs_check_security_updates.data.updates[0].severity == "high"
               - localirs_check_security_updates.data.updates[0].source == "FEDORA-2026-0001"
               - localirs_check_security_updates.data.updates[1].severity == "medium"
+              - localirs_check_security_updates.data.package_manager == "dnf"
       always:
         - name: Remove the fixture directory
           ansible.builtin.file:

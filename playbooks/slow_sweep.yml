@@ -89,7 +89,7 @@
       rescue:
         - name: Report FreeBSD slow checks unavailable after collection failed
           vars:
-            localirs_slow_failure_reason: "{{ (ansible_failed_result.msg | default('') | trim) or 'FreeBSD slow checks failed' }}"
+            localirs_slow_failure_reason: "FreeBSD slow checks failed"
           ansible.builtin.set_fact:
             localirs_check_os_eol: "{{ localirs_check_os_eol | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
             localirs_check_security_updates: "{{ localirs_check_security_updates | default({'status': 'unavailable', 'reason': localirs_slow_failure_reason}) }}"
@@ -238,7 +238,8 @@
                 'applicable': true,
                 'os_id': localirs_os_eol_os_id,
                 'version_id': localirs_os_eol_version_id,
-                'eol': localirs_os_eol_date | trim
+                'eol': localirs_os_eol_date | trim,
+                'appliance': localirs_os_eol_host_data.appliance | default('') | trim | lower
               }
             }
           }}

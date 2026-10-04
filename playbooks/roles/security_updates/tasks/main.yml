@@ -108,6 +108,7 @@
       data:
         applicable: true
         updates: "{{ localirs_security_update_entries | default([]) }}"
+        package_manager: "{{ 'apt' if (localirs_security_has_apt.rc | default(1)) == 0 else 'dnf' }}"
   when: >-
     (
       (localirs_security_has_apt.rc | default(1)) == 0

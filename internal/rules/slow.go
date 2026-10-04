@@ -28,6 +28,7 @@ type osEOLData struct {
 	OSID       string
 	VersionID  string
 	EOL        string
+	Appliance  string
 }
 
 type securityUpdate struct {
@@ -37,8 +38,24 @@ type securityUpdate struct {
 }
 
 type securityUpdatesData struct {
-	Applicable bool
-	Updates    []securityUpdate
+	Applicable     bool
+	Updates        []securityUpdate
+	PackageManager string
+}
+
+// knownAppliances and knownPackageManagers bound the optional hints the
+// collectors report; any other value is dropped rather than passed on.
+var (
+	knownAppliances      = map[string]bool{"truenas_scale": true, "proxmox_ve": true, "none": true}
+	knownPackageManagers = map[string]bool{"apt": true, "dnf": true}
+)
+
+func knownHint(value string, known map[string]bool) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if known[value] {
+		return value
+	}
+	return ""
 }
 
 type rebootRequiredData struct {
@@ -220,6 +237,7 @@ func evaluateOSEOL(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage)
 		OSID       string `json:"os_id"`
 		VersionID  string `json:"version_id"`
 		EOL        string `json:"eol"`
+		Appliance  string `json:"appliance"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -236,6 +254,7 @@ func evaluateOSEOL(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage)
 		OSID:       strings.TrimSpace(payload.OSID),
 		VersionID:  strings.TrimSpace(payload.VersionID),
 		EOL:        strings.TrimSpace(payload.EOL),
+		Appliance:  knownHint(payload.Appliance, knownAppliances),
 	}
 	if data.OSID == "" {
 		return slowCheckResult{}, fmt.Errorf("os_eol data missing os_id")
@@ -260,7 +279,7 @@ func evaluateOSEOL(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage)
 			Check:    finding.CheckOSEOL,
 			Subject:  subject,
 			Severity: finding.SeverityCritical,
-			Evidence: evidence(map[string]any{"applicable": data.Applicable, "os_id": data.OSID, "version_id": data.VersionID, "eol": data.EOL}),
+			Evidence: evidence(osEOLEvidence(data)),
 		})
 	case eolAt.Sub(collectedAt) <= 90*24*time.Hour:
 		result.observations = append(result.observations, finding.Observation{
@@ -268,16 +287,25 @@ func evaluateOSEOL(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage)
 			Check:    finding.CheckOSEOL,
 			Subject:  subject,
 			Severity: finding.SeverityWarning,
-			Evidence: evidence(map[string]any{"applicable": data.Applicable, "os_id": data.OSID, "version_id": data.VersionID, "eol": data.EOL}),
+			Evidence: evidence(osEOLEvidence(data)),
 		})
 	}
 	return result, nil
 }
 
+func osEOLEvidence(data osEOLData) map[string]any {
+	fields := map[string]any{"applicable": data.Applicable, "os_id": data.OSID, "version_id": data.VersionID, "eol": data.EOL}
+	if data.Appliance != "" {
+		fields["appliance"] = data.Appliance
+	}
+	return fields
+}
+
 func evaluateSecurityUpdates(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
-		Applicable *bool             `json:"applicable"`
-		Updates    *[]securityUpdate `json:"updates"`
+		Applicable     *bool             `json:"applicable"`
+		Updates        *[]securityUpdate `json:"updates"`
+		PackageManager string            `json:"package_manager"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -292,7 +320,7 @@ func evaluateSecurityUpdates(hostID uuid.UUID, raw json.RawMessage) (slowCheckRe
 		return slowCheckResult{}, fmt.Errorf("security_updates data missing updates")
 	}
 
-	data := securityUpdatesData{Applicable: true, Updates: make([]securityUpdate, 0, len(*payload.Updates))}
+	data := securityUpdatesData{Applicable: true, Updates: make([]securityUpdate, 0, len(*payload.Updates)), PackageManager: knownHint(payload.PackageManager, knownPackageManagers)}
 	for index, update := range *payload.Updates {
 		update.Name = strings.TrimSpace(update.Name)
 		update.Severity = strings.TrimSpace(update.Severity)
@@ -341,15 +369,23 @@ func evaluateSecurityUpdates(hostID uuid.UUID, raw json.RawMessage) (slowCheckRe
 			Check:    finding.CheckSecurityUpdates,
 			Subject:  severity,
 			Severity: observationSeverity,
-			Evidence: evidence(map[string]any{
-				"severity":  severity,
-				"count":     len(updates),
-				"updates":   kept,
-				"truncated": truncated,
-			}),
+			Evidence: evidence(securityUpdatesEvidence(severity, len(updates), kept, truncated, data.PackageManager)),
 		})
 	}
 	return result, nil
+}
+
+func securityUpdatesEvidence(severity string, count int, kept []securityUpdate, truncated bool, packageManager string) map[string]any {
+	fields := map[string]any{
+		"severity":  severity,
+		"count":     count,
+		"updates":   kept,
+		"truncated": truncated,
+	}
+	if packageManager != "" {
+		fields["package_manager"] = packageManager
+	}
+	return fields
 }
 
 func evaluateRebootRequired(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {

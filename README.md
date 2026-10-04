@@ -264,11 +264,12 @@ evidence. The authenticated operator API is:
 
 Set `LOCALIRS_READ_TOKEN` to a separate secret to let a client list findings
 without granting the operator's acknowledgment or suppression permissions.
-The reader token is accepted only by `GET /api/v1/findings`; leave it unset
+The reader token is accepted only by `GET /api/v1/findings` and `GET /api/v1/containers`; leave it unset
 to disable read-only access. `/healthz` remains unauthenticated.
 
 ```text
 GET  /api/v1/findings?host=&check=&status=&severity=&limit=&cursor=
+GET  /api/v1/containers               latest container list per host: image, Compose project, folder and service
 POST /api/v1/findings/{id}/ack       {"note":"..."}
 POST /api/v1/findings/{id}/suppress  {"until":"RFC3339","note":"..."}
 GET  /api/v1/suppressions

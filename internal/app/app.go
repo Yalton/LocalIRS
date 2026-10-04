@@ -109,6 +109,7 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 		ReaderAuth:     reader,
 		Sweeps:         sweepsSvc,
 		Findings:       store,
+		Containers:     store,
 		Deliverer:      syncSvc,
 		WebhookSecret:  cfg.PaimonWebhookSecret,
 		SweepIntervals: SweepIntervals(),

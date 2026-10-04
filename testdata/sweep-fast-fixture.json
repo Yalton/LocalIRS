@@ -15,8 +15,8 @@
         "container_state": {
           "status": "ok",
           "data": [
-            {"name": "nginx", "state": "running", "exit_code": 0, "health": "healthy", "restart_count": 0},
-            {"name": "postgres", "state": "running", "exit_code": 0, "health": "none", "restart_count": 2}
+            {"name": "nginx", "state": "running", "exit_code": 0, "health": "healthy", "restart_count": 0, "image": "nginx:1.27-alpine", "image_id": "sha256:4f3a", "compose_project": "web", "compose_working_dir": "/opt/stacks/web", "compose_service": "nginx"},
+            {"name": "postgres", "state": "running", "exit_code": 0, "health": "none", "restart_count": 2, "image": "postgres:17-alpine", "image_id": "sha256:9d1e", "compose_project": "web", "compose_working_dir": "/opt/stacks/web", "compose_service": "db"}
           ]
         },
         "systemd_failed": {

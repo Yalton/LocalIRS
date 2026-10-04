@@ -74,7 +74,7 @@ func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Recor
 			return fmt.Errorf("persist container state %s/%s: %w", state.HostID, state.Subject, err)
 		}
 	}
-	return nil
+	return replaceContainerInventories(ctx, tx, record.Evaluation.Inventories, record.DatasetID, eventAt)
 }
 
 func validateBatch(batch finding.Batch) error {
@@ -119,6 +119,21 @@ func validateBatch(batch finding.Batch) error {
 			return fmt.Errorf("container state %s is duplicated", key)
 		}
 		seenStates[key] = struct{}{}
+	}
+	seenInventories := make(map[uuid.UUID]struct{}, len(batch.Inventories))
+	for _, inventory := range batch.Inventories {
+		if inventory.HostID == uuid.Nil {
+			return errors.New("container inventory host ID must not be nil")
+		}
+		if _, ok := seenInventories[inventory.HostID]; ok {
+			return fmt.Errorf("container inventory for host %s is duplicated", inventory.HostID)
+		}
+		seenInventories[inventory.HostID] = struct{}{}
+		for _, c := range inventory.Containers {
+			if strings.TrimSpace(c.Name) == "" {
+				return fmt.Errorf("container inventory for host %s has an empty name", inventory.HostID)
+			}
+		}
 	}
 	return nil
 }

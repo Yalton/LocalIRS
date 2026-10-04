@@ -23,9 +23,11 @@ type Dependencies struct {
 	// Auth is reserved for operator-facing routes. It is deliberately separate
 	// from the Paimon webhook credential and is not used by /healthz.
 	Auth       auth.Validator
-	ReaderAuth *auth.Validator // accepted only by GET /api/v1/findings
+	ReaderAuth *auth.Validator // accepted only by GET /api/v1/findings and GET /api/v1/containers
 	Sweeps     *sweep.Service
 	Findings   finding.Repository
+	// Containers serves GET /api/v1/containers; nil answers 500.
+	Containers ContainerLister
 	// Deliverer is the ordered synchronization path used in production. The
 	// direct Sweeps fallback keeps this handler usable by phase-1a callers and
 	// tests that do not need Paimon-wide recovery.
@@ -81,6 +83,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	h.mux.HandleFunc("POST /webhooks/paimon", h.handlePaimonWebhook)
 	h.mux.HandleFunc("GET /healthz", h.handleHealthz)
 	h.registerFindingRoutes()
+	h.mux.HandleFunc("GET /api/v1/containers", h.handleContainersList)
 	return h
 }
 

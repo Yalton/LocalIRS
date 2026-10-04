@@ -289,3 +289,75 @@ func TestServiceRejectsUnknownSweep(t *testing.T) {
 		t.Fatalf("evaluate unknown sweep error = %v, want ErrUnknownSweep", err)
 	}
 }
+
+func TestContainerStateCarriesImageAndComposeDetails(t *testing.T) {
+	hostID := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	input := finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "botbox", map[string]finding.CheckInput{
+		finding.CheckDiskPressure: check(finding.StatusOK, `[]`, ""),
+		finding.CheckContainerState: check(finding.StatusOK, `[
+			{"name":"billbot","state":"exited","exit_code":1,"health":"none","restart_count":0,
+			 "image":"ghcr.io/yalt/billbot:latest","image_id":"sha256:5b7c","compose_project":"billbot",
+			 "compose_working_dir":"/opt/billbot","compose_service":"billbot"},
+			{"name":"loner","state":"running","exit_code":0,"health":"none","restart_count":0,
+			 "image":"busybox:1.36","image_id":"sha256:77aa"}
+		]`, ""),
+		finding.CheckSystemdFailed: check(finding.StatusOK, `[]`, ""),
+		finding.CheckOOMKill:       check(finding.StatusOK, `[]`, ""),
+	})}}
+
+	batch := EvaluateWithPrevious(input, nil)
+	if len(batch.Observations) != 1 || batch.Observations[0].Subject != "billbot:exit" {
+		t.Fatalf("observations = %#v, want only billbot:exit", batch.Observations)
+	}
+	var evidence map[string]any
+	if err := json.Unmarshal(batch.Observations[0].Evidence, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if evidence["image"] != "ghcr.io/yalt/billbot:latest" || evidence["compose_working_dir"] != "/opt/billbot" || evidence["compose_service"] != "billbot" {
+		t.Fatalf("evidence = %v, want the image and Compose details", evidence)
+	}
+	want := []finding.ContainerInventory{{HostID: hostID, Containers: []finding.Container{
+		{HostID: hostID, Name: "billbot", State: "exited", Image: "ghcr.io/yalt/billbot:latest", ImageID: "sha256:5b7c",
+			ComposeProject: "billbot", ComposeWorkingDir: "/opt/billbot", ComposeService: "billbot"},
+		{HostID: hostID, Name: "loner", State: "running", Image: "busybox:1.36", ImageID: "sha256:77aa"},
+	}}}
+	if !reflect.DeepEqual(batch.Inventories, want) {
+		t.Fatalf("inventories = %#v, want %#v", batch.Inventories, want)
+	}
+}
+
+func TestContainerEvidenceWithoutDetailsKeepsItsOldShape(t *testing.T) {
+	hostID := uuid.MustParse("33333333-3333-3333-3333-333333333333")
+	input := finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "truenas", map[string]finding.CheckInput{
+		finding.CheckDiskPressure:   check(finding.StatusOK, `[]`, ""),
+		finding.CheckContainerState: check(finding.StatusOK, `[{"name":"web","state":"exited","exit_code":1,"health":"none","restart_count":0}]`, ""),
+		finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
+		finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+	})}}
+	batch := EvaluateWithPrevious(input, nil)
+	want := `{"name":"web","state":"exited","exit_code":1,"health":"none","restart_count":0}`
+	if len(batch.Observations) != 1 || string(batch.Observations[0].Evidence) != want {
+		t.Fatalf("evidence = %s, want exactly %s", batch.Observations[0].Evidence, want)
+	}
+}
+
+func TestBlindContainerStateLeavesTheInventoryAlone(t *testing.T) {
+	hostID := uuid.MustParse("44444444-4444-4444-4444-444444444444")
+	checks := func(containers finding.CheckInput) finding.Input {
+		return finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "mediabox", map[string]finding.CheckInput{
+			finding.CheckDiskPressure:   check(finding.StatusOK, `[]`, ""),
+			finding.CheckContainerState: containers,
+			finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
+			finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+		})}}
+	}
+	blind := EvaluateWithPrevious(checks(check(finding.StatusUnavailable, "", "docker not installed or not running")), nil)
+	if len(blind.Inventories) != 0 {
+		t.Fatalf("a blind check must not replace the inventory: %#v", blind.Inventories)
+	}
+	empty := EvaluateWithPrevious(checks(check(finding.StatusOK, `[]`, "")), nil)
+	want := []finding.ContainerInventory{{HostID: hostID, Containers: []finding.Container{}}}
+	if !reflect.DeepEqual(empty.Inventories, want) {
+		t.Fatalf("a host with no containers must clear its inventory: %#v", empty.Inventories)
+	}
+}

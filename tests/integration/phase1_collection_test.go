@@ -500,6 +500,7 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 		Auth:           validator,
 		Sweeps:         sweepsSvc,
 		Findings:       store,
+		Containers:     store,
 		Deliverer:      syncSvc,
 		WebhookSecret:  "", // unauthenticated delivery, the supported trusted-network mode
 		SweepIntervals: app.SweepIntervals(),
@@ -541,6 +542,32 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	}
 	if caughtUpSweeps != 2 {
 		t.Fatalf("catch-up sweep rows = %d, want 2", caughtUpSweeps)
+	}
+
+	// --- The fast fixture's Compose labels reach the container inventory. ---
+	containersReq := httptest.NewRequest(http.MethodGet, "/api/v1/containers", nil)
+	containersReq.Header.Set("Authorization", "Bearer test-bearer-token")
+	containersRec := httptest.NewRecorder()
+	handler.ServeHTTP(containersRec, containersReq)
+	var inventory struct {
+		Items []struct {
+			Host              string `json:"host"`
+			Name              string `json:"name"`
+			Image             string `json:"image"`
+			ComposeWorkingDir string `json:"compose_working_dir"`
+			ComposeService    string `json:"compose_service"`
+		} `json:"items"`
+	}
+	if containersRec.Code != http.StatusOK {
+		t.Fatalf("containers status = %d; body: %s", containersRec.Code, containersRec.Body.String())
+	}
+	if err := json.Unmarshal(containersRec.Body.Bytes(), &inventory); err != nil {
+		t.Fatalf("decode containers: %v", err)
+	}
+	if len(inventory.Items) != 2 || inventory.Items[0].Host != "serviceStore" || inventory.Items[0].Name != "nginx" ||
+		inventory.Items[1].Image != "postgres:17-alpine" || inventory.Items[1].ComposeWorkingDir != "/opt/stacks/web" ||
+		inventory.Items[1].ComposeService != "db" {
+		t.Fatalf("container inventory = %+v, want serviceStore's two Compose containers", inventory.Items)
 	}
 
 	rec := postWebhook(t, handler, fastDatasetID, "complete")

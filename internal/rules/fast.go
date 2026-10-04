@@ -123,7 +123,7 @@ func EvaluateWithPrevious(input finding.Input, previous RestartCounts) finding.B
 				continue
 			}
 
-			observations, states, err := evaluateCheckSafely(checkName, item.Host.ID, check.Data, previous[item.Host.ID])
+			observations, states, containers, err := evaluateCheckSafely(checkName, item.Host.ID, check.Data, previous[item.Host.ID])
 			if err != nil {
 				batch.Observations = append(batch.Observations, unavailable(item.Host.ID, checkName, err.Error()))
 				continue
@@ -131,6 +131,9 @@ func EvaluateWithPrevious(input finding.Input, previous RestartCounts) finding.B
 			batch.Coverage = append(batch.Coverage, finding.Coverage{HostID: item.Host.ID, Check: checkName})
 			batch.Observations = append(batch.Observations, observations...)
 			batch.ContainerStates = append(batch.ContainerStates, states...)
+			if checkName == finding.CheckContainerState {
+				batch.Inventories = append(batch.Inventories, finding.ContainerInventory{HostID: item.Host.ID, Containers: containers})
+			}
 		}
 	}
 	return batch
@@ -167,11 +170,12 @@ func evidence(value any) []byte {
 	return encoded
 }
 
-func evaluateCheckSafely(checkName string, hostID uuid.UUID, raw json.RawMessage, previous map[string]int) (observations []finding.Observation, states []finding.ContainerState, err error) {
+func evaluateCheckSafely(checkName string, hostID uuid.UUID, raw json.RawMessage, previous map[string]int) (observations []finding.Observation, states []finding.ContainerState, containers []finding.Container, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			observations = nil
 			states = nil
+			containers = nil
 			err = fmt.Errorf("rule evaluator panic: %v", recovered)
 		}
 	}()
@@ -180,7 +184,7 @@ func evaluateCheckSafely(checkName string, hostID uuid.UUID, raw json.RawMessage
 	case finding.CheckDiskPressure:
 		observations, err = evaluateDisk(hostID, raw)
 	case finding.CheckContainerState:
-		observations, states, err = evaluateContainers(hostID, raw, previous)
+		observations, states, containers, err = evaluateContainers(hostID, raw, previous)
 	case finding.CheckSystemdFailed:
 		observations, err = evaluateSystemd(hostID, raw)
 	case finding.CheckOOMKill:
@@ -188,7 +192,7 @@ func evaluateCheckSafely(checkName string, hostID uuid.UUID, raw json.RawMessage
 	default:
 		err = fmt.Errorf("unsupported fast check %q", checkName)
 	}
-	return observations, states, err
+	return observations, states, containers, err
 }
 
 type diskEntry struct {
@@ -237,30 +241,44 @@ func pressureSeverity(percent int) string {
 	}
 }
 
+// containerEntry is one container_state data entry. The image and Compose
+// fields are optional (older sweeps and FreeBSD jails have none) and
+// omitted from evidence when empty, so evidence for such entries is
+// unchanged.
 type containerEntry struct {
-	Name         string `json:"name"`
-	State        string `json:"state"`
-	ExitCode     int    `json:"exit_code"`
-	Health       string `json:"health"`
-	RestartCount int    `json:"restart_count"`
+	Name              string `json:"name"`
+	State             string `json:"state"`
+	ExitCode          int    `json:"exit_code"`
+	Health            string `json:"health"`
+	RestartCount      int    `json:"restart_count"`
+	Image             string `json:"image,omitempty"`
+	ImageID           string `json:"image_id,omitempty"`
+	ComposeProject    string `json:"compose_project,omitempty"`
+	ComposeWorkingDir string `json:"compose_working_dir,omitempty"`
+	ComposeService    string `json:"compose_service,omitempty"`
 }
 
-func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[string]int) ([]finding.Observation, []finding.ContainerState, error) {
+func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[string]int) ([]finding.Observation, []finding.ContainerState, []finding.Container, error) {
 	var entries []containerEntry
 	if err := decodeArray(raw, &entries); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var observations []finding.Observation
 	states := make([]finding.ContainerState, 0, len(entries))
+	containers := make([]finding.Container, 0, len(entries))
 	for _, entry := range entries {
 		name := strings.TrimSpace(entry.Name)
 		if name == "" {
-			return nil, nil, fmt.Errorf("container entry has an empty name")
+			return nil, nil, nil, fmt.Errorf("container entry has an empty name")
 		}
 		if entry.RestartCount < 0 {
-			return nil, nil, fmt.Errorf("container %q has a negative restart count", name)
+			return nil, nil, nil, fmt.Errorf("container %q has a negative restart count", name)
 		}
 		states = append(states, finding.ContainerState{HostID: hostID, Subject: name, RestartCount: entry.RestartCount})
+		containers = append(containers, finding.Container{
+			HostID: hostID, Name: name, State: entry.State, Image: entry.Image, ImageID: entry.ImageID,
+			ComposeProject: entry.ComposeProject, ComposeWorkingDir: entry.ComposeWorkingDir, ComposeService: entry.ComposeService,
+		})
 		if strings.EqualFold(entry.State, "exited") && entry.ExitCode != 0 {
 			observations = append(observations, containerObservation(hostID, name+":exit", entry))
 		}
@@ -272,7 +290,7 @@ func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[stri
 			observations = append(observations, containerObservation(hostID, name+":restarts", entry))
 		}
 	}
-	return observations, states, nil
+	return observations, states, containers, nil
 }
 
 func containerObservation(hostID uuid.UUID, subject string, entry containerEntry) finding.Observation {

@@ -94,11 +94,20 @@ func (h *handler) operatorAuthorized(w http.ResponseWriter, r *http.Request) boo
 	return false
 }
 
-func (h *handler) handleFindingsList(w http.ResponseWriter, r *http.Request) {
+// readerAuthorized admits the operator token or the read-only reader token,
+// answering 401 itself when neither matches.
+func (h *handler) readerAuthorized(w http.ResponseWriter, r *http.Request) bool {
 	header := r.Header.Get("Authorization")
-	if !h.deps.Auth.ValidAuthorizationHeader(header) &&
-		(h.deps.ReaderAuth == nil || !h.deps.ReaderAuth.ValidAuthorizationHeader(header)) {
-		w.WriteHeader(http.StatusUnauthorized)
+	if h.deps.Auth.ValidAuthorizationHeader(header) ||
+		(h.deps.ReaderAuth != nil && h.deps.ReaderAuth.ValidAuthorizationHeader(header)) {
+		return true
+	}
+	w.WriteHeader(http.StatusUnauthorized)
+	return false
+}
+
+func (h *handler) handleFindingsList(w http.ResponseWriter, r *http.Request) {
+	if !h.readerAuthorized(w, r) {
 		return
 	}
 	if h.deps.Findings == nil {

@@ -102,12 +102,22 @@
 # moment this task's `when:` was about to skip it safely.
 - name: Build the list of containers
   ansible.builtin.set_fact:
+    # .Config.Labels is null on a container started without labels, so it
+    # goes through default({}, true) before .get(); every new key is a plain
+    # string, empty when unknown. .Config.Image is the reference the
+    # container was started from (what image_inventory reports as
+    # `reference`); .Image is the local image ID.
     localirs_container_entries: "{{ (localirs_container_entries | default([])) + [{
         'name': (item.Name | regex_replace('^/', '')),
         'state': item.State.Status,
         'exit_code': item.State.ExitCode,
         'health': (item.State.Health.Status | default('none', true)),
-        'restart_count': item.RestartCount
+        'restart_count': item.RestartCount,
+        'image': (item.Config.Image | default('', true)),
+        'image_id': (item.Image | default('', true)),
+        'compose_project': ((item.Config.Labels | default({}, true)).get('com.docker.compose.project', '')),
+        'compose_working_dir': ((item.Config.Labels | default({}, true)).get('com.docker.compose.project.working_dir', '')),
+        'compose_service': ((item.Config.Labels | default({}, true)).get('com.docker.compose.service', ''))
       }] }}"
   loop: >-
     {{

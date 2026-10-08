@@ -26,9 +26,12 @@ Paimon's retained datasets for both registered sweep sources and catches up
 anything newer than the durable checkpoint before the HTTP listener starts,
 so a LocalIRS restart does not silently lose either cadence's sweeps.
 
-Phase 1c still has no generated report, notification channel, or Kuma
-trigger. Volume capping and prose reporting are later work; this phase keeps
-all underlying findings durable and queryable.
+LocalIRS does not send notifications directly. Its findings API exposes a
+stable `episode_started_at` for each finding, including a reopened one, and
+updates severity when an ongoing disk finding crosses a threshold. Ancilla
+can read the `disk_pressure` lifecycle through its existing read-only token
+and deliver warning, critical and resolution notices to the Matrix Alerts
+room. Volume capping, generated reports and Kuma triggers remain separate.
 
 ## Prerequisites
 

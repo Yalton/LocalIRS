@@ -162,12 +162,18 @@ type Finding struct {
 	LifecycleStatus LifecycleStatus
 	Disposition     Disposition
 	FirstSeen       time.Time
-	LastSeen        time.Time
-	ResolvedAt      *time.Time
-	Evidence        json.RawMessage
-	DatasetID       uuid.UUID
-	AckNote         string
-	SuppressUntil   *time.Time
+	// EpisodeStartedAt is FirstSeen for the first occurrence and the latest
+	// reopen time after a resolution. It is stable across ongoing sweeps.
+	EpisodeStartedAt time.Time
+	// AlertStateEventID identifies the latest new, reopened, or severity
+	// transition event. Each transition gets a distinct durable alert key.
+	AlertStateEventID int64
+	LastSeen          time.Time
+	ResolvedAt        *time.Time
+	Evidence          json.RawMessage
+	DatasetID         uuid.UUID
+	AckNote           string
+	SuppressUntil     *time.Time
 }
 
 // EffectiveStatus projects the two internal state dimensions into the public

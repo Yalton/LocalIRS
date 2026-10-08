@@ -130,7 +130,7 @@ func TestFindingsListPassesFiltersAndReturnsOperatorFields(t *testing.T) {
 		FindingID: "finding-1", HostID: uuid.New(), HostName: "serviceStore",
 		Check: finding.CheckDiskPressure, Subject: "/", Severity: finding.SeverityCritical,
 		LifecycleStatus: finding.LifecycleOngoing, Disposition: finding.DispositionActive,
-		FirstSeen: time.Date(2026, 8, 30, 11, 0, 0, 0, time.UTC), LastSeen: time.Date(2026, 8, 30, 11, 5, 0, 0, time.UTC),
+		FirstSeen: time.Date(2026, 8, 30, 11, 0, 0, 0, time.UTC), EpisodeStartedAt: time.Date(2026, 8, 30, 11, 2, 0, 0, time.UTC), AlertStateEventID: 42, LastSeen: time.Date(2026, 8, 30, 11, 5, 0, 0, time.UTC),
 		Evidence: json.RawMessage(`{"pct":92}`), DatasetID: uuid.New(),
 	}
 	repo := &fakeFindingRepository{items: []finding.Finding{item}}
@@ -149,7 +149,7 @@ func TestFindingsListPassesFiltersAndReturnsOperatorFields(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if len(response) != 1 || response[0]["finding_id"] != "finding-1" || response[0]["status"] != "ongoing" {
+	if len(response) != 1 || response[0]["finding_id"] != "finding-1" || response[0]["status"] != "ongoing" || response[0]["episode_started_at"] != "2026-08-30T11:02:00Z" || response[0]["alert_state_event_id"] != float64(42) {
 		t.Fatalf("response = %#v", response)
 	}
 }

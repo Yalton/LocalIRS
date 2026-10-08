@@ -198,13 +198,14 @@ func (p *Postgres) applyObservation(ctx context.Context, tx pgx.Tx, record sweep
 	var lifecycleValue, dispositionValue string
 	var firstSeen, lastSeen time.Time
 	var resolvedAt, suppressUntil *time.Time
+	var oldSeverity string
 	var ackNoteValue pgtype.Text
 	err := tx.QueryRow(ctx, `
-		SELECT lifecycle_status, disposition, first_seen, last_seen, resolved_at, ack_note, suppress_until
+		SELECT lifecycle_status, disposition, first_seen, last_seen, resolved_at, ack_note, suppress_until, severity
 		FROM findings
 		WHERE finding_id = $1
 		FOR UPDATE
-	`, findingID).Scan(&lifecycleValue, &dispositionValue, &firstSeen, &lastSeen, &resolvedAt, &ackNoteValue, &suppressUntil)
+	`, findingID).Scan(&lifecycleValue, &dispositionValue, &firstSeen, &lastSeen, &resolvedAt, &ackNoteValue, &suppressUntil, &oldSeverity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		lifecycle := finding.LifecycleNew
 		disposition := finding.DispositionActive
@@ -303,10 +304,15 @@ func (p *Postgres) applyObservation(ctx context.Context, tx pgx.Tx, record sweep
 		UPDATE findings
 		SET lifecycle_status = $2, disposition = $3, last_seen = $4,
 			resolved_at = $5, evidence = $6, dataset_id = $7,
-			ack_note = $8, suppress_until = $9
+			ack_note = $8, suppress_until = $9, severity = $10
 		WHERE finding_id = $1
-	`, findingID, newLifecycle, newDisposition, eventAt, resolvedAt, observation.Evidence, record.DatasetID, ackNote, newSuppressUntil); err != nil {
+	`, findingID, newLifecycle, newDisposition, eventAt, resolvedAt, observation.Evidence, record.DatasetID, ackNote, newSuppressUntil, observation.Severity); err != nil {
 		return fmt.Errorf("update finding %s: %w", findingID, err)
+	}
+	if oldSeverity != observation.Severity {
+		if err := insertFindingEvent(ctx, tx, findingID, "severity_changed", string(newLifecycle), string(newLifecycle), eventAt, record.DatasetID, oldSeverity+" -> "+observation.Severity); err != nil {
+			return err
+		}
 	}
 	if eventType != "" {
 		if err := insertFindingEvent(ctx, tx, findingID, eventType, string(oldLifecycle), string(newLifecycle), eventAt, record.DatasetID, ""); err != nil {
@@ -469,7 +475,17 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT f.finding_id, f.host_id, h.name, f.check_name, f.subject, f.severity,
-		       f.lifecycle_status, f.disposition, f.first_seen, f.last_seen,
+		       f.lifecycle_status, f.disposition, f.first_seen,
+		       CASE WHEN f.check_name = 'disk_pressure' THEN COALESCE((
+		           SELECT e.occurred_at FROM finding_events e
+		           WHERE e.finding_id = f.finding_id AND e.event_type = 'reopened'
+		           ORDER BY e.occurred_at DESC LIMIT 1
+		       ), f.first_seen) ELSE f.first_seen END,
+		       CASE WHEN f.check_name = 'disk_pressure' THEN COALESCE((
+		           SELECT e.id FROM finding_events e
+		           WHERE e.finding_id = f.finding_id AND e.event_type IN ('new', 'reopened', 'severity_changed')
+		           ORDER BY e.id DESC LIMIT 1
+		       ), 0) ELSE 0 END, f.last_seen,
 		       f.resolved_at, f.evidence, f.dataset_id, f.ack_note, f.suppress_until
 		FROM findings f
 		JOIN hosts h ON h.id = f.host_id
@@ -489,7 +505,7 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 		var ackNoteValue pgtype.Text
 		if err := rows.Scan(
 			&item.FindingID, &item.HostID, &item.HostName, &item.Check, &item.Subject, &item.Severity,
-			&lifecycleValue, &dispositionValue, &item.FirstSeen, &item.LastSeen,
+			&lifecycleValue, &dispositionValue, &item.FirstSeen, &item.EpisodeStartedAt, &item.AlertStateEventID, &item.LastSeen,
 			&item.ResolvedAt, &evidence, &item.DatasetID, &ackNoteValue, &item.SuppressUntil,
 		); err != nil {
 			return nil, err

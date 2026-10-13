@@ -172,10 +172,15 @@ entries = [
     {
         "VulnerabilityID": f"CVE-2099-{idx:04d}",
         "PkgName": f"pkg-{idx}",
-        "Severity": "CRITICAL" if idx == 2000 else "LOW",
+        "Severity": "CRITICAL" if idx == 2000 else "HIGH",
         "FixedVersion": "1.0.0",
     }
     for idx in range(2001)
+] + [
+    # Below high is never reported, so it neither fills the cap nor counts
+    # toward the total.
+    {"VulnerabilityID": f"CVE-2098-{idx:04d}", "PkgName": f"low-{idx}", "Severity": severity, "FixedVersion": "1.0.0"}
+    for idx, severity in enumerate(["LOW", "MEDIUM", "UNKNOWN", ""])
 ]
 print(json.dumps({"Results": [{"Vulnerabilities": entries}]}))
 PY
@@ -367,10 +372,9 @@ if len(images) != 2 or images[0] != {
     "digest": "sha256:111",
     "vulnerabilities": [
         {"id": "CVE-2099-0001", "package": "openssl", "severity": "critical", "fixed_version": "3.0.99"},
-        {"id": "CVE-2099-0002", "package": "glibc", "severity": "medium", "fixed_version": "2.99"},
     ],
 }:
-    raise SystemExit("alpha successful scan mismatch")
+    raise SystemExit("alpha successful scan mismatch (the MEDIUM glibc CVE must be dropped)")
 
 # Over the 2000 cap the image is kept, capped, with its most severe entries.
 huge = images[1]
@@ -399,7 +403,6 @@ if beta["data"]["images"] != [{
     "digest": "sha256:111",
     "vulnerabilities": [
         {"id": "CVE-2099-0001", "package": "openssl", "severity": "critical", "fixed_version": "3.0.99"},
-        {"id": "CVE-2099-0002", "package": "glibc", "severity": "medium", "fixed_version": "2.99"},
     ],
 }]:
     raise SystemExit("beta did not reuse the shared digest scan result")
@@ -491,7 +494,7 @@ if args[0] == "sbom":
         sys.exit(3)
     if marker.startswith("TAR:sha256:e"):
         entries = [
-            {"VulnerabilityID": f"CVE-2099-{idx:04d}", "PkgName": f"pkg-{idx}", "Severity": "CRITICAL" if idx == 7 else "LOW", "FixedVersion": "1"}
+            {"VulnerabilityID": f"CVE-2099-{idx:04d}", "PkgName": f"pkg-{idx}", "Severity": "CRITICAL" if idx == 7 else "HIGH", "FixedVersion": "1"}
             for idx in range(2001)
         ]
     else:

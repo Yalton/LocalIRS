@@ -25,6 +25,10 @@ DEFAULT_TIMEOUT_SECONDS = 300
 LIMIT = 2000
 MAX_TIMEOUT_SECONDS = 300
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
+# Only these are reported. The operator acts on critical and high CVEs; the
+# medium, low and unknown long tail of base-image packages was most of the
+# volume and none of the signal.
+REPORTED_SEVERITIES = frozenset({"critical", "high"})
 TIMEOUT_KILL_GRACE_SECONDS = 0.2
 
 # Locally built images (no registry digest) are exported from their host with
@@ -88,6 +92,9 @@ def normalize_vulnerabilities(payload: dict[str, object]) -> tuple[list[dict[str
         for vuln in entries:
             if not isinstance(vuln, dict):
                 return [], TRIVY_MALFORMED_REASON
+            severity = normalize_severity(vuln.get("Severity"))
+            if severity not in REPORTED_SEVERITIES:
+                continue
             vuln_id = str(vuln.get("VulnerabilityID", "") or "").strip()
             package = str(vuln.get("PkgName", "") or "").strip()
             key = (vuln_id, package)
@@ -98,7 +105,7 @@ def normalize_vulnerabilities(payload: dict[str, object]) -> tuple[list[dict[str
                 {
                     "id": vuln_id,
                     "package": package,
-                    "severity": normalize_severity(vuln.get("Severity")),
+                    "severity": severity,
                     "fixed_version": str(vuln.get("FixedVersion", "") or "").strip(),
                 }
             )
@@ -209,7 +216,8 @@ def scan_result(
     if error:
         return {"reason": malformed_reason if error == TRIVY_MALFORMED_REASON else error}
     # Past the cap only the most severe LIMIT are kept (the list is sorted by
-    # severity), and the image is marked capped with its full count, so one
+    # severity), and the image is marked capped with its full reported count
+    # (critical and high only), so one
     # huge image stays scanned instead of blanking the host's coverage.
     if len(vulnerabilities) > LIMIT:
         return {"vulnerabilities": vulnerabilities[:LIMIT], "capped": True, "total": len(vulnerabilities)}

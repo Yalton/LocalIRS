@@ -214,6 +214,7 @@ type storedFinding struct {
 	resolvedAt    *time.Time
 	ackNote       pgtype.Text
 	suppressUntil *time.Time
+	severity      string
 }
 
 // findingEventRows accumulates finding_events rows for one multi-row INSERT.
@@ -279,7 +280,7 @@ func loadHostNames(ctx context.Context, tx pgx.Tx, observations []keyedObservati
 // opposite orders.
 func lockFindings(ctx context.Context, tx pgx.Tx, ids []string) (map[string]storedFinding, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT finding_id, lifecycle_status, disposition, resolved_at, ack_note, suppress_until
+		SELECT finding_id, lifecycle_status, disposition, resolved_at, ack_note, suppress_until, severity
 		FROM findings
 		WHERE finding_id = ANY($1::text[])
 		ORDER BY finding_id
@@ -293,7 +294,7 @@ func lockFindings(ctx context.Context, tx pgx.Tx, ids []string) (map[string]stor
 	for rows.Next() {
 		var id string
 		var item storedFinding
-		if err := rows.Scan(&id, &item.lifecycle, &item.disposition, &item.resolvedAt, &item.ackNote, &item.suppressUntil); err != nil {
+		if err := rows.Scan(&id, &item.lifecycle, &item.disposition, &item.resolvedAt, &item.ackNote, &item.suppressUntil, &item.severity); err != nil {
 			return nil, err
 		}
 		result[id] = item
@@ -371,9 +372,9 @@ func applyObservations(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID, obse
 		suppressUntil                                                         []pgtype.Timestamptz
 	}
 	var update struct {
-		ids, lifecycles, dispositions, evidence []string
-		resolvedAt, suppressUntil               []pgtype.Timestamptz
-		ackNotes                                []pgtype.Text
+		ids, lifecycles, dispositions, evidence, severities []string
+		resolvedAt, suppressUntil                           []pgtype.Timestamptz
+		ackNotes                                            []pgtype.Text
 	}
 	var events findingEventRows
 
@@ -468,6 +469,10 @@ func applyObservations(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID, obse
 		update.evidence = append(update.evidence, string(observation.Evidence))
 		update.ackNotes = append(update.ackNotes, ackNote)
 		update.suppressUntil = append(update.suppressUntil, timestamptz(newSuppressUntil))
+		update.severities = append(update.severities, observation.Severity)
+		if current.severity != observation.Severity {
+			events.add(findingID, "severity_changed", string(newLifecycle), string(newLifecycle), current.severity+" -> "+observation.Severity)
+		}
 		if eventType != "" {
 			events.add(findingID, eventType, string(oldLifecycle), string(newLifecycle), "")
 		}
@@ -499,12 +504,12 @@ func applyObservations(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID, obse
 			UPDATE findings AS f
 			SET lifecycle_status = u.lifecycle_status, disposition = u.disposition, last_seen = $1,
 				resolved_at = u.resolved_at, evidence = u.evidence::jsonb, dataset_id = $2,
-				ack_note = u.ack_note, suppress_until = u.suppress_until
-			FROM unnest($3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[], $9::timestamptz[])
-			     AS u(finding_id, lifecycle_status, disposition, resolved_at, evidence, ack_note, suppress_until)
+				ack_note = u.ack_note, suppress_until = u.suppress_until, severity = u.severity
+			FROM unnest($3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[], $9::timestamptz[], $10::text[])
+			     AS u(finding_id, lifecycle_status, disposition, resolved_at, evidence, ack_note, suppress_until, severity)
 			WHERE f.finding_id = u.finding_id
 		`, eventAt, datasetID, update.ids, update.lifecycles, update.dispositions, update.resolvedAt,
-			update.evidence, update.ackNotes, update.suppressUntil); err != nil {
+			update.evidence, update.ackNotes, update.suppressUntil, update.severities); err != nil {
 			return fmt.Errorf("update %d findings: %w", len(update.ids), err)
 		}
 	}
@@ -660,7 +665,17 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 	}
 	rows, err := p.pool.Query(ctx, `
 		SELECT f.finding_id, f.host_id, h.name, f.check_name, f.subject, f.severity,
-		       f.lifecycle_status, f.disposition, f.first_seen, f.last_seen,
+		       f.lifecycle_status, f.disposition, f.first_seen,
+		       CASE WHEN f.check_name = 'disk_pressure' THEN COALESCE((
+		           SELECT e.occurred_at FROM finding_events e
+		           WHERE e.finding_id = f.finding_id AND e.event_type = 'reopened'
+		           ORDER BY e.occurred_at DESC LIMIT 1
+		       ), f.first_seen) ELSE f.first_seen END,
+		       CASE WHEN f.check_name = 'disk_pressure' THEN COALESCE((
+		           SELECT e.id FROM finding_events e
+		           WHERE e.finding_id = f.finding_id AND e.event_type IN ('new', 'reopened', 'severity_changed')
+		           ORDER BY e.id DESC LIMIT 1
+		       ), 0) ELSE 0 END, f.last_seen,
 		       f.resolved_at, f.evidence, f.dataset_id, f.ack_note, f.suppress_until
 		FROM findings f
 		JOIN hosts h ON h.id = f.host_id
@@ -680,7 +695,7 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 		var ackNoteValue pgtype.Text
 		if err := rows.Scan(
 			&item.FindingID, &item.HostID, &item.HostName, &item.Check, &item.Subject, &item.Severity,
-			&lifecycleValue, &dispositionValue, &item.FirstSeen, &item.LastSeen,
+			&lifecycleValue, &dispositionValue, &item.FirstSeen, &item.EpisodeStartedAt, &item.AlertStateEventID, &item.LastSeen,
 			&item.ResolvedAt, &evidence, &item.DatasetID, &ackNoteValue, &item.SuppressUntil,
 		); err != nil {
 			return nil, err

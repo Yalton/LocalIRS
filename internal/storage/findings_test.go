@@ -97,6 +97,67 @@ func TestFindingLifecycleNewOngoingResolvedAndReopened(t *testing.T) {
 	}
 }
 
+func TestDiskFindingEpisodeAndSeverityFollowLifecycle(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "mediabox")
+	sourceID := uuid.New()
+	start := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
+	record := func(at time.Time, observations ...finding.Observation) {
+		t.Helper()
+		batch := finding.Batch{Observations: observations, Coverage: fullCoverage(seeded.ID)}
+		if err := store.Record(ctx, findingRecord(seeded, sourceID, uuid.New(), at, batch)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(at time.Time) finding.Finding {
+		t.Helper()
+		items, err := store.ListFindings(ctx, finding.Query{Check: finding.CheckDiskPressure}, at)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("disk findings = %+v, err = %v", items, err)
+		}
+		return items[0]
+	}
+	warning := diskObservation(seeded.ID, "/")
+	warning.Evidence = json.RawMessage(`{"pct":86}`)
+	critical := warning
+	critical.Severity = finding.SeverityCritical
+	critical.Evidence = json.RawMessage(`{"pct":94}`)
+	record(start, warning)
+	first := read(start)
+	if got := first; !got.EpisodeStartedAt.Equal(start) || got.Severity != finding.SeverityWarning || got.AlertStateEventID == 0 {
+		t.Fatalf("initial disk finding = %+v", got)
+	}
+	record(start.Add(time.Minute), critical)
+	second := read(start.Add(time.Minute))
+	if got := second; !got.EpisodeStartedAt.Equal(start) || got.Severity != finding.SeverityCritical || got.AlertStateEventID <= first.AlertStateEventID {
+		t.Fatalf("escalated disk finding = %+v", got)
+	}
+	record(start.Add(2*time.Minute), warning)
+	third := read(start.Add(2 * time.Minute))
+	if got := third; got.Severity != finding.SeverityWarning || got.AlertStateEventID <= second.AlertStateEventID {
+		t.Fatalf("deescalated disk finding = %+v", got)
+	}
+	record(start.Add(3*time.Minute), critical)
+	fourth := read(start.Add(3 * time.Minute))
+	if got := fourth; got.Severity != finding.SeverityCritical || got.AlertStateEventID <= third.AlertStateEventID {
+		t.Fatalf("reescalated disk finding = %+v", got)
+	}
+	record(start.Add(4 * time.Minute))
+	if got := read(start.Add(4 * time.Minute)); !got.EpisodeStartedAt.Equal(start) || got.ResolvedAt == nil || got.AlertStateEventID != fourth.AlertStateEventID {
+		t.Fatalf("resolved disk finding = %+v", got)
+	}
+	reopen := start.Add(5 * time.Minute)
+	record(reopen, warning)
+	if got := read(reopen); !got.EpisodeStartedAt.Equal(reopen) || !got.FirstSeen.Equal(start) || got.Severity != finding.SeverityWarning || got.AlertStateEventID <= fourth.AlertStateEventID {
+		t.Fatalf("reopened disk finding = %+v", got)
+	}
+	var transitions int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM finding_events WHERE event_type = 'severity_changed'`).Scan(&transitions); err != nil || transitions != 4 {
+		t.Fatalf("severity transitions = %d, err = %v", transitions, err)
+	}
+}
+
 func TestUnavailableCoverageLeavesExistingFindingOngoing(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)

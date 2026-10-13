@@ -21,20 +21,22 @@ const (
 )
 
 type findingResponse struct {
-	FindingID     string          `json:"finding_id"`
-	HostID        uuid.UUID       `json:"host_id"`
-	Host          string          `json:"host"`
-	Check         string          `json:"check"`
-	Subject       string          `json:"subject"`
-	Severity      string          `json:"severity"`
-	Status        string          `json:"status"`
-	FirstSeen     time.Time       `json:"first_seen"`
-	LastSeen      time.Time       `json:"last_seen"`
-	ResolvedAt    *time.Time      `json:"resolved_at"`
-	Evidence      json.RawMessage `json:"evidence"`
-	DatasetID     uuid.UUID       `json:"dataset_id"`
-	AckNote       string          `json:"ack_note,omitempty"`
-	SuppressUntil *time.Time      `json:"suppress_until,omitempty"`
+	FindingID         string          `json:"finding_id"`
+	HostID            uuid.UUID       `json:"host_id"`
+	Host              string          `json:"host"`
+	Check             string          `json:"check"`
+	Subject           string          `json:"subject"`
+	Severity          string          `json:"severity"`
+	Status            string          `json:"status"`
+	FirstSeen         time.Time       `json:"first_seen"`
+	EpisodeStartedAt  time.Time       `json:"episode_started_at"`
+	AlertStateEventID int64           `json:"alert_state_event_id"`
+	LastSeen          time.Time       `json:"last_seen"`
+	ResolvedAt        *time.Time      `json:"resolved_at"`
+	Evidence          json.RawMessage `json:"evidence"`
+	DatasetID         uuid.UUID       `json:"dataset_id"`
+	AckNote           string          `json:"ack_note,omitempty"`
+	SuppressUntil     *time.Time      `json:"suppress_until,omitempty"`
 }
 
 // findingsPageResponse is the paged list shape, returned only when the client
@@ -178,7 +180,7 @@ func toFindingResponse(item finding.Finding, now time.Time) findingResponse {
 	return findingResponse{
 		FindingID: item.FindingID, HostID: item.HostID, Host: item.HostName,
 		Check: item.Check, Subject: item.Subject, Severity: item.Severity,
-		Status: item.EffectiveStatus(now), FirstSeen: item.FirstSeen, LastSeen: item.LastSeen,
+		Status: item.EffectiveStatus(now), FirstSeen: item.FirstSeen, EpisodeStartedAt: item.EpisodeStartedAt, AlertStateEventID: item.AlertStateEventID, LastSeen: item.LastSeen,
 		ResolvedAt: item.ResolvedAt, Evidence: item.Evidence, DatasetID: item.DatasetID,
 		AckNote: item.AckNote, SuppressUntil: item.SuppressUntil,
 	}

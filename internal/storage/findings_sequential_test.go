@@ -108,13 +108,14 @@ func (p *Postgres) applyObservationSequential(ctx context.Context, tx pgx.Tx, re
 	var lifecycleValue, dispositionValue string
 	var firstSeen, lastSeen time.Time
 	var resolvedAt, suppressUntil *time.Time
+	var oldSeverity string
 	var ackNoteValue pgtype.Text
 	err := tx.QueryRow(ctx, `
-		SELECT lifecycle_status, disposition, first_seen, last_seen, resolved_at, ack_note, suppress_until
+		SELECT lifecycle_status, disposition, first_seen, last_seen, resolved_at, ack_note, suppress_until, severity
 		FROM findings
 		WHERE finding_id = $1
 		FOR UPDATE
-	`, findingID).Scan(&lifecycleValue, &dispositionValue, &firstSeen, &lastSeen, &resolvedAt, &ackNoteValue, &suppressUntil)
+	`, findingID).Scan(&lifecycleValue, &dispositionValue, &firstSeen, &lastSeen, &resolvedAt, &ackNoteValue, &suppressUntil, &oldSeverity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		lifecycle := finding.LifecycleNew
 		disposition := finding.DispositionActive
@@ -213,10 +214,15 @@ func (p *Postgres) applyObservationSequential(ctx context.Context, tx pgx.Tx, re
 		UPDATE findings
 		SET lifecycle_status = $2, disposition = $3, last_seen = $4,
 			resolved_at = $5, evidence = $6, dataset_id = $7,
-			ack_note = $8, suppress_until = $9
+			ack_note = $8, suppress_until = $9, severity = $10
 		WHERE finding_id = $1
-	`, findingID, newLifecycle, newDisposition, eventAt, resolvedAt, observation.Evidence, record.DatasetID, ackNote, newSuppressUntil); err != nil {
+	`, findingID, newLifecycle, newDisposition, eventAt, resolvedAt, observation.Evidence, record.DatasetID, ackNote, newSuppressUntil, observation.Severity); err != nil {
 		return fmt.Errorf("update finding %s: %w", findingID, err)
+	}
+	if oldSeverity != observation.Severity {
+		if err := insertFindingEvent(ctx, tx, findingID, "severity_changed", string(newLifecycle), string(newLifecycle), eventAt, record.DatasetID, oldSeverity+" -> "+observation.Severity); err != nil {
+			return err
+		}
 	}
 	if eventType != "" {
 		if err := insertFindingEvent(ctx, tx, findingID, eventType, string(oldLifecycle), string(newLifecycle), eventAt, record.DatasetID, ""); err != nil {

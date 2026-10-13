@@ -309,9 +309,10 @@ func TestImageCVECoverageResolvesScannedImagesAndKeepsUnscannedOnes(t *testing.T
 			Severity: finding.SeverityWarning, Evidence: json.RawMessage(`{"severity":"high"}`),
 		}
 	}
-	scanned, unscanned := "sha256:111:CVE-2099-0001:openssl", "sha256:444:CVE-2099-0002:zlib"
+	// sha256:444 still has a per-CVE finding from before the per-image shape.
+	scanned, unscanned, unscannedPerImage := "sha256:111", "sha256:444:CVE-2099-0002:zlib", "sha256:444"
 	initial := finding.Batch{
-		Observations: []finding.Observation{cve(scanned), cve(unscanned)},
+		Observations: []finding.Observation{cve(scanned), cve(unscanned), cve(unscannedPerImage)},
 		Coverage:     []finding.Coverage{{HostID: seeded.ID, Check: finding.CheckImageCVE}},
 	}
 	if err := store.Record(ctx, slowFindingRecord(seeded, sourceID, uuid.New(), base, initial)); err != nil {
@@ -338,8 +339,10 @@ func TestImageCVECoverageResolvesScannedImagesAndKeepsUnscannedOnes(t *testing.T
 	if statuses[scanned] != string(finding.LifecycleResolved) {
 		t.Fatalf("scanned image finding = %q, want resolved", statuses[scanned])
 	}
-	if statuses[unscanned] != string(finding.LifecycleNew) {
-		t.Fatalf("unscanned image finding = %q, want new (kept open)", statuses[unscanned])
+	for _, subject := range []string{unscanned, unscannedPerImage} {
+		if statuses[subject] != string(finding.LifecycleNew) {
+			t.Fatalf("unscanned image finding %s = %q, want new (kept open)", subject, statuses[subject])
+		}
 	}
 }
 

@@ -782,7 +782,7 @@ func TestPhase1CollectionSlowFixtureFindingsLinkToTheirDataset(t *testing.T) {
 		finding.CheckSecurityUpdates:    4,
 		finding.CheckRebootRequired:     2,
 		finding.CheckImageStale:         2,
-		finding.CheckImageCVE:           3,
+		finding.CheckImageCVE:           2, // one image with two CVEs, one unavailable marker
 		finding.CheckProxmoxBackupStale: 1,
 		finding.CheckZpoolHealth:        1,
 	}
@@ -794,8 +794,8 @@ func TestPhase1CollectionSlowFixtureFindingsLinkToTheirDataset(t *testing.T) {
 			t.Fatalf("slow finding count for %s = %d, want %d (len=%d counts=%#v)", check, counts[check], want, len(findings), counts)
 		}
 	}
-	if len(findings) != 15 {
-		t.Fatalf("slow fixture findings = %d, want 15 (counts %#v)", len(findings), counts)
+	if len(findings) != 14 {
+		t.Fatalf("slow fixture findings = %d, want 14 (counts %#v)", len(findings), counts)
 	}
 
 	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)

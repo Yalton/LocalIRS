@@ -224,6 +224,18 @@ subject are emitted once. Private or unpullable images are listed in
 `unavailable`, available vulnerabilities remain visible, and coverage is
 withheld while any expected image is unavailable.
 
+(Changed 2026-10-13.) Only CVEs the operator can act on are reported: the
+collector keeps critical and high severities that have a fixed version, and
+drops kernel packages (`linux-libc-dev`, `linux-headers-*`, `linux-image-*`,
+`linux-modules-*`, `linux-kbuild-*`, `kernel-headers`, `kernel-devel`), since a
+container runs on its host's kernel. The rule emits one finding per image:
+subject `<digest>`, critical if any listed CVE is critical, evidence
+`reference`, `digest`, `critical`, `high`, `vulnerabilities` (id, package,
+severity, fixed_version) and, when capped, `capped` and `total`. An image with
+nothing reported has no finding. Older per-CVE findings resolve on the next
+covered sweep; an unavailable image keeps open both its per-image finding and
+any per-CVE ones whose subject starts with its digest.
+
 Trivy scans are bounded per image and deduplicated by digest. The slow source
 has a generous timeout, but a single scan timeout becomes an unavailable image
 rather than aborting the entire fleet sweep.

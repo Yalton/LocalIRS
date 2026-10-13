@@ -121,10 +121,7 @@ func TestEvaluateSlowHealthyBoundaryAndFindingPayloads(t *testing.T) {
 				{hostID: findingHostID, check: finding.CheckSecurityUpdates, subject: "unknown", severity: finding.SeverityWarning, evidence: `{"severity":"unknown","count":1,"updates":[{"name":"vendor-agent","severity":"unknown","source":"vendor-security"}],"truncated":false}`},
 				{hostID: findingHostID, check: finding.CheckRebootRequired, subject: "reboot", severity: finding.SeverityWarning, evidence: `{"applicable":true,"required":true,"reasons":["kernel"]}`},
 				{hostID: findingHostID, check: finding.CheckImageStale, subject: "ghcr.io/example/app:latest", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","remote_digest":"sha256:222","stale":true}`},
-				{hostID: findingHostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0001:openssl", severity: finding.SeverityCritical, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"}`},
-				{hostID: findingHostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0002:glibc", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0002","package":"glibc","severity":"medium","fixed_version":"2.99"}`},
-				{hostID: findingHostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0003:zlib", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0003","package":"zlib","severity":"low","fixed_version":"1.3.1"}`},
-				{hostID: findingHostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0004:libfoo", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0004","package":"libfoo","severity":"unknown","fixed_version":"2.0.0"}`},
+				{hostID: findingHostID, check: finding.CheckImageCVE, subject: "sha256:111", severity: finding.SeverityCritical, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","critical":1,"high":0,"vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"},{"id":"CVE-2099-0002","package":"glibc","severity":"medium","fixed_version":"2.99"},{"id":"CVE-2099-0003","package":"zlib","severity":"low","fixed_version":"1.3.1"},{"id":"CVE-2099-0004","package":"libfoo","severity":"unknown","fixed_version":"2.0.0"}]}`},
 				{hostID: findingHostID, check: finding.CheckProxmoxBackupStale, subject: "vmid:303", severity: finding.SeverityWarning, evidence: `{"applicable":true,"vmid":303,"node":"pve1","last_success_at":"2026-08-28T00:00:00Z","expected_within_seconds":86400}`},
 				{hostID: findingHostID, check: finding.CheckProxmoxStorage, subject: "local-lvm", severity: finding.SeverityCritical, evidence: `{"node":"pve1","storage":"local-lvm","pct":95}`},
 				{hostID: findingHostID, check: finding.CheckZpoolHealth, subject: "tank", severity: finding.SeverityCritical, evidence: `{"pool":"tank","health":"DEGRADED","scrub_errors":3}`},
@@ -332,8 +329,7 @@ func TestEvaluateSlowMalformedBlindSpotsAndApplicability(t *testing.T) {
 			wantObs: []expectedSlowObservation{
 				{hostID: imageHostID, check: finding.CheckImageStale, subject: "ghcr.io/example/app:latest", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","remote_digest":"sha256:222","stale":true}`},
 				{hostID: imageHostID, check: finding.CheckImageStale, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"unavailable":[{"reference":"ghcr.io/example/sidecar:latest","reason":"registry timeout"}]}`},
-				{hostID: imageHostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0001:openssl", severity: finding.SeverityCritical, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"}`},
-				{hostID: imageHostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0002:glibc", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0002","package":"glibc","severity":"high","fixed_version":"2.99"}`},
+				{hostID: imageHostID, check: finding.CheckImageCVE, subject: "sha256:111", severity: finding.SeverityCritical, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","critical":1,"high":1,"vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"},{"id":"CVE-2099-0002","package":"glibc","severity":"high","fixed_version":"2.99"}]}`},
 				{hostID: imageHostID, check: finding.CheckImageCVE, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"unavailable":[{"reference":"ghcr.io/example/private:latest","reason":"pull denied"}]}`},
 			},
 			wantCoverage: slowCoveragePairsExcept(imageHostID, finding.CheckImageStale, finding.CheckImageCVE),
@@ -470,8 +466,11 @@ func TestEvaluateSlowImageCVECoverageKeepsOnlyUnscannedImages(t *testing.T) {
 			if !reflect.DeepEqual(got.KeepPrefixes, tc.wantKeep) {
 				t.Fatalf("KeepPrefixes = %v, want %v", got.KeepPrefixes, tc.wantKeep)
 			}
-			if kept := got.Keeps("sha256:444:CVE-2099-0009:zlib"); kept != (len(tc.wantKeep) > 0) {
-				t.Fatalf("Keeps(sha256:444 finding) = %v with keep %v", kept, tc.wantKeep)
+			// The per-image finding (subject = digest) and an older per-CVE one.
+			for _, subject := range []string{"sha256:444", "sha256:444:CVE-2099-0009:zlib"} {
+				if kept := got.Keeps(subject); kept != (len(tc.wantKeep) > 0) {
+					t.Fatalf("Keeps(%s) = %v with keep %v", subject, kept, tc.wantKeep)
+				}
 			}
 			if got.Keeps("sha256:111:CVE-2099-0001:openssl") || got.Keeps("sha256:4444:CVE-2099-0009:zlib") {
 				t.Fatalf("Keeps matched a scanned image's finding or a digest that only shares a prefix")
@@ -909,8 +908,8 @@ func TestEvaluateSlowCappedImageCVEKeepsCoverageAndMarksTheImage(t *testing.T) {
 		)),
 	))
 	assertSlowObservations(t, batch, []expectedSlowObservation{
-		{hostID: hostID, check: finding.CheckImageCVE, subject: "sha256:999:CVE-2099-0001:openssl", severity: finding.SeverityCritical, evidence: `{"reference":"docker.io/node:22","digest":"sha256:999","id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99","capped":true,"total":2417}`},
-		{hostID: hostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0002:glibc", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0002","package":"glibc","severity":"high","fixed_version":"2.99"}`},
+		{hostID: hostID, check: finding.CheckImageCVE, subject: "sha256:999", severity: finding.SeverityCritical, evidence: `{"reference":"docker.io/node:22","digest":"sha256:999","critical":1,"high":0,"vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"}],"capped":true,"total":2417}`},
+		{hostID: hostID, check: finding.CheckImageCVE, subject: "sha256:111", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","critical":0,"high":1,"vulnerabilities":[{"id":"CVE-2099-0002","package":"glibc","severity":"high","fixed_version":"2.99"}]}`},
 	})
 	assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
 }

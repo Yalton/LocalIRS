@@ -529,7 +529,8 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 
 	data := imageCVEData{Applicable: true, Images: images, Unavailable: unavailableImages}
 	// Coverage is per image: an image that could not be scanned keeps its own
-	// open findings (subjects start with its digest), and every other image's
+	// open finding (subject is its digest, or starts with it for the older
+	// one-per-CVE findings), and every other image's
 	// unobserved findings still resolve. An unavailable entry without a digest
 	// cannot be matched to its findings, so it withholds the whole host.
 	result := slowCheckResult{covered: true}
@@ -540,40 +541,62 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 		}
 		result.keepPrefixes = append(result.keepPrefixes, item.Digest)
 	}
+	// One finding per image: its subject is the digest and its evidence lists
+	// the CVEs, so the operator sees one thing to update or rebuild, not one
+	// row per CVE. An image with no reported CVEs has no finding, and its
+	// earlier one resolves.
 	seen := map[string]struct{}{}
 	for _, image := range data.Images {
+		if _, ok := seen[image.Digest]; ok || len(image.Vulnerabilities) == 0 {
+			continue
+		}
+		seen[image.Digest] = struct{}{}
+
+		listed := make([]map[string]any, 0, len(image.Vulnerabilities))
+		listedKeys := map[string]struct{}{}
+		critical, high := 0, 0
 		for _, vulnerability := range image.Vulnerabilities {
-			subject := image.Digest + ":" + vulnerability.ID + ":" + vulnerability.Package
-			if _, ok := seen[subject]; ok {
+			key := vulnerability.ID + ":" + vulnerability.Package
+			if _, ok := listedKeys[key]; ok {
 				continue
 			}
-			seen[subject] = struct{}{}
-
+			listedKeys[key] = struct{}{}
 			normalized := normalizeSeverity(vulnerability.Severity)
-			observationSeverity := finding.SeverityWarning
-			if normalized == "critical" {
-				observationSeverity = finding.SeverityCritical
+			switch normalized {
+			case "critical":
+				critical++
+			case "high":
+				high++
 			}
-			fields := map[string]any{
-				"reference":     image.Reference,
-				"digest":        image.Digest,
+			listed = append(listed, map[string]any{
 				"id":            vulnerability.ID,
 				"package":       vulnerability.Package,
 				"severity":      normalized,
 				"fixed_version": vulnerability.FixedVersion,
-			}
-			if image.Capped {
-				fields["capped"] = true
-				fields["total"] = image.Total
-			}
-			result.observations = append(result.observations, finding.Observation{
-				HostID:   hostID,
-				Check:    finding.CheckImageCVE,
-				Subject:  subject,
-				Severity: observationSeverity,
-				Evidence: evidence(fields),
 			})
 		}
+		observationSeverity := finding.SeverityWarning
+		if critical > 0 {
+			observationSeverity = finding.SeverityCritical
+		}
+		fields := map[string]any{
+			"reference":       image.Reference,
+			"digest":          image.Digest,
+			"critical":        critical,
+			"high":            high,
+			"vulnerabilities": listed,
+		}
+		if image.Capped {
+			fields["capped"] = true
+			fields["total"] = image.Total
+		}
+		result.observations = append(result.observations, finding.Observation{
+			HostID:   hostID,
+			Check:    finding.CheckImageCVE,
+			Subject:  image.Digest,
+			Severity: observationSeverity,
+			Evidence: evidence(fields),
+		})
 	}
 	if len(data.Unavailable) != 0 {
 		result.observations = append(result.observations, finding.Observation{

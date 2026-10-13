@@ -161,7 +161,7 @@ def main() -> None:
     require("MAX_TIMEOUT_SECONDS = 300" in HELPER_TEXTS["image_stale"], "image_stale helper missing the 300-second timeout clamp")
     require("image stale controller processing failed" in ROLE_TEXTS["image_stale"], "image_stale missing controller failure reason")
     require("image inventory unavailable" in HELPER_TEXTS["image_cve"], "image_cve missing inventory passthrough reason")
-    require("trivy image payload exceeded 2000 vulnerabilities" in HELPER_TEXTS["image_cve"], "image_cve helper missing payload cap reason")
+    require('"capped": True' in HELPER_TEXTS["image_cve"] and "LIMIT = 2000" in HELPER_TEXTS["image_cve"], "image_cve helper missing the capped 2000-vulnerability payload limit")
     require('"timeout",' not in HELPER_TEXTS["image_cve"], "image_cve helper still shells out through timeout")
     require("start_new_session=True" in HELPER_TEXTS["image_cve"], "image_cve helper missing isolated process-group timeout handling")
     require("signal.SIGKILL" in HELPER_TEXTS["image_cve"], "image_cve helper missing forced timeout termination")
@@ -169,6 +169,11 @@ def main() -> None:
     require("normalize_timeout_seconds" in HELPER_TEXTS["image_cve"], "image_cve helper missing timeout normalization")
     require("MAX_TIMEOUT_SECONDS = 300" in HELPER_TEXTS["image_cve"], "image_cve helper missing the 300-second timeout clamp")
     require("image CVE controller processing failed" in ROLE_TEXTS["image_cve"], "image_cve missing controller failure reason")
+    require("sudo -n nice -n 19 ionice -c 3 docker save" in HELPER_TEXTS["image_cve"], "image_cve local export must run docker save under nice/ionice")
+    require('"--cache-backend",\n                "memory"' in HELPER_TEXTS["image_cve"], "image_cve SBOM generation must not grow the controller's Trivy layer cache")
+    require("shutil.rmtree(work_dir, ignore_errors=True)" in HELPER_TEXTS["image_cve"], "image_cve must delete each exported tar after its SBOM is made")
+    require("'local_scan'" in ROLE_TEXTS["image_cve"] and "'connections'" in ROLE_TEXTS["image_cve"], "image_cve role missing local-image scan input")
+    require("'size'" in ROLE_TEXTS["image_inventory"], "image_inventory local_only missing image size")
     clamped_timeout = "[300, [1, (localirs_image_tool_timeout_seconds | default(300) | int)] | max] | min"
     require(clamped_timeout in ROLE_TEXTS["image_stale"], "image_stale role missing the timeout clamp before helper input")
     require(clamped_timeout in ROLE_TEXTS["image_cve"], "image_cve role missing the timeout clamp before helper input")
@@ -199,6 +204,11 @@ def main() -> None:
     require(
         "'connect_timeout_seconds': (localirs_proxmox_connect_timeout_seconds | default(5) | int)" in ROLE_TEXTS["proxmox_slow"],
         "proxmox_slow role must serialize connect timeout as an integer",
+    )
+    require(
+        "'backup_grace_seconds': (localirs_proxmox_backup_grace_seconds | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_BACKUP_GRACE_SECONDS'), true) | default(93600, true) | int)"
+        in ROLE_TEXTS["proxmox_slow"],
+        "proxmox_slow role must serialize the backup grace as an integer with the 26h default",
     )
     require("proxmox VMID mapping unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed mapping failure reason")
     require("proxmox backup schedule unavailable" in HELPER_TEXTS["proxmox_slow"], "proxmox_slow helper missing fixed schedule failure reason")

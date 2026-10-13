@@ -1,7 +1,8 @@
 ---
 # Runs the container_state role against a fake `docker` so the image and
 # Compose label parsing is proven without a Docker daemon: one Compose
-# container with a healthcheck, one bare container with null labels.
+# container with a healthcheck, one bare container with null labels, and one
+# stopped Sablier-managed container.
 - name: Verify container_state reads image and Compose details
   hosts: localhost
   connection: local
@@ -25,8 +26,8 @@
               #!/bin/sh
               case "$1" in
                 info) exit 0 ;;
-                ps) printf '%s\n' c1 c2 ;;
-                inspect) printf '%s\n' '[{"Name":"/apps-postgres-1","Image":"sha256:9d1e","RestartCount":0,"State":{"Status":"running","ExitCode":0,"Health":{"Status":"healthy"}},"Config":{"Image":"postgres:17-alpine","Labels":{"com.docker.compose.project":"apps","com.docker.compose.project.working_dir":"/opt/stacks/apps","com.docker.compose.service":"postgres"}}},{"Name":"/loner","Image":"sha256:77aa","RestartCount":3,"State":{"Status":"exited","ExitCode":1},"Config":{"Image":"busybox:1.36","Labels":null}}]' ;;
+                ps) printf '%s\n' c1 c2 c3 ;;
+                inspect) printf '%s\n' '[{"Name":"/apps-postgres-1","Image":"sha256:9d1e","RestartCount":0,"State":{"Status":"running","ExitCode":0,"Health":{"Status":"healthy"}},"Config":{"Image":"postgres:17-alpine","Labels":{"com.docker.compose.project":"apps","com.docker.compose.project.working_dir":"/opt/stacks/apps","com.docker.compose.service":"postgres"}}},{"Name":"/loner","Image":"sha256:77aa","RestartCount":3,"State":{"Status":"exited","ExitCode":1},"Config":{"Image":"busybox:1.36","Labels":null}},{"Name":"/wan22-comfyui","Image":"sha256:c0ff","RestartCount":0,"State":{"Status":"exited","ExitCode":137,"Health":{"Status":"unhealthy"}},"Config":{"Image":"wan22-comfyui:latest","Labels":{"sablier.enable":"true","sablier.group":"comfy"}}}]' ;;
                 *) exit 1 ;;
               esac
             dest: "{{ fixture_dir }}/docker"
@@ -44,10 +45,104 @@
                 localirs_check_container_state.data == [
                 {"name": "apps-postgres-1", "state": "running", "exit_code": 0, "health": "healthy", "restart_count": 0,
                  "image": "postgres:17-alpine", "image_id": "sha256:9d1e", "compose_project": "apps",
-                 "compose_working_dir": "/opt/stacks/apps", "compose_service": "postgres"},
+                 "compose_working_dir": "/opt/stacks/apps", "compose_service": "postgres", "sablier": false},
                 {"name": "loner", "state": "exited", "exit_code": 1, "health": "none", "restart_count": 3,
                  "image": "busybox:1.36", "image_id": "sha256:77aa", "compose_project": "",
-                 "compose_working_dir": "", "compose_service": ""}]
+                 "compose_working_dir": "", "compose_service": "", "sablier": false},
+                {"name": "wan22-comfyui", "state": "exited", "exit_code": 137, "health": "unhealthy", "restart_count": 0,
+                 "image": "wan22-comfyui:latest", "image_id": "sha256:c0ff", "compose_project": "",
+                 "compose_working_dir": "", "compose_service": "", "sablier": true}]
+            fail_msg: "{{ localirs_check_container_state | to_json }}"
+      always:
+        - name: Remove the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: absent
+
+# A host with no Docker at all is not applicable; a host where Docker is
+# installed but the daemon is unreachable is still a blind spot. PATH holds
+# only the fixture directory, so the controller's own docker or systemctl
+# (if any) cannot leak into the probe.
+- name: Verify container_state tells "no Docker" from "Docker not running"
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_dir: /tmp/localirs-container-state-presence-test
+  environment:
+    PATH: "{{ fixture_dir }}"
+  tasks:
+    - name: Isolate the presence fixtures
+      block:
+        - name: Create the fixture directory
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Provide a systemctl that knows no docker.service
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              exit 1
+            dest: "{{ fixture_dir }}/systemctl"
+            mode: "0700"
+
+        - name: Run container_state with no docker CLI and no docker.service
+          vars:
+            localirs_container_entries: []
+          ansible.builtin.include_role:
+            name: container_state
+
+        - name: Assert a host without Docker is not applicable
+          ansible.builtin.assert:
+            that:
+              - localirs_check_container_state.status == "ok"
+              - localirs_check_container_state.data == {"applicable": false}
+            fail_msg: "{{ localirs_check_container_state | to_json }}"
+
+        - name: Provide a systemctl that lists docker.service
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              printf '%s\n' 'docker.service disabled enabled'
+            dest: "{{ fixture_dir }}/systemctl"
+            mode: "0700"
+
+        - name: Run container_state with docker.service but no CLI
+          ansible.builtin.include_role:
+            name: container_state
+
+        - name: Assert an installed but unreachable Docker unit is unavailable
+          ansible.builtin.assert:
+            that:
+              - localirs_check_container_state.status == "unavailable"
+              - localirs_check_container_state.reason == "docker not installed or not running"
+            fail_msg: "{{ localirs_check_container_state | to_json }}"
+
+        - name: Remove the docker.service fixture
+          ansible.builtin.file:
+            path: "{{ fixture_dir }}/systemctl"
+            state: absent
+
+        - name: Provide a docker CLI whose daemon is down
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              echo 'Cannot connect to the Docker daemon' >&2
+              exit 1
+            dest: "{{ fixture_dir }}/docker"
+            mode: "0700"
+
+        - name: Run container_state with the CLI but no running daemon
+          ansible.builtin.include_role:
+            name: container_state
+
+        - name: Assert a stopped Docker daemon is unavailable
+          ansible.builtin.assert:
+            that:
+              - localirs_check_container_state.status == "unavailable"
+              - localirs_check_container_state.reason == "docker not installed or not running"
             fail_msg: "{{ localirs_check_container_state | to_json }}"
       always:
         - name: Remove the fixture directory

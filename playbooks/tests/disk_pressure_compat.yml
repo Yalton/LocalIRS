@@ -24,7 +24,7 @@
                 printf '%s\n' 'findmnt received an incorrectly split output list' >&2
                 exit 1
               fi
-              printf '%s\n' '{"filesystems":[{"target":"/","fstype":"ext4","use%":"42%"},{"target":"/snap/core20/1","fstype":"squashfs","use%":"100%"}]}'
+              printf '%s\n' '{"filesystems":[{"target":"/","fstype":"ext4","use%":"42%"},{"target":"/snap/core20/1","fstype":"squashfs","use%":"100%"},{"target":"/var/lib/docker/overlay2/abc/merged","fstype":"overlay","use%":"42%"}]}'
             dest: "{{ fixture_dir }}/findmnt"
             mode: "0700"
 
@@ -36,7 +36,7 @@
                 printf '%s\n' 'df: ipcent: No such file or directory' >&2
                 exit 1
               fi
-              printf 'Mounted on IUse%%\n/ 7%%\n/snap/core20/1 100%%\n'
+              printf 'Mounted on IUse%%\n/ 7%%\n/snap/core20/1 100%%\n/var/lib/docker/overlay2/abc/merged 7%%\n'
             dest: "{{ fixture_dir }}/df"
             mode: "0700"
 

@@ -161,7 +161,10 @@ def main() -> int:
         images = data.get("images", []) if isinstance(data, dict) else []
         host_images: list[dict[str, object]] = []
         host_unavailable: list[dict[str, str]] = []
-        seen_references: set[str] = set()
+        # Containers on one tag can run different image digests (an older
+        # container not yet recreated), so each (reference, digest) pair is
+        # compared; the registry lookup is still cached per reference.
+        seen_images: set[tuple[str, str]] = set()
 
         for image in images:
             if not isinstance(image, dict):
@@ -173,9 +176,9 @@ def main() -> int:
             if not reference or not local_digest:
                 host_unavailable.append({"reference": reference, "reason": ENTRY_INVALID_REASON})
                 continue
-            if reference in seen_references:
+            if (reference, local_digest) in seen_images:
                 continue
-            seen_references.add(reference)
+            seen_images.add((reference, local_digest))
 
             platform = normalize_platform(image)
             cache_key = (reference, platform[0], platform[1], platform[2])
@@ -196,7 +199,7 @@ def main() -> int:
 
             host_unavailable.append({"reference": reference, "reason": inspection["reason"]})
 
-        host_images.sort(key=lambda item: str(item["reference"]))
+        host_images.sort(key=lambda item: (str(item["reference"]), str(item["local_digest"])))
         host_unavailable.sort(key=lambda item: (item["reference"], item["reason"]))
         output[host_name] = {
             "status": "ok",

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,22 @@ import (
 )
 
 const maxWebhookBytes int64 = 64 * 1024
+
+const (
+	// defaultIngestTimeout bounds one webhook-triggered ingest. It is
+	// deliberately independent of the HTTP request: Paimon's webhook client
+	// gives up after 10s, and a large slow sweep can take longer than that to
+	// persist. Cancelling the ingest when the client hangs up only guaranteed
+	// that the same work was thrown away and redone on every retry.
+	defaultIngestTimeout = 10 * time.Minute
+	// defaultAckAfter is how long the handler waits for the ingest before
+	// answering 202 and letting it finish in the background. It must stay
+	// well under Paimon's 10s client timeout and the server's 10s
+	// WriteTimeout. Ingests that finish inside it (every fast sweep) still
+	// answer with their real outcome, so a quick failure such as the
+	// database being down still returns 500 and Paimon still retries.
+	defaultAckAfter = 3 * time.Second
+)
 
 type Dependencies struct {
 	// Auth is reserved for operator-facing routes. It is deliberately separate
@@ -42,9 +59,36 @@ type Dependencies struct {
 	// on -- including ones that have never run.
 	SweepIntervals map[string]time.Duration
 	StaleFactor    int
-	Now            func() time.Time
-	Logger         *slog.Logger
+	// SourceRuns reads Paimon's last scheduled run per sweep. When a sweep's
+	// last dataset is past its stale deadline but Paimon's last run of it
+	// ended "unchanged" (the payload equalled the last stored dataset, so no
+	// new dataset was stored), the sweep is fresh as of that run. Nil, or an
+	// error, leaves the verdict on the last dataset alone.
+	SourceRuns SourceRunReader
+	// IngestTimeout bounds a webhook-triggered ingest; zero means
+	// defaultIngestTimeout. AckAfter is how long the handler waits for that
+	// ingest before answering 202; zero means defaultAckAfter.
+	IngestTimeout time.Duration
+	AckAfter      time.Duration
+	Now           func() time.Time
+	Logger        *slog.Logger
 }
+
+// SourceRun is Paimon's last scheduled collection of a sweep's source.
+type SourceRun struct {
+	At     time.Time
+	Status string
+}
+
+type SourceRunReader interface {
+	// LastSourceRun returns false when the sweep has no bound source or the
+	// source has not run yet.
+	LastSourceRun(ctx context.Context, sweepName string) (SourceRun, bool, error)
+}
+
+// sourceRunTimeout bounds the Paimon lookup /healthz makes for a sweep that
+// looks stale, so a slow Paimon cannot hang the health check.
+const sourceRunTimeout = 2 * time.Second
 
 type Deliverer interface {
 	Deliver(context.Context, uuid.UUID) (sweep.Record, error)
@@ -59,6 +103,14 @@ type handler struct {
 	// unauthenticated mode rather than an unset field to test for.
 	webhookAuth    auth.Validator
 	webhookAuthSet bool
+
+	// inFlight holds the datasets whose ingest is still running. A
+	// redelivery of one of them (Paimon retrying after its client timed out)
+	// is acknowledged without starting a second ingest. Ingests of different
+	// datasets are serialized by the Deliverer itself, which also skips a
+	// dataset whose processing marker is already committed.
+	inFlightMu sync.Mutex
+	inFlight   map[uuid.UUID]struct{}
 }
 
 func NewHandler(deps Dependencies) http.Handler {
@@ -70,7 +122,14 @@ func NewHandler(deps Dependencies) http.Handler {
 		deps.Now = time.Now
 	}
 
-	h := &handler{deps: deps, logger: logger, mux: http.NewServeMux()}
+	if deps.IngestTimeout <= 0 {
+		deps.IngestTimeout = defaultIngestTimeout
+	}
+	if deps.AckAfter <= 0 {
+		deps.AckAfter = defaultAckAfter
+	}
+
+	h := &handler{deps: deps, logger: logger, mux: http.NewServeMux(), inFlight: make(map[uuid.UUID]struct{})}
 	if deps.WebhookSecret != "" {
 		// A configured secret that cannot build a validator is a startup
 		// problem, not a per-request one; config validation already rejected
@@ -139,32 +198,99 @@ func (h *handler) handlePaimonWebhook(w http.ResponseWriter, r *http.Request) {
 	// the raw bytes itself and never reads Paimon's discovered structure, so a
 	// discovery failure says nothing about whether the sweep document is
 	// readable -- skipping it would blind the audit for no reason.
-	var record sweep.Record
-	if h.deps.Deliverer != nil {
-		record, err = h.deps.Deliverer.Deliver(r.Context(), datasetID)
-	} else {
-		record, err = h.deps.Sweeps.Ingest(r.Context(), datasetID)
+	done, started := h.startIngest(r.Context(), datasetID)
+	if !started {
+		h.logger.Info("webhook duplicate", "dataset_id", datasetID, "detail", "ingest already in progress")
+		w.WriteHeader(http.StatusAccepted)
+		return
 	}
+
+	timer := time.NewTimer(h.deps.AckAfter)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		w.WriteHeader(ingestStatus(result.err))
+	case <-timer.C:
+		// The ingest keeps running on its own context. Its outcome is logged
+		// when it finishes; a failure is recovered by the next delivery for
+		// the same source or by startup catch-up, because the processing
+		// marker commits in the same transaction as the findings.
+		h.logger.Info("webhook acknowledged", "dataset_id", datasetID, "detail", "ingest continuing in background")
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+type ingestResult struct {
+	record sweep.Record
+	err    error
+}
+
+// startIngest runs one dataset's ingest on a context detached from the
+// request, so a client that hangs up cannot cancel it. It reports false when
+// that dataset's ingest is already running.
+func (h *handler) startIngest(requestCtx context.Context, datasetID uuid.UUID) (<-chan ingestResult, bool) {
+	h.inFlightMu.Lock()
+	if _, busy := h.inFlight[datasetID]; busy {
+		h.inFlightMu.Unlock()
+		return nil, false
+	}
+	h.inFlight[datasetID] = struct{}{}
+	h.inFlightMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), h.deps.IngestTimeout)
+	done := make(chan ingestResult, 1)
+	go func() {
+		defer cancel()
+		defer func() {
+			h.inFlightMu.Lock()
+			delete(h.inFlight, datasetID)
+			h.inFlightMu.Unlock()
+		}()
+		started := h.deps.Now()
+		var result ingestResult
+		if h.deps.Deliverer != nil {
+			result.record, result.err = h.deps.Deliverer.Deliver(ctx, datasetID)
+		} else {
+			result.record, result.err = h.deps.Sweeps.Ingest(ctx, datasetID)
+		}
+		h.logIngest(datasetID, result, h.deps.Now().Sub(started))
+		done <- result
+	}()
+	return done, true
+}
+
+func (h *handler) logIngest(datasetID uuid.UUID, result ingestResult, took time.Duration) {
+	switch {
+	case result.err == nil:
+		h.logger.Info("sweep ingested", "dataset_id", datasetID, "sweep", result.record.Sweep, "outcome", result.record.Outcome, "hosts", len(result.record.Hosts), "duration", took)
+	case errors.Is(result.err, sweep.ErrInvalidPayload):
+		h.logger.Error("sweep invalid", "error_class", "invalid_payload", "dataset_id", datasetID, "error", result.err)
+	default:
+		h.logger.Error("sweep ingestion failed", "error_class", "ingestion", "dataset_id", datasetID, "duration", took, "error", result.err)
+	}
+}
+
+func ingestStatus(err error) int {
 	switch {
 	case err == nil:
-		h.logger.Info("sweep ingested", "sweep", record.Sweep, "outcome", record.Outcome, "hosts", len(record.Hosts))
-		w.WriteHeader(http.StatusNoContent)
+		return http.StatusNoContent
 	case errors.Is(err, sweep.ErrInvalidPayload):
 		// The sweep was recorded as invalid, so the failure is durable. 204
 		// rather than 500: Paimon did its job, and retrying the delivery would
 		// not make an unparseable payload parse.
-		h.logger.Error("sweep invalid", "error_class", "invalid_payload", "dataset_id", datasetID, "error", err)
-		w.WriteHeader(http.StatusNoContent)
+		return http.StatusNoContent
 	default:
-		h.logger.Error("sweep ingestion failed", "error_class", "ingestion", "dataset_id", datasetID, "error", err)
-		w.WriteHeader(http.StatusInternalServerError)
+		return http.StatusInternalServerError
 	}
 }
 
 type sweepHealth struct {
 	Sweep          string     `json:"sweep"`
 	LastReceivedAt *time.Time `json:"last_received_at"`
-	Stale          bool       `json:"stale"`
+	// LastUnchangedRunAt is set when the sweep is fresh only because Paimon's
+	// last run of it was "unchanged" (deduplicated, no new dataset).
+	LastUnchangedRunAt *time.Time `json:"last_unchanged_run_at,omitempty"`
+	Stale              bool       `json:"stale"`
 }
 
 type healthResponse struct {
@@ -200,8 +326,15 @@ func (h *handler) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		if ever {
 			stamp := receivedAt
 			item.LastReceivedAt = &stamp
-			deadline := receivedAt.Add(h.deps.SweepIntervals[name] * time.Duration(h.deps.StaleFactor))
-			item.Stale = now.After(deadline)
+			window := h.deps.SweepIntervals[name] * time.Duration(h.deps.StaleFactor)
+			item.Stale = now.After(receivedAt.Add(window))
+			if item.Stale {
+				if runAt, ok := h.lastUnchangedRun(r.Context(), name, receivedAt); ok && !now.After(runAt.Add(window)) {
+					stamp := runAt
+					item.LastUnchangedRunAt = &stamp
+					item.Stale = false
+				}
+			}
 		} else {
 			// Never having run is the most important staleness there is.
 			// Reporting it as healthy would be precisely the silent failure
@@ -220,4 +353,25 @@ func (h *handler) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+// lastUnchangedRun returns when Paimon last ran the sweep's source, if that
+// run ended "unchanged" after the last dataset LocalIRS received. Only
+// "unchanged" counts: an "ok" run stored a dataset, and LocalIRS is fresh for
+// it only once it has ingested that dataset, which receivedAt already shows.
+func (h *handler) lastUnchangedRun(ctx context.Context, name string, receivedAt time.Time) (time.Time, bool) {
+	if h.deps.SourceRuns == nil {
+		return time.Time{}, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, sourceRunTimeout)
+	defer cancel()
+	run, ok, err := h.deps.SourceRuns.LastSourceRun(ctx, name)
+	if err != nil {
+		h.logger.Warn("health check could not read Paimon source run", "error_class", "upstream", "sweep", name, "error", err)
+		return time.Time{}, false
+	}
+	if !ok || run.Status != "unchanged" || !run.At.After(receivedAt) {
+		return time.Time{}, false
+	}
+	return run.At.UTC(), true
 }

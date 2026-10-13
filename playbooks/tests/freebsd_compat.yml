@@ -65,6 +65,43 @@
                   datavault) printf '%s\n' '  scan: scrub repaired 12K in 09:16:29 with 3 errors on Sun Sep 27 09:16:29 2026' ;;
                 esac
 
+            - name: sudo
+              content: |
+                #!/bin/sh
+                # Granted rule (homelab-wnu): only `service -e` and
+                # `service <name> status`, both with -n.
+                [ "$1" = -n ] && [ "$2" = /usr/sbin/service ] || { echo 'sudo: a password is required' >&2; exit 1; }
+                shift 2
+                if [ "$1" = -e ]; then
+                  printf '%s\n' /etc/rc.d/hostid /etc/rc.d/cron /usr/local/etc/rc.d/smartd-daemon \
+                    /etc/rc.d/newsyslog /usr/local/etc/rc.d/avahi-daemon
+                  exit 0
+                fi
+                [ "$2" = status ] || { echo 'sudo: a password is required' >&2; exit 1; }
+                case "$1" in
+                  cron) echo 'cron is running as pid 1289.' ;;
+                  avahi-daemon) echo 'avahi_daemon is running as pid 1523.' ;;
+                  hostid)
+                    echo "/etc/rc.d/hostid: unknown directive 'status'." >&2
+                    echo 'Usage: /etc/rc.d/hostid [fast|force|one|quiet](start|stop|restart|rcvar|enable|disable|delete|enabled|describe|extracommands)' >&2
+                    exit 1 ;;
+                  smartd-daemon) echo 'smartd_daemon is not running.'; exit 1 ;;
+                  newsyslog) echo 'newsyslog is not running.'; exit 1 ;;
+                  *) exit 3 ;;
+                esac
+
+        - name: Provide the TrueNAS CORE version file fixture
+          ansible.builtin.copy:
+            content: "TrueNAS-13.0-U6.8 (5021f909d2)\n"
+            dest: "{{ fixture_dir }}/version"
+            mode: "0600"
+
+        - name: Run os_eol against the TrueNAS CORE version file
+          ansible.builtin.include_role:
+            name: os_eol
+          vars:
+            localirs_os_eol_truenas_version_path: "{{ fixture_dir }}/version"
+
         - name: Run the FreeBSD fast collectors
           ansible.builtin.include_role:
             name: "{{ item }}"
@@ -80,6 +117,8 @@
         - name: Assert the collectors produced the sweep contract
           ansible.builtin.assert:
             that:
+              - localirs_check_os_eol.status == "ok"
+              - localirs_check_os_eol.data.appliance == "truenas_core"
               - localirs_check_disk_pressure.status == "ok"
               - >-
                 localirs_check_disk_pressure.data == [
@@ -90,7 +129,8 @@
                 localirs_check_container_state.data == [
                 {"name": "plex", "state": "running", "exit_code": 0, "health": "none", "restart_count": 0},
                 {"name": "analyzer", "state": "exited", "exit_code": 0, "health": "none", "restart_count": 0}]
-              - localirs_check_systemd_failed.status == "unavailable"
+              - localirs_check_systemd_failed.status == "ok"
+              - 'localirs_check_systemd_failed.data == [{"unit": "smartd-daemon"}]'
               - >-
                 localirs_check_oom_kill.data == [
                 {"process": "python3.9", "at": "boot 2026-09-30T20:26:40Z"},
@@ -103,7 +143,59 @@
                 localirs_check_zpool_health.data.pools == [
                 {"pool": "boot-pool", "health": "ONLINE", "scrub_errors": 0},
                 {"pool": "datavault", "health": "DEGRADED", "scrub_errors": 3}]
-            fail_msg: "{{ {'disk': localirs_check_disk_pressure, 'containers': localirs_check_container_state, 'oom': localirs_check_oom_kill, 'reboot': localirs_check_reboot_required, 'zpool': localirs_check_zpool_health} | to_json }}"
+            fail_msg: "{{ {'os_eol': localirs_check_os_eol, 'disk': localirs_check_disk_pressure, 'containers': localirs_check_container_state, 'services': localirs_check_systemd_failed, 'oom': localirs_check_oom_kill, 'reboot': localirs_check_reboot_required, 'zpool': localirs_check_zpool_health} | to_json }}"
+        # homelab-wnu: before the TrueNAS sudo rule exists, sudo -n refuses
+        # and the check must stay unavailable with a reason that says why.
+        - name: Replace sudo with one that refuses everything (rule not granted)
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              echo 'sudo: a password is required' >&2
+              exit 1
+            dest: "{{ fixture_dir }}/sudo"
+            mode: "0700"
+
+        - name: Run systemd_failed without the sudo rule
+          ansible.builtin.include_role:
+            name: systemd_failed
+            tasks_from: freebsd
+
+        - name: Assert systemd_failed is unavailable because sudo was refused
+          ansible.builtin.assert:
+            that:
+              - localirs_check_systemd_failed.status == "unavailable"
+              - >-
+                localirs_check_systemd_failed.reason ==
+                "FreeBSD has no systemd; sudo rule for service status not granted (sudo: a password is required)"
+              - localirs_check_systemd_failed.data is not defined
+            fail_msg: "{{ localirs_check_systemd_failed | to_json }}"
+
+        # A rule granting `service -e` but not `service <name> status` must not
+        # turn every enabled service into a false "stopped" finding.
+        - name: Replace sudo with one that only allows service -e (partial rule)
+          ansible.builtin.copy:
+            content: |
+              #!/bin/sh
+              if [ "$1" = -n ] && [ "$2" = /usr/sbin/service ] && [ "$3" = -e ] && [ $# -eq 3 ]; then
+                printf '%s\n' /etc/rc.d/cron /usr/local/etc/rc.d/smartd-daemon
+                exit 0
+              fi
+              echo 'sudo: a password is required' >&2
+              exit 1
+            dest: "{{ fixture_dir }}/sudo"
+            mode: "0700"
+
+        - name: Run systemd_failed with a partial sudo rule
+          ansible.builtin.include_role:
+            name: systemd_failed
+            tasks_from: freebsd
+
+        - name: Assert a partial sudo rule is unavailable, not a list of stopped services
+          ansible.builtin.assert:
+            that:
+              - localirs_check_systemd_failed.status == "unavailable"
+              - "'sudo rule for service status not granted' in localirs_check_systemd_failed.reason"
+            fail_msg: "{{ localirs_check_systemd_failed | to_json }}"
       always:
         - name: Remove the fixture directory
           ansible.builtin.file:

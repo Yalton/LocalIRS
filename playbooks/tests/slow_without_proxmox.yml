@@ -10,6 +10,13 @@
         groups: guests
         localirs_vmid: 101
 
+    - name: Add a guest fixture exempt from the backup check
+      ansible.builtin.add_host:
+        name: backup_target_fixture
+        groups: guests
+        localirs_vmid: 108
+        localirs_proxmox_backup: false
+
     - name: Add a node fixture
       ansible.builtin.add_host:
         name: node_fixture
@@ -24,6 +31,8 @@
         that:
           - not (localirs_proxmox_configured | bool)
           - localirs_proxmox_backup_by_host.guest_fixture.status == 'unavailable'
+          - "'backup_target_fixture' not in localirs_proxmox_guest_vmid_by_host"
+          - "'backup_target_fixture' not in localirs_proxmox_backup_by_host"
           - localirs_proxmox_storage_by_host.node_fixture.status == 'unavailable'
           - localirs_proxmox_backup_by_host.guest_fixture.reason == 'Proxmox API access not configured'
           - localirs_proxmox_storage_by_host.node_fixture.reason == 'Proxmox API access not configured'

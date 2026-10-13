@@ -46,7 +46,7 @@ type securityUpdatesData struct {
 // knownAppliances and knownPackageManagers bound the optional hints the
 // collectors report; any other value is dropped rather than passed on.
 var (
-	knownAppliances      = map[string]bool{"truenas_scale": true, "proxmox_ve": true, "none": true}
+	knownAppliances      = map[string]bool{"truenas_scale": true, "truenas_core": true, "proxmox_ve": true, "none": true}
 	knownPackageManagers = map[string]bool{"apt": true, "dnf": true}
 )
 
@@ -89,10 +89,15 @@ type imageVulnerability struct {
 	FixedVersion string `json:"fixed_version"`
 }
 
+// cveImage is one scanned image. Capped is set when Trivy found more than
+// the helper's cap and only the most severe were kept; Total is then the
+// full count.
 type cveImage struct {
 	Reference       string               `json:"reference"`
 	Digest          string               `json:"digest"`
 	Vulnerabilities []imageVulnerability `json:"vulnerabilities"`
+	Capped          bool                 `json:"capped,omitempty"`
+	Total           int                  `json:"total,omitempty"`
 }
 
 type imageCVEData struct {
@@ -119,6 +124,8 @@ type cveImagePayload struct {
 	Reference       *string                      `json:"reference"`
 	Digest          *string                      `json:"digest"`
 	Vulnerabilities *[]imageVulnerabilityPayload `json:"vulnerabilities"`
+	Capped          *bool                        `json:"capped"`
+	Total           *int                         `json:"total"`
 }
 
 type backupData struct {
@@ -456,10 +463,18 @@ func evaluateImageStale(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult,
 
 	data := imageStaleData{Applicable: true, Images: images, Unavailable: unavailableImages}
 	result := slowCheckResult{covered: len(data.Unavailable) == 0}
+	// Containers on one tag can run different digests, so a reference can
+	// appear more than once. The subject is the reference: it is reported
+	// once, from its first stale digest.
+	reported := map[string]struct{}{}
 	for _, image := range data.Images {
 		if !image.Stale {
 			continue
 		}
+		if _, ok := reported[image.Reference]; ok {
+			continue
+		}
+		reported[image.Reference] = struct{}{}
 		result.observations = append(result.observations, finding.Observation{
 			HostID:   hostID,
 			Check:    finding.CheckImageStale,
@@ -526,19 +541,24 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 			if normalized == "critical" {
 				observationSeverity = finding.SeverityCritical
 			}
+			fields := map[string]any{
+				"reference":     image.Reference,
+				"digest":        image.Digest,
+				"id":            vulnerability.ID,
+				"package":       vulnerability.Package,
+				"severity":      normalized,
+				"fixed_version": vulnerability.FixedVersion,
+			}
+			if image.Capped {
+				fields["capped"] = true
+				fields["total"] = image.Total
+			}
 			result.observations = append(result.observations, finding.Observation{
 				HostID:   hostID,
 				Check:    finding.CheckImageCVE,
 				Subject:  subject,
 				Severity: observationSeverity,
-				Evidence: evidence(map[string]any{
-					"reference":     image.Reference,
-					"digest":        image.Digest,
-					"id":            vulnerability.ID,
-					"package":       vulnerability.Package,
-					"severity":      normalized,
-					"fixed_version": vulnerability.FixedVersion,
-				}),
+				Evidence: evidence(fields),
 			})
 		}
 	}
@@ -615,11 +635,19 @@ func normalizeCVEImages(payload []cveImagePayload) ([]cveImage, error) {
 				FixedVersion: fixedVersion,
 			})
 		}
-		images = append(images, cveImage{
+		image := cveImage{
 			Reference:       strings.TrimSpace(*item.Reference),
 			Digest:          strings.TrimSpace(*item.Digest),
 			Vulnerabilities: vulnerabilities,
-		})
+		}
+		if item.Capped != nil && *item.Capped {
+			if item.Total == nil || *item.Total < len(vulnerabilities) {
+				return nil, fmt.Errorf("image_cve image %d is capped without a total of at least its vulnerability count", imageIndex)
+			}
+			image.Capped = true
+			image.Total = *item.Total
+		}
+		images = append(images, image)
 	}
 	return images, nil
 }

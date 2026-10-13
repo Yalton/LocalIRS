@@ -229,8 +229,19 @@ has a generous timeout, but a single scan timeout becomes an unavailable image
 rather than aborting the entire fleet sweep.
 
 To keep a pathological image from producing an unbounded dataset, an image
-with more than 2,000 normalized vulnerabilities is marked unavailable with a
-payload-limit reason; no partial vulnerability list is treated as complete.
+with more than 2,000 normalized vulnerabilities keeps only its 2,000 most
+severe, marked `capped` with the full `total`; the findings carry both, and
+the host keeps coverage. (Changed 2026-10-05: it used to be marked
+unavailable, which blanked coverage for the whole host.)
+
+Locally built images (no repo digest, `local_only` in the inventory) are
+exported from their host with `docker save` over SSH, converted to a CycloneDX
+SBOM on the controller, and the SBOM is cached by host and image ID; every
+slow sweep scans the cached SBOMs, so the vulnerability DB stays current
+without re-exporting. Their results use the image ID as the digest. New
+exports are capped per sweep; an image not exported yet is `not_scanned`
+(coverage kept), a failed scan of a cached SBOM is `unavailable`. (Added
+2026-10-06, homelab-0yk.)
 
 ### `proxmox_backup_stale`
 

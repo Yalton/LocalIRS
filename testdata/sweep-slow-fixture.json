@@ -724,6 +724,65 @@
     "webBox": {
       "reachable": false,
       "checks": {}
+    },
+    "agentbox": {
+      "reachable": true,
+      "checks": {
+        "os_eol": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "os_id": "ubuntu",
+            "version_id": "26.04",
+            "eol": "2031-05-29"
+          }
+        },
+        "security_updates": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "updates": []
+          }
+        },
+        "reboot_required": {
+          "status": "ok",
+          "data": {
+            "applicable": true,
+            "required": false,
+            "reasons": []
+          }
+        },
+        "image_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "image_cve": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_backup_stale": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "proxmox_storage": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        },
+        "zpool_health": {
+          "status": "ok",
+          "data": {
+            "applicable": false
+          }
+        }
+      }
     }
   }
 }

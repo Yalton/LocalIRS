@@ -15,6 +15,7 @@ all:
         truenas:
           localirs_vmid: 208
           localirs_zpool_health: true
+          localirs_proxmox_backup: false
         openbsd_compat:
           localirs_platform: openbsd
     nodes:

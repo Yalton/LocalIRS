@@ -171,47 +171,78 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-history_start="0"
-history_limit=""
-case "$url" in
-    */cluster/resources\?type=vm)
-        target="vm-map"
-        ;;
-    */cluster/backup)
-        target="backup-jobs"
-        ;;
-    */cluster/tasks\?typefilter=vzdump\&statusfilter=OK*)
-        target="backup-history"
-        case "$url" in
-            *\?*)
-                query_string="${url#*\?}"
-                ;;
-            *)
-                query_string=""
-                ;;
-        esac
-        old_ifs="$IFS"
-        IFS='&'
-        for pair in $query_string; do
-            case "$pair" in
-                start=*)
-                    history_start="${pair#start=}"
-                    ;;
-                limit=*)
-                    history_limit="${pair#limit=}"
-                    ;;
-            esac
-        done
-        IFS="$old_ifs"
-        ;;
-    */cluster/resources\?type=storage)
-        target="storage"
-        ;;
-    *)
-        printf '%s\n' "unexpected proxmox url: $url" >&2
-        exit 2
+# Route like PVE 9: each endpoint has a parameter schema, and any parameter
+# outside it is HTTP 400 "property is not defined in schema". curl --fail
+# turns that into exit 22. Accepting unknown parameters here is how the
+# /cluster/tasks?typefilter=... regression (homelab-rt3) shipped.
+api_path="${url#*/api2/json}"
+query_string=""
+case "$api_path" in
+    *\?*)
+        query_string="${api_path#*\?}"
+        api_path="${api_path%%\?*}"
         ;;
 esac
+
+history_start="0"
+history_node=""
+history_upid=""
+allowed_params=""
+case "$api_path" in
+    /cluster/resources)
+        allowed_params="type"
+        case "&$query_string&" in
+            *"&type=vm&"*) target="vm-map" ;;
+            *"&type=storage&"*) target="storage" ;;
+            *) target="unexpected" ;;
+        esac
+        ;;
+    /cluster/backup)
+        target="backup-jobs"
+        ;;
+    /cluster/tasks)
+        # PVE 9 defines no parameters on /cluster/tasks at all.
+        target="cluster-tasks"
+        ;;
+    /nodes/*/tasks/*/log)
+        target="backup-history"
+        allowed_params="start limit download"
+        history_upid="${api_path#/nodes/*/tasks/}"
+        history_upid="${history_upid%/log}"
+        history_upid="$(printf '%s' "$history_upid" | sed 's/%3A/:/g; s/%40/@/g; s/%21/!/g')"
+        ;;
+    /nodes/*/tasks)
+        target="backup-history"
+        allowed_params="start limit vmid typefilter userfilter errors source statusfilter since until"
+        history_node="${api_path#/nodes/}"
+        history_node="${history_node%/tasks}"
+        ;;
+    *)
+        target="unexpected"
+        ;;
+esac
+if [ "$target" = "unexpected" ]; then
+    printf '%s\n' "unexpected proxmox url: $url" >&2
+    exit 2
+fi
+
+old_ifs="$IFS"
+IFS='&'
+for pair in $query_string; do
+    name="${pair%%=*}"
+    case " $allowed_params " in
+        *" $name "*) ;;
+        *)
+            IFS="$old_ifs"
+            printf 'curl REJECTED param=%s URL=%s\n' "$name" "$url" >>"$log_file"
+            exit 22
+            ;;
+    esac
+    case "$pair" in
+        start=*) history_start="${pair#start=}" ;;
+    esac
+done
+IFS="$old_ifs"
 
 printf 'curl AUTH_HEADER=%s CONFIG_PATH=%s CONFIG_MODE=%s CACERT=%s MAX_TIME=%s CONNECT_TIMEOUT=%s FAIL=%s INSECURE=%s URL=%s\n' \
     "$auth_header" "$config_path" "$config_mode" "$cacert" "$max_time" "$connect_timeout" "$fail_flag" "$insecure_flag" "$url" >>"$log_file"
@@ -223,10 +254,21 @@ fi
 
 case "$selected_mode" in
     success)
-        if [ "$target" = "backup-history" ] && [ -f "$responses_dir/$target-$history_start.json" ]; then
+        # A node's task list is tasks-<node>[-<start>].json, falling back to
+        # the shared backup-history[-<start>].json; a task log is
+        # log-<upid>.json.
+        if [ -n "$history_upid" ]; then
+            cat "$responses_dir/log-$history_upid.json"
+        elif [ -n "$history_node" ] && [ -f "$responses_dir/tasks-$history_node-$history_start.json" ]; then
+            cat "$responses_dir/tasks-$history_node-$history_start.json"
+        elif [ -n "$history_node" ] && [ -f "$responses_dir/tasks-$history_node.json" ]; then
+            cat "$responses_dir/tasks-$history_node.json"
+        elif [ "$target" = "backup-history" ] && [ -f "$responses_dir/$target-$history_start.json" ]; then
             cat "$responses_dir/$target-$history_start.json"
-        else
+        elif [ -f "$responses_dir/$target.json" ]; then
             cat "$responses_dir/$target.json"
+        else
+            printf '%s\n' '{"data":[]}'
         fi
         ;;
     invalid_json)
@@ -253,8 +295,12 @@ write_input() {
     token_secret="$4"
     ca_file="$5"
 
+    # backup_grace_seconds is pinned to the old 2h here so the window
+    # arithmetic in these expectations stays exact; the 26h default is
+    # checked by run_guest_on_non_inventory_node_test and
+    # run_weekly_job_default_grace_test, which omit it.
     cat <<EOF > "$input_file"
-{"api_url":"$api_url","token_id":"$token_id","token_secret":"$token_secret","ca_file":"$ca_file","timeout_seconds":30,"connect_timeout_seconds":5,"guest_vmid_by_host":{"serviceStore":202,"flowController":203,"databox":205,"mediabox":206,"securityMonitoring":207},"node_hosts":["godmachine","nexus","proxbox","proxlink"]}
+{"api_url":"$api_url","token_id":"$token_id","token_secret":"$token_secret","ca_file":"$ca_file","timeout_seconds":30,"connect_timeout_seconds":5,"backup_grace_seconds":7200,"guest_vmid_by_host":{"serviceStore":202,"flowController":203,"databox":205,"mediabox":206,"securityMonitoring":207},"node_hosts":["godmachine","nexus","proxbox","proxlink"]}
 EOF
 }
 
@@ -278,10 +324,49 @@ EOF
 ]}
 EOF
 
-    cat <<'EOF' > "$responses_dir/backup-history.json"
+    # godmachine: a single-guest task (id is the VMID, as on PVE 9).
+    cat <<'EOF' > "$responses_dir/tasks-godmachine.json"
 {"data":[
-  {"id":"qemu/202","endtime":1788112800,"status":"OK","type":"vzdump"},
-  {"vmid":207,"endtime":1787961600,"status":"OK","type":"vzdump"}
+  {"upid":"UPID:godmachine:0001:0002:68B33A40:vzdump:202:root@pam:","id":"202","type":"vzdump","status":"OK","starttime":1788111000,"endtime":1788112800}
+]}
+EOF
+
+    # proxbox: a scheduled multi-guest job whose only guest failed, so the
+    # task log has no "Finished Backup" line for 206.
+    cat <<'EOF' > "$responses_dir/tasks-proxbox.json"
+{"data":[
+  {"upid":"UPID:proxbox:0003:0004:68B1E8C0:vzdump::root@pam:","id":"","type":"vzdump","status":"job errors","starttime":1788012000,"endtime":1788013000}
+]}
+EOF
+    cat <<'EOF' > "$responses_dir/log-UPID:proxbox:0003:0004:68B1E8C0:vzdump::root@pam:.json"
+{"data":[
+  {"n":1,"t":"INFO: starting new backup job: vzdump --all 1 --storage truenas-nfs"},
+  {"n":2,"t":"INFO: Starting Backup of VM 206 (qemu)"},
+  {"n":3,"t":"INFO: Backup started at 2026-08-29 03:00:00"},
+  {"n":4,"t":"ERROR: Backup of VM 206 failed - storage unavailable"},
+  {"n":5,"t":"INFO: Backup job finished with errors"}
+]}
+EOF
+
+    # proxlink: a scheduled multi-guest job. The task started 23:00:00Z
+    # (18:00 node-local, UTC-5); 207 started 18:00:05 local and took
+    # 00:59:55, so it finished 2026-08-29T00:00:00Z, well before the task
+    # ended. 999 is not a monitored guest.
+    cat <<'EOF' > "$responses_dir/tasks-proxlink.json"
+{"data":[
+  {"upid":"UPID:proxlink:0005:0006:68B0DF00:vzdump::root@pam:","id":"","type":"vzdump","status":"OK","starttime":1787958000,"endtime":1787970000}
+]}
+EOF
+    cat <<'EOF' > "$responses_dir/log-UPID:proxlink:0005:0006:68B0DF00:vzdump::root@pam:.json"
+{"data":[
+  {"n":1,"t":"INFO: starting new backup job: vzdump --all 1 --storage truenas-nfs"},
+  {"n":2,"t":"INFO: Starting Backup of VM 207 (qemu)"},
+  {"n":3,"t":"INFO: Backup started at 2026-08-28 18:00:05"},
+  {"n":4,"t":"INFO: Finished Backup of VM 207 (00:59:55)"},
+  {"n":5,"t":"INFO: Starting Backup of VM 999 (qemu)"},
+  {"n":6,"t":"INFO: Backup started at 2026-08-28 19:00:10"},
+  {"n":7,"t":"INFO: Finished Backup of VM 999 (02:00:00)"},
+  {"n":8,"t":"INFO: Backup job finished successfully"}
 ]}
 EOF
 
@@ -449,7 +534,7 @@ PY
     assert_not_contains "$cmdline_file" "$token_secret" "proxmox helper leaked the token secret into curl argv"
     assert_not_contains "$log_file" "$token_id" "fake curl log captured the token id"
     assert_not_contains "$log_file" "$token_secret" "fake curl log captured the token secret"
-    assert_line_count "$log_file" 4 "proxmox helper command count changed unexpectedly"
+    assert_line_count "$log_file" 8 "proxmox helper command count changed unexpectedly"
     assert_contains "$log_file" "AUTH_HEADER=present" "proxmox helper did not send the Authorization header"
     assert_contains "$log_file" "CONFIG_MODE=600" "proxmox helper did not protect the curl config file with mode 0600"
     assert_contains "$log_file" "CACERT=$ca_file" "proxmox helper did not pass the configured CA file"
@@ -459,7 +544,10 @@ PY
     assert_contains "$log_file" "INSECURE=absent" "proxmox helper attempted to bypass TLS verification"
     assert_contains "$log_file" '/cluster/resources?type=vm' "proxmox helper did not query VM mappings"
     assert_contains "$log_file" '/cluster/backup' "proxmox helper did not query backup jobs"
-    assert_contains "$log_file" '/cluster/tasks?typefilter=vzdump&statusfilter=OK' "proxmox helper did not query backup history"
+    assert_contains "$log_file" '/nodes/godmachine/tasks?typefilter=vzdump&since=' "proxmox helper did not query godmachine backup history"
+    assert_contains "$log_file" '/nodes/proxlink/tasks/UPID%3Aproxlink%3A0005%3A0006%3A68B0DF00%3Avzdump%3A%3Aroot%40pam%3A/log?start=0' "proxmox helper did not read the multi-guest job log"
+    assert_not_contains "$log_file" '/cluster/tasks' "proxmox helper queried /cluster/tasks, which has no history filters on PVE 9"
+    assert_not_contains "$log_file" 'REJECTED' "proxmox helper sent a parameter PVE would reject"
     assert_contains "$log_file" '/cluster/resources?type=storage' "proxmox helper did not query storage data"
 
     config_path="$(sed -n 's/.*CONFIG_PATH=\([^ ]*\).*/\1/p' "$log_file" | head -n 1)"
@@ -944,6 +1032,135 @@ PY
     assert_not_contains "$stderr_file" "controller-secret" "pagination test leaked the token secret to stderr"
 }
 
+run_fake_api_rejects_unknown_params_test() {
+    test_dir="$workdir/fake-api-schema"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    log_file="$test_dir/commands.log"
+    config="$test_dir/curl.conf"
+
+    mkdir -p "$bin_dir"
+    write_fake_curl "$bin_dir"
+    write_success_fixtures "$responses_dir"
+
+    for request in \
+        '/cluster/tasks?typefilter=vzdump&statusfilter=OK&start=0&limit=500' \
+        '/nodes/nexus/tasks?typefilter=vzdump&bogus=1' \
+        '/cluster/resources?type=vm&node=nexus'; do
+        printf 'fail\nurl = "https://pve.example/api2/json%s"\n' "$request" > "$config"
+        status=0
+        LOCALIRS_TEST_LOG="$log_file" LOCALIRS_TEST_RESPONSES="$responses_dir" \
+            "$bin_dir/curl" --config "$config" >/dev/null 2>&1 || status=$?
+        [ "$status" -eq 22 ] || fail "fake PVE API accepted an undefined parameter: $request (exit $status)"
+    done
+
+    printf 'fail\nurl = "https://pve.example/api2/json/nodes/nexus/tasks?typefilter=vzdump&since=1&start=0&limit=500"\n' > "$config"
+    LOCALIRS_TEST_LOG="$log_file" LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        "$bin_dir/curl" --config "$config" >/dev/null 2>&1 || fail "fake PVE API rejected valid /nodes/{node}/tasks parameters"
+}
+
+run_guest_on_non_inventory_node_test() {
+    # The PVE nodes are reached only through the API and need not be
+    # inventory hosts (the production inventory has no nodes group). A
+    # guest's backup history must still come from the node that runs it.
+    test_dir="$workdir/non-inventory-node"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    input_file="$test_dir/input.json"
+    stdout_file="$test_dir/stdout.json"
+    log_file="$test_dir/commands.log"
+    ca_file="$test_dir/proxmox-ca.pem"
+
+    mkdir -p "$bin_dir"
+    printf '%s\n' 'ca-bytes' > "$ca_file"
+    write_fake_curl "$bin_dir"
+    write_success_fixtures "$responses_dir"
+    cat <<EOF > "$input_file"
+{"api_url":"https://pve.example/api2/json","token_id":"localirs@pam!readonly","token_secret":"controller-secret","ca_file":"$ca_file","timeout_seconds":30,"connect_timeout_seconds":5,"guest_vmid_by_host":{"serviceStore":202,"securityMonitoring":207},"node_hosts":[]}
+EOF
+
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        /usr/bin/python3 "$helper" "$input_file" >"$stdout_file"
+
+    /usr/bin/python3 - "$stdout_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    backup = json.load(handle)["backup_by_host"]
+
+expected = {
+    "serviceStore": ("godmachine", "2026-08-30T18:00:00Z"),
+    "securityMonitoring": ("proxlink", "2026-08-29T00:00:00Z"),
+}
+for host, (node, last_success_at) in expected.items():
+    result = backup[host]
+    if result.get("status") != "ok" or result["data"]["node"] != node or result["data"]["last_success_at"] != last_success_at:
+        raise SystemExit(f"{host} on a non-inventory node mismatch: {result!r}")
+    # No backup_grace_seconds in the input: a daily job gets the 26h default.
+    if result["data"]["expected_within_seconds"] != 86400 + 26 * 3600:
+        raise SystemExit(f"{host} default backup grace mismatch: {result!r}")
+PY
+
+    # A configured grace that is not a positive integer fails the helper
+    # (every guest then reports 'proxmox controller processing failed').
+    sed 's/"connect_timeout_seconds":5,/"connect_timeout_seconds":5,"backup_grace_seconds":0,/' "$input_file" > "$test_dir/bad-grace.json"
+    assert_contains "$test_dir/bad-grace.json" '"backup_grace_seconds":0' "bad-grace input was not written"
+    if PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        /usr/bin/python3 "$helper" "$test_dir/bad-grace.json" >"$test_dir/bad-grace.out" 2>/dev/null; then
+        fail "a zero backup_grace_seconds should fail the helper"
+    fi
+}
+
+run_weekly_job_default_grace_test() {
+    # homelab-oiz: the weekly all-guest job on godmachine runs ~18h, so when
+    # a guest is backed up near the end of it, a later or slower run the next
+    # week moves its backup by hours. The 26h default grace absorbs that; the
+    # old 2h did not.
+    test_dir="$workdir/weekly-default-grace"
+    bin_dir="$test_dir/bin"
+    responses_dir="$test_dir/responses"
+    input_file="$test_dir/input.json"
+    stdout_file="$test_dir/stdout.json"
+    log_file="$test_dir/commands.log"
+    ca_file="$test_dir/proxmox-ca.pem"
+
+    mkdir -p "$bin_dir"
+    printf '%s\n' 'ca-bytes' > "$ca_file"
+    write_fake_curl "$bin_dir"
+    write_success_fixtures "$responses_dir"
+    cat <<'EOF' > "$responses_dir/backup-jobs.json"
+{"data":[
+  {"id":"weekly-all","schedule":"sat 04:30","all":1}
+]}
+EOF
+    cat <<EOF > "$input_file"
+{"api_url":"https://pve.example/api2/json","token_id":"localirs@pam!readonly","token_secret":"controller-secret","ca_file":"$ca_file","timeout_seconds":30,"connect_timeout_seconds":5,"guest_vmid_by_host":{"serviceStore":202},"node_hosts":[]}
+EOF
+
+    PATH="$bin_dir:$PATH" \
+        LOCALIRS_TEST_LOG="$log_file" \
+        LOCALIRS_TEST_RESPONSES="$responses_dir" \
+        /usr/bin/python3 "$helper" "$input_file" >"$stdout_file"
+
+    /usr/bin/python3 - "$stdout_file" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    result = json.load(handle)["backup_by_host"]["serviceStore"]
+if result.get("status") != "ok" or result["data"]["expected_within_seconds"] != 7 * 86400 + 26 * 3600:
+    raise SystemExit(f"weekly job default grace mismatch: {result!r}")
+PY
+}
+
+run_fake_api_rejects_unknown_params_test
+run_guest_on_non_inventory_node_test
+run_weekly_job_default_grace_test
 run_success_test
 run_invalid_json_test
 run_http_failure_test

@@ -20,7 +20,7 @@ case "${1:-}" in
         exit 0
         ;;
     ps)
-        if [ "$#" -eq 3 ] && [ "$2" = "--format" ] && [ "$3" = "{{.Image}}" ]; then
+        if [ "$#" -eq 3 ] && [ "$2" = "-q" ] && [ "$3" = "--no-trunc" ]; then
             exit 0
         fi
         ;;

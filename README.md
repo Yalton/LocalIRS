@@ -151,7 +151,14 @@ same list with working defaults):
 - `LOCALIRS_SWEEP_STALE_FACTOR` -- how many of a sweep's own interval may
   pass before its absence is reported by `/healthz`. Defaults to `2`: one
   missed fast sweep (5 minutes) is tolerated as a transient network blip,
-  and a second is not.
+  and a second is not. Paimon stores no dataset when a scheduled run's
+  payload equals the last stored one (its source's `last_status` is then
+  `unchanged`). When a sweep's last dataset is past that deadline, `/healthz`
+  asks Paimon (`GET /api/v1/sources/{id}`) for the source's last run; an
+  `unchanged` run after the last dataset counts as fresh from that run's
+  time, and the sweep's entry shows it as `last_unchanged_run_at`. A failed
+  run, an `ok` run LocalIRS has not ingested, or a Paimon error leaves the
+  sweep stale.
 
 ## Paimon bootstrap
 
@@ -255,7 +262,14 @@ Every reachable, enabled host is evaluated for these checks:
 - `disk_pressure` -- warning at 85% and critical at 92%, independently for
   block and inode usage.
 - `container_state` -- non-zero exited containers, unhealthy health, and
-  restart-count increases compared with the previous sweep.
+  restart-count increases compared with the previous sweep. A stopped
+  container labelled `sablier.enable=true` is expected (Sablier stops idle
+  on-demand containers), so its exit code and stale health are not findings;
+  a running one is checked as usual.
+  A host with no Docker at all (no `docker` command and no `docker.service`
+  unit) reports `{"applicable": false}`: covered, no containers, no blind
+  spot. A host where Docker is installed but the daemon is not reachable is
+  still `unavailable`.
 - `systemd_failed` -- one warning per failed unit.
 - `oom_kill` -- one critical per observed event.
 
@@ -382,17 +396,29 @@ still appear in test fixtures that exercise unreachable or unknown-node
 behavior.
 
 `truenas` (TrueNAS CORE, FreeBSD 13, `localirs_platform: freebsd`) runs
-FreeBSD equivalents of the host-local checks, all as the connecting user,
-because the host grants no passwordless sudo:
+FreeBSD equivalents of the host-local checks as the connecting user (`yalt`),
+because the host grants no general passwordless sudo:
 
 - `disk_pressure`: `df -k -i`, excluding pseudo and nullfs (jail) mounts.
 - `container_state`: iocage jails from `iocage list`. A jail that is down is
   reported as cleanly exited, because iocage keeps no exit status.
-- `systemd_failed`: `unavailable`. FreeBSD has no systemd, and rc service
-  status reads wrongly without root.
+- `systemd_failed`: enabled rc services (`sudo -n /usr/sbin/service -e`)
+  whose `sudo -n /usr/sbin/service <name> status` fails, as `{"unit": name}`
+  entries like the Linux check. Status needs root (unprivileged, cron, mountd
+  and smartd read as stopped while running), so this relies on a narrow
+  NOPASSWD sudo rule on TrueNAS for exactly those two commands (homelab-wnu).
+  Scripts with no `status` directive (one-shot boot tasks) are skipped, as
+  are the names in `localirs_freebsd_service_status_ignore` (default
+  `newsyslog`). If `sudo -n` refuses either command the check is
+  `unavailable` with reason `FreeBSD has no systemd; sudo rule for service
+  status not granted (...)`.
 - `oom_kill`: kill lines in the kernel message buffer (`dmesg -a`). The buffer
   has no timestamps, so `at` names the boot.
-- `os_eol`: `/etc/os-release` joined to the `freebsd` endoflife.date product.
+- `os_eol`: `/etc/os-release` joined to the `freebsd` endoflife.date product,
+  with `appliance: truenas_core` read from the world-readable `/etc/version`
+  (`midclt` refuses the unprivileged user). The lifecycle stays the FreeBSD
+  base release's, because endoflife.date's `truenas` product lists only SCALE
+  cycles.
 - `security_updates` and `image_inventory`: not applicable, because TrueNAS
   updates come from its own update train and it runs no Docker.
 - `reboot_required`: the installed and running kernel versions differ
@@ -426,6 +452,22 @@ Those are separate prerequisite sets: controller binaries live on
 `ansibleBox`; target binaries and privileged collection paths live on the
 inventory hosts themselves.
 
+A guest with `localirs_vmid` is checked for a recent vzdump backup unless it
+is marked `localirs_proxmox_backup: false`, which reports its
+`proxmox_backup_stale` as not applicable. `truenas` (208) carries it because
+it is the backup target and has no vzdump job by design.
+A guest's backup is stale when its newest successful vzdump finished longer
+ago than the largest gap in its job's schedule plus a grace. The grace
+defaults to 26 hours (`93600` seconds): `last_success_at` is when that guest's
+own backup finished, and the weekly all-guest job on `godmachine` runs about
+18 hours, so a guest near the end of it shifts by hours whenever the next
+run starts late or runs slower. A weekly job therefore allows 7 days 26
+hours. Override it with `LOCALIRS_SLOW_PROXMOX_BACKUP_GRACE_SECONDS` in
+`slow.env` (or the `localirs_proxmox_backup_grace_seconds` variable); the same
+grace is added to every job's window, so a cluster with frequent backup jobs
+may want it lower. A value that is not a positive integer fails the Proxmox
+helper, and every guest's `proxmox_backup_stale` is then `unavailable`.
+
 `ansibleBox` also needs the real inventory to be operational before the slow
 path is trusted: every target in `playbooks/inventory.yml` must be reachable
 from the controller over Ansible, each target needs a working remote Python
@@ -443,7 +485,29 @@ temporary `localirs_output` path with mode `0600`, and the wrapper exits
 non-zero when no document was produced. The slow source timeout is 1,800
 seconds. `image_stale` and `image_cve` clamp every single Skopeo or Trivy
 operation to 300 seconds; one timed-out image becomes `unavailable` evidence
-for that image and does not abort the rest of the sweep.
+for that image and does not abort the rest of the sweep. An image with more
+than 2,000 vulnerabilities keeps its 2,000 most severe, marked `capped` with
+the full `total`, instead of making the host unavailable. A locally built
+image (no repo digest) cannot be scanned from the registry; image_inventory
+lists it in `local_only` with its size, and image_cve exports it from the
+host (`ssh` with the inventory's connection settings, `sudo -n nice -n 19
+ionice -c 3 docker save <image id>`, streamed to the controller, nothing
+written on the host), turns the tar into a CycloneDX SBOM with Trivy, deletes
+the tar, and caches the SBOM at
+`/var/lib/localirs/local-image-cache/<host>/<image id>.cdx.json`. Every slow
+sweep scans the cached SBOMs (`trivy sbom`) with the current DB, so an image
+is exported again only when its ID changes; results use the image ID as the
+`digest` and the same shape and 2,000 cap as registry images. New exports per
+sweep are capped, smallest image first, never-tried before earlier failures
+(`localirs_local_image_max_exports` 8, `_max_export_bytes` 8 GiB though the
+first export of a run may exceed it, `_budget_seconds` 600,
+`_export_timeout_seconds` 600 per step, `_min_free_bytes` 4 GiB left on the
+controller; `localirs_local_image_scan: false` turns it off). An image not
+exported yet is in `not_scanned` with a reason (`pending export`, or the
+export or SBOM failure) without withholding coverage; a failed scan of a
+cached SBOM is `unavailable`, like a registry image. Cache files unused for
+14 days are pruned. `image_stale` compares every distinct digest running on a tag, so
+an older container on the same tag is not hidden; the tag is reported once.
 
 The protected controller file is `/etc/localirs/slow.env`. The wrapper rejects
 the run unless the file exists, is readable by the current Paimon/collector
@@ -464,6 +528,7 @@ private registry access may be unavailable without it.
 - `LOCALIRS_SLOW_PROXMOX_TOKEN_ID`
 - `LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET`
 - `LOCALIRS_SLOW_PROXMOX_CA_FILE`
+- `LOCALIRS_SLOW_PROXMOX_BACKUP_GRACE_SECONDS`
 - `LOCALIRS_SLOW_REGISTRY_AUTH_FILE`
 
 If the registry uses a different trust root than Proxmox, the image helpers
@@ -489,9 +554,13 @@ file with `cacert`, enables `curl` fail-fast behavior, and removes the config
 file afterward. No `--insecure` path is supported. The Proxmox token must stay
 read-only and scoped only to the cluster data LocalIRS reads:
 `/cluster/resources?type=vm`, `/cluster/backup`,
-`/cluster/tasks?typefilter=vzdump&statusfilter=OK`, and
-`/cluster/resources?type=storage`. Do not grant write, allocate, power, or
-admin rights. The registry auth file named by
+`/nodes/{node}/tasks?typefilter=vzdump` and each multi-guest vzdump task's
+`/nodes/{node}/tasks/{upid}/log` (per-guest backup history; needs
+`Sys.Audit` on `/nodes`), and `/cluster/resources?type=storage`. PVEAuditor
+on `/` covers all of them. `/cluster/tasks` is not used: on PVE 9 it takes no
+filter parameters (HTTP 400) and returns only recent tasks. The backup
+storage content listing is not used either: it hides backup volumes from an
+audit-only token. Do not grant write, allocate, power, or admin rights. The registry auth file named by
 `LOCALIRS_SLOW_REGISTRY_AUTH_FILE` is also a secret: keep it outside the repo
 and readable only by the same service account. The Trivy helper copies it into
 a temporary `DOCKER_CONFIG` directory and removes that directory after the
@@ -541,14 +610,24 @@ ansible-playbook playbooks/tests/container_state_compat.yml
 ansible-playbook -i playbooks/tests/inventory-stuck-host.yml playbooks/tests/fast_sweep_stuck_host.yml
 ansible-playbook -i playbooks/tests/inventory-slow-compat.yml playbooks/tests/slow_sweep_compat.yml
 playbooks/tests/run-slow-shell-tests.sh
-playbooks/tests/run-slow-assembly-compat.sh
 playbooks/tests/run-image-controller-fake-tool-tests.sh
 playbooks/tests/run-proxmox-controller-fake-api-tests.sh
 ```
 
+Commands that need both Ansible and Go, so they run from a development
+checkout that has both (`ansibleBox` has no `go`). The script runs the slow
+assembly playbook against fakes, then validates its output with
+`GOWORK=off go run ./cmd/slow-compat-validate`:
+
+```sh
+export ANSIBLE_ROLES_PATH="$PWD/playbooks/roles"
+playbooks/tests/run-slow-assembly-compat.sh
+```
+
 Real wrapper runs and payload capture also belong on `ansibleBox`, because the
 real slow path depends on Ansible, the deployed inventory, and
-`/etc/localirs/slow.env`:
+`/etc/localirs/slow.env`. Run them as `ansible_admin` (the owner of
+`slow.env`); the slow sweep can take up to 29 minutes. Nothing here needs Go:
 
 ```sh
 cd /opt/localirs
@@ -557,12 +636,19 @@ capture_dir="$(mktemp -d /tmp/localirs-capture.XXXXXX)"
 trap 'rm -rf "$capture_dir"' EXIT
 playbooks/bin/run-sweep.sh fast >"$capture_dir/localirs-fast.json" 2>"$capture_dir/localirs-fast.stderr"
 playbooks/bin/run-sweep.sh slow >"$capture_dir/localirs-slow.json" 2>"$capture_dir/localirs-slow.stderr"
-GOWORK=off go run ./cmd/slow-compat-validate "$capture_dir/localirs-slow.json"
 ```
 
-If an operator wants an explicit parser smoke check rather than only the slow
-compat validator, use the repository unit test for the parser from a local or
-ansibleBox checkout:
+Do not run `cmd/slow-compat-validate` on a real capture. It checks the fake
+payload from `run-slow-assembly-compat.sh` above, which deliberately contains
+`proxmox_storage` unavailable evidence, and it fails any payload without that
+evidence ("compat payload missing proxmox storage unavailable evidence"). A
+healthy real slow payload has none, so it fails (checked on a real capture on
+2026-10-06). Review a real capture by hand, and use the `/healthz` gate below
+to confirm LocalIRS ingested it.
+
+If an operator wants an explicit parser smoke check, use the repository unit
+test for the parser from a development checkout with Go (`ansibleBox` has no
+`go`). It parses the repository's test payloads, not a capture:
 
 ```sh
 go test ./internal/sweep -run TestParse -count=1
@@ -666,6 +752,28 @@ right after their catch-up datasets land. Those `/healthz` assertions prove
 delivery freshness only; they are not evidence that the latest remote checks
 succeeded or that the latest sweep contained no `unavailable` blind spots, so
 payload/check-result review remains a separate step.
+
+A sweep's findings are written set-based inside the sweep's transaction: one
+query each for host names, the existing findings (locked `FOR UPDATE`),
+recent resolutions (flapping), and the covered open findings, then one
+multi-row INSERT, UPDATE and `finding_events` INSERT each. The original
+per-observation path (three or four round trips per finding) is kept in
+`internal/storage/findings_sequential_test.go`, and
+`TestBatchedFindingWritesMatchTheSequentialPath` runs a randomized sequence of
+sweeps, acks, suppressions and suppression rules through both and requires
+identical `findings` rows and per-finding event histories. To time a real
+payload (rules evaluation plus persistence) through both paths, and compare
+the resulting state, point `LOCALIRS_INGEST_TIMING_PAYLOAD` at a downloaded
+dataset:
+
+```sh
+LOCALIRS_TEST_DATABASE_URL=... LOCALIRS_INGEST_TIMING_PAYLOAD=/path/to/slow.json \
+  go test -tags=integration -run TestIngestTimingOnARealPayload -v ./internal/storage
+```
+
+On the 2026-10-05 slow dataset (12 hosts, 21,251 observations) against local
+Postgres 17 it takes about 2s batched versus 12s sequential, for both a first
+ingest and a repeat.
 
 Stop the local database while keeping its named volume:
 

@@ -8,6 +8,8 @@
 # godmachine, and nexus are Proxmox hosts outside the SSH sweep scope. All of
 # them are intentionally absent from this production inventory. truenas is
 # TrueNAS CORE (FreeBSD) and runs the unprivileged FreeBSD collectors.
+# agentbox is a physical host (not a Proxmox guest), so it sits under
+# standalone.
 all:
   vars:
     ansible_user: ansible_admin
@@ -33,6 +35,9 @@ all:
           ansible_remote_tmp: /tmp/.ansible-yalt
           localirs_platform: freebsd
           localirs_zpool_health: true
+          # The vzdump target, so the nexus job excludes it by design:
+          # proxmox_backup_stale is not applicable (homelab-idf).
+          localirs_proxmox_backup: false
         botbox:
           localirs_vmid: 209
         gameServers:
@@ -45,3 +50,10 @@ all:
           localirs_vmid: 230
         LLCBox:
           localirs_vmid: 275
+    standalone:
+      hosts:
+        # Physical inference box (homelab-y28): no Proxmox VMID, so no
+        # localirs_vmid and no vzdump backup check. ansibleBox's known_hosts
+        # has the agentbox.lan key, not the short name.
+        agentbox:
+          ansible_host: agentbox.lan

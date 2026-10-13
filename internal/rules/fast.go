@@ -211,6 +211,9 @@ func evaluateDisk(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation,
 		if strings.TrimSpace(entry.Mount) == "" {
 			return nil, fmt.Errorf("disk entry has an empty mount")
 		}
+		if isContainerOverlayMount(entry.Mount) {
+			continue
+		}
 		if entry.Pct < 0 || entry.Pct > 100 || entry.InodePct < 0 || entry.InodePct > 100 {
 			return nil, fmt.Errorf("disk entry %q has a percentage outside 0..100", entry.Mount)
 		}
@@ -228,6 +231,16 @@ func evaluateDisk(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation,
 		}
 	}
 	return observations, nil
+}
+
+// Older sweeps can still contain overlay entries even though the current
+// collector excludes overlay filesystems by type.
+func isContainerOverlayMount(mount string) bool {
+	if !strings.HasSuffix(mount, "/merged") {
+		return false
+	}
+	return strings.HasPrefix(mount, "/var/lib/docker/overlay2/") ||
+		strings.HasPrefix(mount, "/var/lib/containers/storage/overlay/")
 }
 
 func pressureSeverity(percent int) string {
@@ -256,9 +269,25 @@ type containerEntry struct {
 	ComposeProject    string `json:"compose_project,omitempty"`
 	ComposeWorkingDir string `json:"compose_working_dir,omitempty"`
 	ComposeService    string `json:"compose_service,omitempty"`
+	Sablier           bool   `json:"sablier,omitempty"`
 }
 
 func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[string]int) ([]finding.Observation, []finding.ContainerState, []finding.Container, error) {
+	// A host with no Docker at all (no CLI and no docker.service) reports
+	// {"applicable": false}: it is covered, has no containers, and so clears
+	// its inventory. Any other object shape is malformed.
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
+		var payload struct {
+			Applicable *bool `json:"applicable"`
+		}
+		if err := decodeCheckData(raw, &payload); err != nil {
+			return nil, nil, nil, err
+		}
+		if payload.Applicable == nil || *payload.Applicable {
+			return nil, nil, nil, fmt.Errorf("container_state object data must be {\"applicable\": false}")
+		}
+		return nil, []finding.ContainerState{}, []finding.Container{}, nil
+	}
 	var entries []containerEntry
 	if err := decodeArray(raw, &entries); err != nil {
 		return nil, nil, nil, err
@@ -279,10 +308,15 @@ func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[stri
 			HostID: hostID, Name: name, State: entry.State, Image: entry.Image, ImageID: entry.ImageID,
 			ComposeProject: entry.ComposeProject, ComposeWorkingDir: entry.ComposeWorkingDir, ComposeService: entry.ComposeService,
 		})
-		if strings.EqualFold(entry.State, "exited") && entry.ExitCode != 0 {
+		// Sablier stops idle on-demand containers itself, so a stopped one is
+		// expected: its exit code is Sablier's stop (137 after the stop
+		// timeout) and its health status is left over from before the stop.
+		// A running one is checked like any other container.
+		sablierStopped := entry.Sablier && !strings.EqualFold(entry.State, "running")
+		if strings.EqualFold(entry.State, "exited") && entry.ExitCode != 0 && !sablierStopped {
 			observations = append(observations, containerObservation(hostID, name+":exit", entry))
 		}
-		if strings.EqualFold(entry.Health, "unhealthy") {
+		if strings.EqualFold(entry.Health, "unhealthy") && !sablierStopped {
 			observations = append(observations, containerObservation(hostID, name+":health", entry))
 		}
 		previousCount, hadPrevious := previous[name]

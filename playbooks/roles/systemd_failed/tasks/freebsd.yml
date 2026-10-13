@@ -1,10 +1,94 @@
 ---
-# FreeBSD has no systemd. The nearest equivalent, an enabled rc service that
-# is not running, cannot be read without root: run unprivileged, `service X
-# status` reports cron, mountd and smartd as stopped while they run. Saying
-# so is better than a list of false failures.
+# FreeBSD has no systemd. The nearest equivalent is an enabled rc service that
+# is not running: `service -e` lists the enabled rc scripts and `service <name>
+# status` asks each one. Status has to run as root: unprivileged, cron, mountd
+# and smartd read as stopped while they run, because their pidfiles are
+# root-only. TrueNAS CORE grants the connecting user a narrow NOPASSWD sudo
+# rule for exactly these two commands (homelab-wnu):
+#
+#   /usr/sbin/service -e
+#   /usr/sbin/service ^[A-Za-z0-9_][A-Za-z0-9_-]* status$
+#
+# Without that rule `sudo -n` fails and the check stays unavailable, with the
+# reason saying so, rather than reporting a list of false failures.
+#
+# One shell task rather than an Ansible loop: TrueNAS has ~40 enabled scripts
+# and a module run per script would cost more than every other FreeBSD check.
+# Output lines: `stopped<TAB>name`, or a single `denied<TAB>detail` when sudo
+# refuses either command (a partial rule must not read as stopped services).
+# Scripts with no status directive are one-shot boot tasks (hostid, motd,
+# kldxref, ...) and are skipped; so are the names in
+# localirs_freebsd_service_status_ignore, one-shot scripts that do define a
+# status and always read as not running (newsyslog runs once at boot).
+- name: Start with no stopped service entries
+  ansible.builtin.set_fact:
+    localirs_freebsd_stopped_entries: []
+
+- name: Collect enabled rc services that are not running
+  ansible.builtin.shell:
+    executable: /bin/sh
+    cmd: |
+      ignore=" {{ localirs_freebsd_service_status_ignore | default(['newsyslog']) | join(' ') }} "
+      if ! enabled=$(sudo -n /usr/sbin/service -e 2>&1); then
+        printf 'denied\t%s\n' "$(printf '%s\n' "$enabled" | head -n 1)"
+        exit 0
+      fi
+      for path in $(printf '%s\n' "$enabled" | grep '^/'); do
+        name=${path##*/}
+        case "$ignore" in *" $name "*) continue ;; esac
+        if out=$(sudo -n /usr/sbin/service "$name" status 2>&1); then
+          continue
+        fi
+        case "$out" in
+          sudo:*)
+            printf 'denied\t%s\n' "$(printf '%s\n' "$out" | head -n 1)"
+            exit 0
+            ;;
+          *"unknown directive 'status'"*)
+            continue
+            ;;
+        esac
+        printf 'stopped\t%s\n' "$name"
+      done
+  register: localirs_freebsd_services
+  changed_when: false
+  failed_when: false
+
+- name: Find a sudo refusal in the service status output
+  ansible.builtin.set_fact:
+    localirs_freebsd_service_denied: "{{ localirs_freebsd_services.stdout_lines | default([]) | select('match', '^denied\\t') | list }}"
+
 - name: Report systemd_failed as unavailable
   ansible.builtin.set_fact:
     localirs_check_systemd_failed:
       status: unavailable
-      reason: FreeBSD has no systemd; rc service status needs root, which this host does not grant
+      # Never an empty reason: sweep.Parse rejects the whole payload for one.
+      reason: >-
+        {%- if localirs_freebsd_service_denied | length > 0 -%}
+        FreeBSD has no systemd; sudo rule for service status not granted
+        ({{ (localirs_freebsd_service_denied[0] | regex_replace('^denied\s+', '') | trim) or 'sudo -n refused' }})
+        {%- else -%}
+        {{ (localirs_freebsd_services.stderr | default('') | trim) or (localirs_freebsd_services.msg | default('') | trim) or 'FreeBSD service status collection failed' }}
+        {%- endif -%}
+  when: >-
+    (localirs_freebsd_services.rc | default(1)) != 0
+    or localirs_freebsd_service_denied | length > 0
+
+# Same shape as the Linux check: one {"unit": name} per enabled rc service
+# that is not running.
+- name: Build the list of stopped service entries
+  ansible.builtin.set_fact:
+    localirs_freebsd_stopped_entries: "{{ (localirs_freebsd_stopped_entries | default([])) + [{'unit': item | regex_replace('^stopped\\s+', '') | trim}] }}"
+  loop: "{{ localirs_freebsd_services.stdout_lines | default([]) | select('match', '^stopped\\t') | list }}"
+  when:
+    - (localirs_freebsd_services.rc | default(1)) == 0
+    - localirs_freebsd_service_denied | length == 0
+
+- name: Report systemd_failed
+  ansible.builtin.set_fact:
+    localirs_check_systemd_failed:
+      status: ok
+      data: "{{ localirs_freebsd_stopped_entries | default([]) }}"
+  when:
+    - (localirs_freebsd_services.rc | default(1)) == 0
+    - localirs_freebsd_service_denied | length == 0

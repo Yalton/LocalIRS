@@ -255,3 +255,26 @@ func TestTheTokenNeverAppearsInAnError(t *testing.T) {
 		t.Fatalf("the token must never reach an error string: %v", err)
 	}
 }
+
+func TestGetSourceDecodesTheLastScheduledRun(t *testing.T) {
+	id := uuid.MustParse("11bb0f9d-e0ef-486c-8549-339404baaccc")
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.Method + " " + r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"` + id.String() + `","name":"localirs-fast-sweep","connector_type":"shell","labels":{},"interval_seconds":300,"last_run_at":"2026-10-06T18:05:00Z","last_status":"unchanged"}`))
+	}))
+	defer server.Close()
+
+	source, err := NewClient(server.URL, "t", server.Client()).GetSource(context.Background(), id)
+	if err != nil {
+		t.Fatalf("get source: %v", err)
+	}
+	if gotPath != "GET /api/v1/sources/"+id.String() {
+		t.Fatalf("request was %s", gotPath)
+	}
+	want := time.Date(2026, 10, 6, 18, 5, 0, 0, time.UTC)
+	if source.LastRunAt == nil || !source.LastRunAt.Equal(want) || source.LastStatus == nil || *source.LastStatus != "unchanged" {
+		t.Fatalf("decoded source = %#v", source)
+	}
+}

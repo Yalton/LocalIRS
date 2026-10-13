@@ -46,7 +46,7 @@ type securityUpdatesData struct {
 // knownAppliances and knownPackageManagers bound the optional hints the
 // collectors report; any other value is dropped rather than passed on.
 var (
-	knownAppliances      = map[string]bool{"truenas_scale": true, "proxmox_ve": true, "none": true}
+	knownAppliances      = map[string]bool{"truenas_scale": true, "truenas_core": true, "proxmox_ve": true, "none": true}
 	knownPackageManagers = map[string]bool{"apt": true, "dnf": true}
 )
 
@@ -73,6 +73,7 @@ type staleImage struct {
 
 type imageUnavailable struct {
 	Reference string `json:"reference"`
+	Digest    string `json:"digest,omitempty"`
 	Reason    string `json:"reason"`
 }
 
@@ -89,10 +90,15 @@ type imageVulnerability struct {
 	FixedVersion string `json:"fixed_version"`
 }
 
+// cveImage is one scanned image. Capped is set when Trivy found more than
+// the helper's cap and only the most severe were kept; Total is then the
+// full count.
 type cveImage struct {
 	Reference       string               `json:"reference"`
 	Digest          string               `json:"digest"`
 	Vulnerabilities []imageVulnerability `json:"vulnerabilities"`
+	Capped          bool                 `json:"capped,omitempty"`
+	Total           int                  `json:"total,omitempty"`
 }
 
 type imageCVEData struct {
@@ -119,6 +125,8 @@ type cveImagePayload struct {
 	Reference       *string                      `json:"reference"`
 	Digest          *string                      `json:"digest"`
 	Vulnerabilities *[]imageVulnerabilityPayload `json:"vulnerabilities"`
+	Capped          *bool                        `json:"capped"`
+	Total           *int                         `json:"total"`
 }
 
 type backupData struct {
@@ -162,6 +170,7 @@ type zpoolData struct {
 type slowCheckResult struct {
 	observations []finding.Observation
 	covered      bool
+	keepPrefixes []string
 }
 
 const maxBackupWindowSeconds = int64(1<<63-1) / int64(time.Second)
@@ -193,7 +202,7 @@ func EvaluateSlow(input finding.Input) finding.Batch {
 				continue
 			}
 			if result.covered {
-				batch.Coverage = append(batch.Coverage, finding.Coverage{HostID: item.Host.ID, Check: checkName})
+				batch.Coverage = append(batch.Coverage, finding.Coverage{HostID: item.Host.ID, Check: checkName, KeepPrefixes: result.keepPrefixes})
 			}
 			batch.Observations = append(batch.Observations, result.observations...)
 		}
@@ -456,10 +465,18 @@ func evaluateImageStale(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult,
 
 	data := imageStaleData{Applicable: true, Images: images, Unavailable: unavailableImages}
 	result := slowCheckResult{covered: len(data.Unavailable) == 0}
+	// Containers on one tag can run different digests, so a reference can
+	// appear more than once. The subject is the reference: it is reported
+	// once, from its first stale digest.
+	reported := map[string]struct{}{}
 	for _, image := range data.Images {
 		if !image.Stale {
 			continue
 		}
+		if _, ok := reported[image.Reference]; ok {
+			continue
+		}
+		reported[image.Reference] = struct{}{}
 		result.observations = append(result.observations, finding.Observation{
 			HostID:   hostID,
 			Check:    finding.CheckImageStale,
@@ -511,7 +528,18 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 	}
 
 	data := imageCVEData{Applicable: true, Images: images, Unavailable: unavailableImages}
-	result := slowCheckResult{covered: len(data.Unavailable) == 0}
+	// Coverage is per image: an image that could not be scanned keeps its own
+	// open findings (subjects start with its digest), and every other image's
+	// unobserved findings still resolve. An unavailable entry without a digest
+	// cannot be matched to its findings, so it withholds the whole host.
+	result := slowCheckResult{covered: true}
+	for _, item := range data.Unavailable {
+		if item.Digest == "" {
+			result.covered, result.keepPrefixes = false, nil
+			break
+		}
+		result.keepPrefixes = append(result.keepPrefixes, item.Digest)
+	}
 	seen := map[string]struct{}{}
 	for _, image := range data.Images {
 		for _, vulnerability := range image.Vulnerabilities {
@@ -526,19 +554,24 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 			if normalized == "critical" {
 				observationSeverity = finding.SeverityCritical
 			}
+			fields := map[string]any{
+				"reference":     image.Reference,
+				"digest":        image.Digest,
+				"id":            vulnerability.ID,
+				"package":       vulnerability.Package,
+				"severity":      normalized,
+				"fixed_version": vulnerability.FixedVersion,
+			}
+			if image.Capped {
+				fields["capped"] = true
+				fields["total"] = image.Total
+			}
 			result.observations = append(result.observations, finding.Observation{
 				HostID:   hostID,
 				Check:    finding.CheckImageCVE,
 				Subject:  subject,
 				Severity: observationSeverity,
-				Evidence: evidence(map[string]any{
-					"reference":     image.Reference,
-					"digest":        image.Digest,
-					"id":            vulnerability.ID,
-					"package":       vulnerability.Package,
-					"severity":      normalized,
-					"fixed_version": vulnerability.FixedVersion,
-				}),
+				Evidence: evidence(fields),
 			})
 		}
 	}
@@ -615,11 +648,19 @@ func normalizeCVEImages(payload []cveImagePayload) ([]cveImage, error) {
 				FixedVersion: fixedVersion,
 			})
 		}
-		images = append(images, cveImage{
+		image := cveImage{
 			Reference:       strings.TrimSpace(*item.Reference),
 			Digest:          strings.TrimSpace(*item.Digest),
 			Vulnerabilities: vulnerabilities,
-		})
+		}
+		if item.Capped != nil && *item.Capped {
+			if item.Total == nil || *item.Total < len(vulnerabilities) {
+				return nil, fmt.Errorf("image_cve image %d is capped without a total of at least its vulnerability count", imageIndex)
+			}
+			image.Capped = true
+			image.Total = *item.Total
+		}
+		images = append(images, image)
 	}
 	return images, nil
 }
@@ -628,6 +669,7 @@ func normalizeImageUnavailable(payload []imageUnavailable) ([]imageUnavailable, 
 	unavailable := make([]imageUnavailable, 0, len(payload))
 	for index, item := range payload {
 		item.Reference = strings.TrimSpace(item.Reference)
+		item.Digest = strings.TrimSpace(item.Digest)
 		item.Reason = strings.TrimSpace(item.Reason)
 		if item.Reference == "" {
 			return nil, fmt.Errorf("image unavailable entry %d missing reference", index)

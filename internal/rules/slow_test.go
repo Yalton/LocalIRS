@@ -424,6 +424,62 @@ func TestEvaluateSlowBackupRequiresPresentLastSuccessAt(t *testing.T) {
 	}
 }
 
+func TestEvaluateSlowImageCVECoverageKeepsOnlyUnscannedImages(t *testing.T) {
+	hostID := uuid.MustParse("00000000-0000-0000-0000-0000000000c1")
+	tests := []struct {
+		name        string
+		unavailable string
+		wantCovered bool
+		wantKeep    []string
+	}{
+		{
+			name:        "unscanned images with digests keep only their own findings",
+			unavailable: `[{"reference":"ghcr.io/example/private:latest","digest":"sha256:444","reason":"pull denied"},{"reference":"ghcr.io/example/big:latest","digest":"sha256:555","reason":"trivy image scan timed out"}]`,
+			wantCovered: true,
+			wantKeep:    []string{"sha256:444", "sha256:555"},
+		},
+		{
+			name:        "an unscanned image without a digest withholds the host",
+			unavailable: `[{"reference":"ghcr.io/example/private:latest","digest":"sha256:444","reason":"pull denied"},{"reference":"ghcr.io/example/odd:latest","reason":"invalid image entry"}]`,
+			wantCovered: false,
+		},
+		{
+			name:        "every image scanned covers the host with nothing kept",
+			unavailable: `[]`,
+			wantCovered: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			batch := EvaluateSlow(slowInput(slowCollectedAt, reachableHost(hostID, "imagebox", withSlowChecks(
+				healthySlowChecks("debian", "12", "2028-06-10"),
+				finding.CheckImageCVE, check(finding.StatusOK, `{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"}]}],"unavailable":`+tc.unavailable+`}`, ""),
+			))))
+			var got *finding.Coverage
+			for i := range batch.Coverage {
+				if batch.Coverage[i].Check == finding.CheckImageCVE {
+					got = &batch.Coverage[i]
+				}
+			}
+			if (got != nil) != tc.wantCovered {
+				t.Fatalf("image_cve covered = %v, want %v", got != nil, tc.wantCovered)
+			}
+			if got == nil {
+				return
+			}
+			if !reflect.DeepEqual(got.KeepPrefixes, tc.wantKeep) {
+				t.Fatalf("KeepPrefixes = %v, want %v", got.KeepPrefixes, tc.wantKeep)
+			}
+			if kept := got.Keeps("sha256:444:CVE-2099-0009:zlib"); kept != (len(tc.wantKeep) > 0) {
+				t.Fatalf("Keeps(sha256:444 finding) = %v with keep %v", kept, tc.wantKeep)
+			}
+			if got.Keeps("sha256:111:CVE-2099-0001:openssl") || got.Keeps("sha256:4444:CVE-2099-0009:zlib") {
+				t.Fatalf("Keeps matched a scanned image's finding or a digest that only shares a prefix")
+			}
+		})
+	}
+}
+
 func TestEvaluateSlowMalformedImageEntriesWithholdCoverageAndNeverFormSubjects(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -789,6 +845,11 @@ func TestEvaluateSlowCarriesKnownApplianceAndPackageManagerHints(t *testing.T) {
 			wantUpdates: `{"count":1,"package_manager":"apt","severity":"unknown","truncated":false,"updates":[{"name":"openssl","severity":"unknown","source":"stable-security"}]}`,
 		},
 		{
+			name: "truenas core hint", appliance: "truenas_core", packageManager: "apt",
+			wantEOL:     `{"appliance":"truenas_core","applicable":true,"eol":"2026-08-01","os_id":"debian","version_id":"12"}`,
+			wantUpdates: `{"count":1,"package_manager":"apt","severity":"unknown","truncated":false,"updates":[{"name":"openssl","severity":"unknown","source":"stable-security"}]}`,
+		},
+		{
 			name: "unknown hints", appliance: "toaster; rm -rf /", packageManager: "pacman",
 			wantEOL:     `{"applicable":true,"eol":"2026-08-01","os_id":"debian","version_id":"12"}`,
 			wantUpdates: `{"count":1,"severity":"unknown","truncated":false,"updates":[{"name":"openssl","severity":"unknown","source":"stable-security"}]}`,
@@ -814,4 +875,42 @@ func TestEvaluateSlowCarriesKnownApplianceAndPackageManagerHints(t *testing.T) {
 			assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
 		})
 	}
+}
+
+func TestEvaluateSlowImageStaleReportsATagOnceWhenContainersRunDifferentDigests(t *testing.T) {
+	hostID := uuid.MustParse("21000000-0000-0000-0000-000000000006")
+	batch := EvaluateSlow(slowInput(
+		slowCollectedAt,
+		reachableHost(hostID, "gameServers", withSlowChecks(
+			healthySlowChecks("debian", "12", "2028-06-10"),
+			finding.CheckImageStale, check(finding.StatusOK, `{"applicable":true,"images":[
+				{"reference":"itzg/minecraft-server:java21","local_digest":"sha256:222","remote_digest":"sha256:222","stale":false},
+				{"reference":"itzg/minecraft-server:java21","local_digest":"sha256:111","remote_digest":"sha256:222","stale":true},
+				{"reference":"itzg/minecraft-server:java21","local_digest":"sha256:000","remote_digest":"sha256:222","stale":true}
+			],"unavailable":[]}`, ""),
+		)),
+	))
+	assertSlowObservations(t, batch, []expectedSlowObservation{
+		{hostID: hostID, check: finding.CheckImageStale, subject: "itzg/minecraft-server:java21", severity: finding.SeverityWarning, evidence: `{"reference":"itzg/minecraft-server:java21","local_digest":"sha256:111","remote_digest":"sha256:222","stale":true}`},
+	})
+	assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
+}
+
+func TestEvaluateSlowCappedImageCVEKeepsCoverageAndMarksTheImage(t *testing.T) {
+	hostID := uuid.MustParse("21000000-0000-0000-0000-000000000007")
+	batch := EvaluateSlow(slowInput(
+		slowCollectedAt,
+		reachableHost(hostID, "mlbox", withSlowChecks(
+			healthySlowChecks("debian", "12", "2028-06-10"),
+			finding.CheckImageCVE, check(finding.StatusOK, `{"applicable":true,"images":[
+				{"reference":"docker.io/node:22","digest":"sha256:999","capped":true,"total":2417,"vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"}]},
+				{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","vulnerabilities":[{"id":"CVE-2099-0002","package":"glibc","severity":"high","fixed_version":"2.99"}]}
+			],"unavailable":[],"not_scanned":[{"reference":"local-build:dev","image_id":"sha256:ddd444","reason":"locally built image has no registry digest; not scanned"}]}`, ""),
+		)),
+	))
+	assertSlowObservations(t, batch, []expectedSlowObservation{
+		{hostID: hostID, check: finding.CheckImageCVE, subject: "sha256:999:CVE-2099-0001:openssl", severity: finding.SeverityCritical, evidence: `{"reference":"docker.io/node:22","digest":"sha256:999","id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99","capped":true,"total":2417}`},
+		{hostID: hostID, check: finding.CheckImageCVE, subject: "sha256:111:CVE-2099-0002:glibc", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","id":"CVE-2099-0002","package":"glibc","severity":"high","fixed_version":"2.99"}`},
+	})
+	assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
 }

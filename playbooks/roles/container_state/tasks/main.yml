@@ -26,12 +26,55 @@
 # the whole host with "no such attribute", producing
 # {"reachable": false, "checks": {}} and reporting "sudo is broken" as "host
 # is down" instead of a normal `unavailable` entry.
+#
+# A failed `docker info` is then split in two. A host with no Docker at all
+# -- no `docker` on PATH and no docker.service unit -- runs no containers by
+# design (agentbox), so the check is not applicable: status ok with
+# {"applicable": false}, which the evaluator counts as coverage with no
+# containers. Anything else (the CLI is there, or the unit exists, but the
+# daemon cannot be reached) is still a blind spot and stays unavailable.
+# The probe prints "absent" only when both are missing; any other output,
+# or no rc at all (become failure), keeps the check unavailable.
+- name: Look for any Docker installation
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - -c
+      - >-
+        if command -v docker >/dev/null 2>&1; then echo cli; exit 0; fi;
+        if command -v systemctl >/dev/null 2>&1; then
+        case "$(systemctl list-unit-files --no-legend docker.service 2>/dev/null)" in
+        *docker.service*) echo unit; exit 0 ;;
+        esac;
+        fi;
+        echo absent
+  register: localirs_docker_presence
+  changed_when: false
+  failed_when: false
+  when: (localirs_docker_info.rc | default(1)) != 0
+
+- name: Report container_state as not applicable when Docker is absent
+  ansible.builtin.set_fact:
+    localirs_check_container_state:
+      status: ok
+      data:
+        applicable: false
+  when: >-
+    (localirs_docker_info.rc | default(1)) != 0
+    and (localirs_docker_presence.rc | default(1)) == 0
+    and (localirs_docker_presence.stdout | default('') | trim) == 'absent'
+
 - name: Report container_state as unavailable
   ansible.builtin.set_fact:
     localirs_check_container_state:
       status: unavailable
       reason: "{{ 'docker not installed or not running' if (localirs_docker_info.rc | default(1)) != 0 else 'docker inspect failed' }}"
-  when: (localirs_docker_info.rc | default(1)) != 0
+  when: >-
+    (localirs_docker_info.rc | default(1)) != 0
+    and not (
+      (localirs_docker_presence.rc | default(1)) == 0
+      and (localirs_docker_presence.stdout | default('') | trim) == 'absent'
+    )
 
 - name: List container IDs
   ansible.builtin.command:
@@ -106,7 +149,9 @@
     # goes through default({}, true) before .get(); every new key is a plain
     # string, empty when unknown. .Config.Image is the reference the
     # container was started from (what image_inventory reports as
-    # `reference`); .Image is the local image ID.
+    # `reference`); .Image is the local image ID. `sablier` is true when
+    # Sablier starts and stops the container on demand (label
+    # sablier.enable=true), so a stopped one is expected.
     localirs_container_entries: "{{ (localirs_container_entries | default([])) + [{
         'name': (item.Name | regex_replace('^/', '')),
         'state': item.State.Status,
@@ -117,7 +162,8 @@
         'image_id': (item.Image | default('', true)),
         'compose_project': ((item.Config.Labels | default({}, true)).get('com.docker.compose.project', '')),
         'compose_working_dir': ((item.Config.Labels | default({}, true)).get('com.docker.compose.project.working_dir', '')),
-        'compose_service': ((item.Config.Labels | default({}, true)).get('com.docker.compose.service', ''))
+        'compose_service': ((item.Config.Labels | default({}, true)).get('com.docker.compose.service', '')),
+        'sablier': (((item.Config.Labels | default({}, true)).get('sablier.enable', '') | string | lower) == 'true')
       }] }}"
   loop: >-
     {{

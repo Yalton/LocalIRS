@@ -38,6 +38,11 @@ type Source struct {
 	Name          string            `json:"name"`
 	ConnectorType string            `json:"connector_type"`
 	Labels        map[string]string `json:"labels"`
+	// LastRunAt and LastStatus describe the source's last scheduled
+	// collection ("ok", "unchanged" or "failed"); Paimon omits both before a
+	// scheduled source's first run.
+	LastRunAt  *time.Time `json:"last_run_at,omitempty"`
+	LastStatus *string    `json:"last_status,omitempty"`
 }
 
 type CreateSourceInput struct {
@@ -120,6 +125,13 @@ func (c *Client) ListSources(ctx context.Context, labels map[string]string) ([]S
 	sources := make([]Source, 0)
 	err := c.do(ctx, http.MethodGet, path, nil, &sources)
 	return sources, err
+}
+
+// GetSource reads one source, including its last scheduled run.
+func (c *Client) GetSource(ctx context.Context, id uuid.UUID) (Source, error) {
+	var source Source
+	err := c.do(ctx, http.MethodGet, "/api/v1/sources/"+id.String(), nil, &source)
+	return source, err
 }
 
 func (c *Client) CreateSubscription(ctx context.Context, input CreateSubscriptionInput) (Subscription, error) {

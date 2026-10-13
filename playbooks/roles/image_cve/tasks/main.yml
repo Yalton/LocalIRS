@@ -2,12 +2,24 @@
 - name: Reset image_cve scratch facts
   ansible.builtin.set_fact:
     localirs_image_cve_input_hosts: {}
+    localirs_image_cve_connections: {}
 
 - name: Collect image inventory facts for image_cve
   ansible.builtin.set_fact:
     localirs_image_cve_input_hosts: "{{ localirs_image_cve_input_hosts | combine({ item: hostvars[item].localirs_image_inventory }) }}"
   loop: "{{ groups['all'] | difference(['localhost']) }}"
   when: hostvars[item].localirs_image_inventory is defined
+
+# Locally built images are exported with `docker save` over SSH by the
+# helper, so it needs each host's connection settings from the inventory.
+- name: Collect SSH connection facts for local image exports
+  ansible.builtin.set_fact:
+    localirs_image_cve_connections: "{{ localirs_image_cve_connections | combine({ item: {
+      'host': (hostvars[item].ansible_host | default(item, true)),
+      'user': (hostvars[item].ansible_user | default('', true)),
+      'port': (hostvars[item].ansible_port | default('', true) | string)
+    } }) }}"
+  loop: "{{ localirs_image_cve_input_hosts.keys() | list }}"
 
 - name: Report no image_cve results when no image inventory facts exist
   ansible.builtin.set_fact:
@@ -29,7 +41,17 @@
           'auth_file': (localirs_image_registry_auth_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_REGISTRY_AUTH_FILE'), true)),
           'ca_file': (localirs_image_registry_ca_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_REGISTRY_CA_FILE') | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_CA_FILE'), true), true)),
           'timeout_seconds': ([300, [1, (localirs_image_tool_timeout_seconds | default(300) | int)] | max] | min),
-          'hosts': localirs_image_cve_input_hosts
+          'hosts': localirs_image_cve_input_hosts,
+          'connections': localirs_image_cve_connections,
+          'local_scan': {
+            'enabled': (localirs_local_image_scan | default(true) | bool),
+            'cache_dir': (localirs_local_image_cache_dir | default('/var/lib/localirs/local-image-cache', true)),
+            'max_exports': (localirs_local_image_max_exports | default(8) | int),
+            'max_export_bytes': (localirs_local_image_max_export_bytes | default(8589934592) | int),
+            'budget_seconds': (localirs_local_image_budget_seconds | default(600) | int),
+            'export_timeout_seconds': (localirs_local_image_export_timeout_seconds | default(600) | int),
+            'min_free_bytes': (localirs_local_image_min_free_bytes | default(4294967296) | int)
+          }
         } | to_json }}"
         dest: "{{ localirs_image_cve_input_file.path }}"
         mode: "0600"

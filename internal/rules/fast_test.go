@@ -88,6 +88,27 @@ func TestEvaluateFastChecksUsesTheDocumentedThresholdsAndSubjects(t *testing.T) 
 	}
 }
 
+func TestEvaluateDiskIgnoresContainerOverlayMounts(t *testing.T) {
+	hostID := uuid.New()
+	observations, err := evaluateDisk(hostID, json.RawMessage(`[
+		{"mount":"/","pct":86,"inode_pct":10},
+		{"mount":"/var/lib/docker/overlay2/abc/merged","pct":86,"inode_pct":95},
+		{"mount":"/var/lib/containers/storage/overlay/def/merged","pct":86,"inode_pct":95},
+		{"mount":"/mnt/data","pct":93,"inode_pct":10}
+	]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		finding.CheckDiskPressure + "|/|" + finding.SeverityWarning,
+		finding.CheckDiskPressure + "|/mnt/data|" + finding.SeverityCritical,
+	}
+	sort.Strings(want)
+	if got := observationKeys(finding.Batch{Observations: observations}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("observations = %v, want %v", got, want)
+	}
+}
+
 func TestEvaluateHealthyEmptyChecksProvideCoverageWithoutFindings(t *testing.T) {
 	hostID := uuid.New()
 	batch := Evaluate(finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "botbox", map[string]finding.CheckInput{
@@ -341,6 +362,29 @@ func TestContainerEvidenceWithoutDetailsKeepsItsOldShape(t *testing.T) {
 	}
 }
 
+func TestStoppedSablierContainerIsNotAFinding(t *testing.T) {
+	hostID := uuid.MustParse("55555555-5555-5555-5555-555555555555")
+	input := finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "mlbox", map[string]finding.CheckInput{
+		finding.CheckDiskPressure: check(finding.StatusOK, `[]`, ""),
+		finding.CheckContainerState: check(finding.StatusOK, `[
+			{"name":"wan22-comfyui","state":"exited","exit_code":137,"health":"unhealthy","restart_count":0,"sablier":true},
+			{"name":"speaker-inference","state":"running","exit_code":0,"health":"unhealthy","restart_count":0,"sablier":true},
+			{"name":"plain","state":"exited","exit_code":137,"health":"unhealthy","restart_count":0,"sablier":false}
+		]`, ""),
+		finding.CheckSystemdFailed: check(finding.StatusOK, `[]`, ""),
+		finding.CheckOOMKill:       check(finding.StatusOK, `[]`, ""),
+	})}}
+	batch := EvaluateWithPrevious(input, nil)
+	want := []string{
+		finding.CheckContainerState + "|plain:exit|" + finding.SeverityWarning,
+		finding.CheckContainerState + "|plain:health|" + finding.SeverityWarning,
+		finding.CheckContainerState + "|speaker-inference:health|" + finding.SeverityWarning,
+	}
+	if got := observationKeys(batch); !reflect.DeepEqual(got, want) {
+		t.Fatalf("observations = %v, want %v", got, want)
+	}
+}
+
 func TestBlindContainerStateLeavesTheInventoryAlone(t *testing.T) {
 	hostID := uuid.MustParse("44444444-4444-4444-4444-444444444444")
 	checks := func(containers finding.CheckInput) finding.Input {
@@ -359,5 +403,47 @@ func TestBlindContainerStateLeavesTheInventoryAlone(t *testing.T) {
 	want := []finding.ContainerInventory{{HostID: hostID, Containers: []finding.Container{}}}
 	if !reflect.DeepEqual(empty.Inventories, want) {
 		t.Fatalf("a host with no containers must clear its inventory: %#v", empty.Inventories)
+	}
+}
+
+func TestContainerStateNotApplicableIsCoveredWithoutFindings(t *testing.T) {
+	hostID := uuid.MustParse("66666666-6666-6666-6666-666666666666")
+	checks := func(containers finding.CheckInput) finding.Input {
+		return finding.Input{Hosts: []finding.HostInput{reachableHost(hostID, "agentbox", map[string]finding.CheckInput{
+			finding.CheckDiskPressure:   check(finding.StatusOK, `[]`, ""),
+			finding.CheckContainerState: containers,
+			finding.CheckSystemdFailed:  check(finding.StatusOK, `[]`, ""),
+			finding.CheckOOMKill:        check(finding.StatusOK, `[]`, ""),
+		})}}
+	}
+
+	batch := EvaluateWithPrevious(checks(check(finding.StatusOK, `{"applicable":false}`, "")), RestartCounts{hostID: {"old": 2}})
+	if len(batch.Observations) != 0 {
+		t.Fatalf("a host without Docker produced observations: %#v", batch.Observations)
+	}
+	wantCoverage := []string{
+		hostID.String() + "|" + finding.CheckContainerState,
+		hostID.String() + "|" + finding.CheckDiskPressure,
+		hostID.String() + "|" + finding.CheckHostUnreachable,
+		hostID.String() + "|" + finding.CheckOOMKill,
+		hostID.String() + "|" + finding.CheckSystemdFailed,
+	}
+	if got := coverageKeys(batch); !reflect.DeepEqual(got, wantCoverage) {
+		t.Fatalf("coverage = %v, want %v", got, wantCoverage)
+	}
+	wantInventory := []finding.ContainerInventory{{HostID: hostID, Containers: []finding.Container{}}}
+	if !reflect.DeepEqual(batch.Inventories, wantInventory) {
+		t.Fatalf("a host without Docker must clear its inventory: %#v", batch.Inventories)
+	}
+
+	for _, data := range []string{`{"applicable":true}`, `{}`, `{"applicable":false} []`} {
+		malformed := EvaluateWithPrevious(checks(check(finding.StatusOK, data, "")), nil)
+		want := []string{finding.CheckContainerState + "|" + finding.UnavailableSubject + "|" + finding.SeverityWarning}
+		if got := observationKeys(malformed); !reflect.DeepEqual(got, want) {
+			t.Fatalf("data %s: observations = %v, want %v", data, got, want)
+		}
+		if len(malformed.Inventories) != 0 {
+			t.Fatalf("data %s: malformed data must not replace the inventory: %#v", data, malformed.Inventories)
+		}
 	}
 }

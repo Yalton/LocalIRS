@@ -1,9 +1,10 @@
 ---
 - name: Reset image inventory scratch facts
   ansible.builtin.set_fact:
-    localirs_docker_references: []
+    localirs_docker_containers: []
+    localirs_docker_image_ids: []
     localirs_image_inventory_entries: []
-    localirs_image_inventory_missing_digests: []
+    localirs_image_inventory_local_entries: []
 
 - name: Detect Docker CLI availability
   ansible.builtin.command:
@@ -39,9 +40,15 @@
     and
     (localirs_docker_info.rc | default(1)) != 0
 
-- name: List referenced Docker images
+# Images are keyed by each running container's image ID, not by the name
+# `docker ps --format {{.Image}}` prints. That name is not inspectable in two
+# common cases: a container created from `name:tag@sha256:...` shows
+# `name:tag`, which need not exist locally because the image is stored by
+# digest only, and a container created from an image ID shows that bare ID.
+# Either one used to fail `docker image inspect` and blank the whole host.
+- name: List running Docker containers
   ansible.builtin.command:
-    argv: [docker, ps, --format, "{{ '{{.Image}}' }}"]
+    argv: [docker, ps, -q, --no-trunc]
   register: localirs_docker_ps
   changed_when: false
   failed_when: false
@@ -56,13 +63,6 @@
     (localirs_docker_info.rc | default(1)) == 0
     and (localirs_docker_ps.rc | default(1)) != 0
 
-- name: Build the unique image reference list
-  ansible.builtin.set_fact:
-    localirs_docker_references: "{{ localirs_docker_ps.stdout_lines | default([]) | map('trim') | reject('equalto', '') | unique | list }}"
-  when: >-
-    (localirs_docker_info.rc | default(1)) == 0
-    and (localirs_docker_ps.rc | default(1)) == 0
-
 - name: Report image inventory as not applicable when no Docker workload exists
   ansible.builtin.set_fact:
     localirs_image_inventory:
@@ -73,19 +73,57 @@
   when: >-
     (localirs_docker_info.rc | default(1)) == 0
     and (localirs_docker_ps.rc | default(1)) == 0
-    and (localirs_docker_references | default([]) | length) == 0
+    and (localirs_docker_ps.stdout_lines | default([]) | map('trim') | reject('equalto', '') | list | length) == 0
 
-- name: Inspect referenced Docker images
+- name: Inspect running Docker containers
   ansible.builtin.command:
-    argv: "{{ ['docker', 'image', 'inspect', item] }}"
-  loop: "{{ localirs_docker_references | default([]) }}"
-  register: localirs_docker_image_inspects
+    argv: "{{ ['docker', 'container', 'inspect'] + (localirs_docker_ps.stdout_lines | default([]) | map('trim') | reject('equalto', '') | list) }}"
+  register: localirs_docker_container_inspect
   changed_when: false
   failed_when: false
   when: >-
     (localirs_docker_info.rc | default(1)) == 0
     and (localirs_docker_ps.rc | default(1)) == 0
-    and (localirs_docker_references | default([]) | length) > 0
+    and (localirs_docker_ps.stdout_lines | default([]) | map('trim') | reject('equalto', '') | list | length) > 0
+
+- name: Report image inventory as unavailable when container inspect failed
+  ansible.builtin.set_fact:
+    localirs_image_inventory:
+      status: unavailable
+      reason: "docker container inspect failed"
+  when: >-
+    localirs_docker_container_inspect is not skipped
+    and (localirs_docker_container_inspect.rc | default(1)) != 0
+
+- name: Decode Docker container inspect output
+  block:
+    - name: Build the running container image list
+      ansible.builtin.set_fact:
+        localirs_docker_containers: "{{ localirs_docker_container_inspect.stdout | from_json | map(attribute='Config') | map(attribute='Image') | zip(localirs_docker_container_inspect.stdout | from_json | map(attribute='Image')) | map('list') | unique | list }}"
+
+    - name: Build the unique image ID list
+      ansible.builtin.set_fact:
+        localirs_docker_image_ids: "{{ localirs_docker_containers | map('last') | unique | list }}"
+  rescue:
+    - name: Report image inventory as unavailable when container inspect output is malformed
+      ansible.builtin.set_fact:
+        localirs_docker_containers: []
+        localirs_docker_image_ids: []
+        localirs_image_inventory:
+          status: unavailable
+          reason: "docker container inspect returned malformed JSON"
+  when: >-
+    localirs_docker_container_inspect is not skipped
+    and (localirs_docker_container_inspect.rc | default(1)) == 0
+
+- name: Inspect referenced Docker images
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'image', 'inspect', item] }}"
+  loop: "{{ localirs_docker_image_ids | default([]) }}"
+  register: localirs_docker_image_inspects
+  changed_when: false
+  failed_when: false
+  when: (localirs_docker_image_ids | default([]) | length) > 0
 
 - name: Report image inventory as unavailable when Docker inspect failed
   ansible.builtin.set_fact:
@@ -93,45 +131,59 @@
       status: unavailable
       reason: "docker image inspect failed"
   when: >-
-    (localirs_docker_info.rc | default(1)) == 0
-    and (localirs_docker_ps.rc | default(1)) == 0
-    and (localirs_docker_references | default([]) | length) > 0
+    (localirs_docker_image_ids | default([]) | length) > 0
     and (
       localirs_docker_image_inspects.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | list | length
     ) > 0
 
+# The reference is what the container was configured with, minus any pinned
+# `@sha256:` suffix, so image_stale compares against the tag's current
+# digest. A container configured with a bare image ID falls back to the
+# image's first tag, then its first repo digest. An image with no repo
+# digest was built or loaded locally: no registry holds it, so neither the
+# staleness nor the registry CVE scan can say anything about it. It is left
+# out of `images` rather than reported as a collection failure, and listed in
+# `local_only` (reference, image ID and size in bytes) so image_cve can export
+# it and scan it on the controller.
 - name: Decode Docker inspect output
   block:
+    - name: Map image IDs to their inspect output
+      ansible.builtin.set_fact:
+        localirs_docker_images_by_id: "{{ dict(localirs_docker_image_inspects.results | map(attribute='item') | zip(localirs_docker_image_inspects.results | map(attribute='stdout') | map('from_json') | map('first')) | list) }}"
+
     - name: Build normalized image inventory entries
+      vars:
+        localirs_image: "{{ localirs_docker_images_by_id[item[1]] }}"
+        localirs_image_repo_digests: "{{ localirs_image.RepoDigests | default([], true) }}"
+        localirs_image_configured: "{{ item[0] | default('', true) | regex_replace('@sha256:[0-9a-f]+$', '') }}"
+        localirs_image_configured_is_id: "{{ (localirs_image_configured | regex_replace('^sha256:', '')) is match('^[0-9a-f]{12,64}$') and (item[1] | regex_replace('^sha256:', '')).startswith(localirs_image_configured | regex_replace('^sha256:', '')) }}"
+        localirs_image_reference: "{{ ((localirs_image.RepoTags | default([], true)) + localirs_image_repo_digests) | first | default('') if (localirs_image_configured_is_id | bool) else localirs_image_configured }}"
+        localirs_image_repository: "{{ localirs_image_reference | regex_replace('@.*$', '') | regex_replace(':[^:/]*$', '') }}"
+        localirs_image_matching_digests: "{{ localirs_image_repo_digests | select('match', (localirs_image_repository | regex_escape) ~ '@') | list }}"
       ansible.builtin.set_fact:
         localirs_image_inventory_entries: "{{ (localirs_image_inventory_entries | default([])) + [{
-          'reference': item.item,
-          'local_digest': ((((item.stdout | from_json) | first).RepoDigests | default([], true) | first | default('')) | regex_replace('^.*@', '')),
-          'os': (((item.stdout | from_json) | first).Os | default('', true) | lower),
-          'architecture': (((item.stdout | from_json) | first).Architecture | default('', true) | lower),
-          'variant': (((item.stdout | from_json) | first).Variant | default('', true) | lower)
+          'reference': localirs_image_reference,
+          'local_digest': ((localirs_image_matching_digests + localirs_image_repo_digests) | first | regex_replace('^.*@', '')),
+          'os': (localirs_image.Os | default('', true) | lower),
+          'architecture': (localirs_image.Architecture | default('', true) | lower),
+          'variant': (localirs_image.Variant | default('', true) | lower)
         }] }}"
-      loop: "{{ localirs_docker_image_inspects.results | default([]) }}"
-      when: >-
-        (localirs_docker_info.rc | default(1)) == 0
-        and (localirs_docker_ps.rc | default(1)) == 0
-        and (localirs_docker_references | default([]) | length) > 0
-        and (
-          localirs_docker_image_inspects.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | list | length
-        ) == 0
+      loop: "{{ localirs_docker_containers | default([]) }}"
+      when: (localirs_docker_images_by_id[item[1]].RepoDigests | default([], true) | length) > 0
 
-    - name: Collect references missing immutable digests
+    - name: Build the locally built image list
+      vars:
+        localirs_image: "{{ localirs_docker_images_by_id[item[1]] }}"
+        localirs_image_configured: "{{ item[0] | default('', true) | regex_replace('@sha256:[0-9a-f]+$', '') }}"
+        localirs_image_configured_is_id: "{{ (localirs_image_configured | regex_replace('^sha256:', '')) is match('^[0-9a-f]{12,64}$') and (item[1] | regex_replace('^sha256:', '')).startswith(localirs_image_configured | regex_replace('^sha256:', '')) }}"
       ansible.builtin.set_fact:
-        localirs_image_inventory_missing_digests: "{{ (localirs_image_inventory_missing_digests | default([])) + [item.reference] }}"
-      loop: "{{ localirs_image_inventory_entries | default([]) }}"
-      when: item.local_digest | trim | length == 0
-
-    - name: Report image inventory as unavailable when a digest is missing
-      ansible.builtin.set_fact:
-        localirs_image_inventory:
-          status: unavailable
-          reason: "docker image inspect missing immutable digest"
-      when: (localirs_image_inventory_missing_digests | default([]) | length) > 0
+        localirs_image_inventory_local_entries: "{{ (localirs_image_inventory_local_entries | default([])) + [{
+          'reference': (((localirs_image.RepoTags | default([], true)) | first | default(item[1], true)) if (localirs_image_configured_is_id | bool) else localirs_image_configured),
+          'image_id': item[1],
+          'size': (localirs_image.Size | default(0, true) | int)
+        }] }}"
+      loop: "{{ localirs_docker_containers | default([]) }}"
+      when: (localirs_docker_images_by_id[item[1]].RepoDigests | default([], true) | length) == 0
 
     - name: Report image inventory
       ansible.builtin.set_fact:
@@ -139,8 +191,8 @@
           status: ok
           data:
             applicable: true
-            images: "{{ localirs_image_inventory_entries | default([]) }}"
-      when: (localirs_image_inventory_missing_digests | default([]) | length) == 0
+            images: "{{ localirs_image_inventory_entries | default([]) | unique | list }}"
+            local_only: "{{ localirs_image_inventory_local_entries | default([]) | unique | list }}"
   rescue:
     - name: Report image inventory as unavailable when inspect output is malformed
       ansible.builtin.set_fact:
@@ -148,9 +200,7 @@
           status: unavailable
           reason: "docker image inspect returned malformed JSON"
   when: >-
-    (localirs_docker_info.rc | default(1)) == 0
-    and (localirs_docker_ps.rc | default(1)) == 0
-    and (localirs_docker_references | default([]) | length) > 0
+    (localirs_docker_image_ids | default([]) | length) > 0
     and (
       localirs_docker_image_inspects.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'ne', 0) | list | length
     ) == 0

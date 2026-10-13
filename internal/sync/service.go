@@ -83,6 +83,14 @@ func (s *Service) SetSourceIDs(sourceIDs map[string]uuid.UUID) {
 	s.sourceIDs = copied
 }
 
+// SourceID returns the Paimon source bound to a sweep name by SetSourceIDs.
+func (s *Service) SourceID(sweepName string) (uuid.UUID, bool) {
+	s.sourceIDsMu.RLock()
+	defer s.sourceIDsMu.RUnlock()
+	id, ok := s.sourceIDs[sweepName]
+	return id, ok
+}
+
 // CatchUp processes every dataset newer than the durable checkpoint. The
 // Paimon API returns newest first, so the collected page is sorted oldest
 // first before ingestion. A missing checkpoint deliberately means "all

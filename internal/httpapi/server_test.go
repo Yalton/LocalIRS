@@ -3,9 +3,11 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -371,3 +373,191 @@ func TestHealthzNeedsNoBearerToken(t *testing.T) {
 		t.Fatalf("status = %d, want %d -- healthz must not require a bearer token", rec.Code, http.StatusOK)
 	}
 }
+
+// blockingDeliverer holds each Deliver call until release is closed, and
+// reports the context error it saw once released. It is what a slow sweep
+// looks like to the handler.
+type blockingDeliverer struct {
+	mu      sync.Mutex
+	calls   int
+	entered chan struct{}
+	release chan struct{}
+	ctxErr  chan error
+}
+
+func newBlockingDeliverer() *blockingDeliverer {
+	return &blockingDeliverer{entered: make(chan struct{}, 8), release: make(chan struct{}), ctxErr: make(chan error, 8)}
+}
+
+func (b *blockingDeliverer) Deliver(ctx context.Context, _ uuid.UUID) (sweep.Record, error) {
+	b.mu.Lock()
+	b.calls++
+	b.mu.Unlock()
+	b.entered <- struct{}{}
+	<-b.release
+	b.ctxErr <- ctx.Err()
+	return sweep.Record{Sweep: "slow", Outcome: sweep.OutcomeOK}, ctx.Err()
+}
+
+func (b *blockingDeliverer) callCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.calls
+}
+
+func TestWebhookIngestSurvivesACancelledRequestContext(t *testing.T) {
+	deliverer := newBlockingDeliverer()
+	h := NewHandler(Dependencies{Deliverer: deliverer, AckAfter: 20 * time.Millisecond, IngestTimeout: time.Minute})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	body := `{"event":"dataset.discovered","dataset_id":"` + uuid.New().String() + `","status":"complete"}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, webhookRequest(body).WithContext(ctx))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d for an ingest still running", rec.Code, http.StatusAccepted)
+	}
+
+	<-deliverer.entered
+	// Paimon's client timing out is the request context ending.
+	cancel()
+	close(deliverer.release)
+	select {
+	case err := <-deliverer.ctxErr:
+		if err != nil {
+			t.Fatalf("ingest context error = %v, want nil after the request was cancelled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ingest never completed")
+	}
+}
+
+func TestWebhookDuplicateDuringBackgroundIngestDoesNotStartASecondIngest(t *testing.T) {
+	deliverer := newBlockingDeliverer()
+	h := NewHandler(Dependencies{Deliverer: deliverer, AckAfter: 20 * time.Millisecond, IngestTimeout: time.Minute})
+	body := `{"event":"dataset.discovered","dataset_id":"` + uuid.New().String() + `","status":"complete"}`
+
+	first := httptest.NewRecorder()
+	h.ServeHTTP(first, webhookRequest(body))
+	<-deliverer.entered
+	for i := 0; i < 3; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, webhookRequest(body))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("duplicate %d status = %d, want %d", i, rec.Code, http.StatusAccepted)
+		}
+	}
+	if got := deliverer.callCount(); got != 1 {
+		t.Fatalf("Deliver calls = %d, want 1 while the first ingest is running", got)
+	}
+
+	close(deliverer.release)
+	<-deliverer.ctxErr
+	// Once the first ingest is done, a later redelivery reaches the
+	// Deliverer again, whose processing marker makes it a no-op.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, webhookRequest(body))
+		if deliverer.callCount() == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("redelivery after completion never reached the Deliverer")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestWebhookReportsAFastIngestFailureSoPaimonRetries(t *testing.T) {
+	deliverer := &fakeDeliverer{err: context.DeadlineExceeded}
+	h := NewHandler(Dependencies{Deliverer: deliverer})
+	body := `{"event":"dataset.discovered","dataset_id":"` + uuid.New().String() + `","status":"complete"}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, webhookRequest(body))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+}
+
+type fakeSourceRuns struct {
+	run   SourceRun
+	ok    bool
+	err   error
+	calls int
+}
+
+func (f *fakeSourceRuns) LastSourceRun(_ context.Context, _ string) (SourceRun, bool, error) {
+	f.calls++
+	return f.run, f.ok, f.err
+}
+
+func TestHealthzCountsAnUnchangedPaimonRunAsFresh(t *testing.T) {
+	fixed := time.Date(2026, 10, 6, 18, 0, 0, 0, time.UTC)
+	interval := 5 * time.Minute
+	receivedAt := fixed.Add(-11 * time.Minute) // past the 2x deadline
+	cases := []struct {
+		name      string
+		runs      *fakeSourceRuns
+		wantStale bool
+		wantRunAt *time.Time
+	}{
+		{name: "unchanged run inside the window", runs: &fakeSourceRuns{ok: true, run: SourceRun{At: fixed.Add(-time.Minute), Status: "unchanged"}}, wantStale: false, wantRunAt: ptrTime(fixed.Add(-time.Minute))},
+		{name: "unchanged run itself stale", runs: &fakeSourceRuns{ok: true, run: SourceRun{At: fixed.Add(-11 * time.Minute).Add(time.Second), Status: "unchanged"}}, wantStale: true},
+		{name: "failed run", runs: &fakeSourceRuns{ok: true, run: SourceRun{At: fixed.Add(-time.Minute), Status: "failed"}}, wantStale: true},
+		{name: "ok run whose dataset was not ingested", runs: &fakeSourceRuns{ok: true, run: SourceRun{At: fixed.Add(-time.Minute), Status: "ok"}}, wantStale: true},
+		{name: "unchanged run older than the last dataset", runs: &fakeSourceRuns{ok: true, run: SourceRun{At: receivedAt.Add(-time.Minute), Status: "unchanged"}}, wantStale: true},
+		{name: "no run", runs: &fakeSourceRuns{}, wantStale: true},
+		{name: "paimon error", runs: &fakeSourceRuns{err: errors.New("paimon down")}, wantStale: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeSweepRepo{lastReceived: map[string]time.Time{"fast": receivedAt}}
+			h := newTestHandler(t, &fakeFetcher{}, fakeHostRepo{}, repo, Dependencies{
+				SweepIntervals: map[string]time.Duration{"fast": interval},
+				StaleFactor:    2,
+				SourceRuns:     tc.runs,
+				Now:            func() time.Time { return fixed },
+			})
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+			response := decodeHealth(t, rec)
+			if response.Sweeps[0].Stale != tc.wantStale {
+				t.Fatalf("stale = %v, want %v", response.Sweeps[0].Stale, tc.wantStale)
+			}
+			wantStatus := "ok"
+			if tc.wantStale {
+				wantStatus = "degraded"
+			}
+			if response.Status != wantStatus {
+				t.Fatalf("status = %q, want %q", response.Status, wantStatus)
+			}
+			got := response.Sweeps[0].LastUnchangedRunAt
+			if (got == nil) != (tc.wantRunAt == nil) || (got != nil && !got.Equal(*tc.wantRunAt)) {
+				t.Fatalf("last_unchanged_run_at = %v, want %v", got, tc.wantRunAt)
+			}
+		})
+	}
+}
+
+func TestHealthzDoesNotAskPaimonWhileTheLastDatasetIsFresh(t *testing.T) {
+	fixed := time.Date(2026, 10, 6, 18, 0, 0, 0, time.UTC)
+	runs := &fakeSourceRuns{}
+	repo := &fakeSweepRepo{lastReceived: map[string]time.Time{"fast": fixed.Add(-time.Minute)}}
+	h := newTestHandler(t, &fakeFetcher{}, fakeHostRepo{}, repo, Dependencies{
+		SweepIntervals: map[string]time.Duration{"fast": 5 * time.Minute, "slow": 24 * time.Hour},
+		StaleFactor:    2,
+		SourceRuns:     runs,
+		Now:            func() time.Time { return fixed },
+	})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	// "slow" never ran: stale, and never-run is not rescued by Paimon either.
+	if runs.calls != 0 {
+		t.Fatalf("Paimon asked %d times, want 0", runs.calls)
+	}
+	if response := decodeHealth(t, rec); response.Status != "degraded" {
+		t.Fatalf("status = %q, want degraded (slow never ran)", response.Status)
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }

@@ -7,11 +7,16 @@
     localirs_proxmox_node_hosts: []
     localirs_proxmox_storage_by_host: {}
 
+# A guest marked localirs_proxmox_backup: false has no vzdump job by design
+# (truenas is the backup target), so it is left out here and the assembly
+# reports its proxmox_backup_stale as not applicable.
 - name: Collect guest VMID facts for proxmox_slow
   ansible.builtin.set_fact:
     localirs_proxmox_guest_vmid_by_host: "{{ localirs_proxmox_guest_vmid_by_host | combine({ item: hostvars[item].localirs_vmid }) }}"
   loop: "{{ groups['all'] | default([]) | difference(['localhost']) }}"
-  when: hostvars[item].localirs_vmid is defined
+  when: >-
+    hostvars[item].localirs_vmid is defined
+    and (hostvars[item].localirs_proxmox_backup | default(true) | bool)
 
 - name: Collect inventory node hosts for proxmox_slow
   ansible.builtin.set_fact:
@@ -61,6 +66,7 @@
           'ca_file': (localirs_proxmox_ca_file | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_CA_FILE'), true)),
           'timeout_seconds': (localirs_proxmox_api_timeout_seconds | default(30) | int),
           'connect_timeout_seconds': (localirs_proxmox_connect_timeout_seconds | default(5) | int),
+          'backup_grace_seconds': (localirs_proxmox_backup_grace_seconds | default(lookup('ansible.builtin.env', 'LOCALIRS_SLOW_PROXMOX_BACKUP_GRACE_SECONDS'), true) | default(93600, true) | int),
           'guest_vmid_by_host': localirs_proxmox_guest_vmid_by_host,
           'node_hosts': localirs_proxmox_node_hosts
         } | to_json }}"

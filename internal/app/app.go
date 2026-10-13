@@ -114,8 +114,36 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 		WebhookSecret:  cfg.PaimonWebhookSecret,
 		SweepIntervals: SweepIntervals(),
 		StaleFactor:    cfg.SweepStaleFactor,
+		SourceRuns:     paimonSourceRuns{client: paimonClient, sources: syncSvc},
 		Logger:         logger,
 	})
 
 	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Paimon: paimonClient, Sync: syncSvc}, nil
+}
+
+// paimonSourceRuns answers /healthz's question "what did Paimon's last
+// scheduled run of this sweep's source do?". The sweep-to-source binding is
+// the one bootstrap gives sync.Service, set before the listener starts.
+type paimonSourceRuns struct {
+	client interface {
+		GetSource(context.Context, uuid.UUID) (paimon.Source, error)
+	}
+	sources interface {
+		SourceID(string) (uuid.UUID, bool)
+	}
+}
+
+func (r paimonSourceRuns) LastSourceRun(ctx context.Context, sweepName string) (httpapi.SourceRun, bool, error) {
+	id, ok := r.sources.SourceID(sweepName)
+	if !ok {
+		return httpapi.SourceRun{}, false, nil
+	}
+	source, err := r.client.GetSource(ctx, id)
+	if err != nil {
+		return httpapi.SourceRun{}, false, err
+	}
+	if source.LastRunAt == nil || source.LastStatus == nil {
+		return httpapi.SourceRun{}, false, nil
+	}
+	return httpapi.SourceRun{At: *source.LastRunAt, Status: *source.LastStatus}, true, nil
 }

@@ -105,8 +105,8 @@
               *"/cluster/backup")
                   printf '%s\n' '{"data":[{"vmid":"202,203","schedule":"daily 02:00"},{"vmid":"208","schedule":"daily 04:00"}]}'
                   ;;
-              *"/cluster/tasks?"*)
-                  printf '%s\n' '{"data":[{"id":"qemu/202","endtime":"2026-08-30T02:00:00Z"},{"id":"qemu/208","endtime":"2026-08-29T04:00:00Z"}]}'
+              *"/nodes/"*"/tasks?typefilter=vzdump&since="*)
+                  printf '%s\n' '{"data":[{"id":"202","status":"OK","starttime":1788054000,"endtime":1788055200},{"id":"208","status":"OK","starttime":1787972400,"endtime":1787976000}]}'
                   ;;
               *"/cluster/resources?type=storage")
                   printf '%s\n' '{"data":[{"node":"godmachine","storage":"store-84","pct":84},{"node":"proxbox","storage":"local-lvm","pct":92},{"node":"roguebox","storage":"mystery-store","pct":87}]}'
@@ -195,6 +195,9 @@
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_stale.data.applicable
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_cve.data.applicable
           - localirs_slow_compat_payload.hosts.truenas.checks.zpool_health.data.applicable
+          - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.status == "ok"
+          - not localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.applicable
+          - localirs_slow_compat_payload.hosts.serviceStore.checks.proxmox_backup_stale.data.applicable
           - hostvars['openbsd_compat']['localirs_connection_probe'].rc == 0
           - localirs_slow_compat_payload.hosts.openbsd_compat.checks.os_eol.status == "unavailable"
           - localirs_slow_compat_payload.hosts.openbsd_compat.checks.security_updates.status == "unavailable"

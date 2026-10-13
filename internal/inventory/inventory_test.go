@@ -151,7 +151,14 @@ func TestTheCommittedInventoryParses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse committed inventory: %v", err)
 	}
-	if len(entries) != 12 {
-		t.Fatalf("expected 12 swept hosts (12 guests, no nodes), got %d", len(entries))
+	if len(entries) != 13 {
+		t.Fatalf("expected 13 swept hosts (12 guests, 1 standalone, no nodes), got %d", len(entries))
+	}
+	kinds := map[string]string{}
+	for _, entry := range entries {
+		kinds[entry.Name] = entry.Kind
+	}
+	if kinds["agentbox"] != "standalone" {
+		t.Fatalf("agentbox kind = %q, want standalone (physical host, no Proxmox VMID)", kinds["agentbox"])
 	}
 }

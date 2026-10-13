@@ -15,7 +15,7 @@
           - localirs_check_os_eol.data.applicable
           - localirs_check_os_eol.data.os_id | length > 0
           - localirs_check_os_eol.data.version_id | length > 0
-          - localirs_check_os_eol.data.appliance in ["none", "truenas_scale", "proxmox_ve"]
+          - localirs_check_os_eol.data.appliance in ["none", "truenas_scale", "truenas_core", "proxmox_ve"]
 
 - name: Verify security_updates accepts apt security output
   hosts: localhost
@@ -330,12 +330,28 @@
               if [ "$1" = "info" ]; then
                 exit 0
               fi
-              if [ "$1" = "ps" ] && [ "$2" = "--format" ] && [ "$3" = "{{ '{{.Image}}' }}" ]; then
-                printf '%s\n' 'ghcr.io/example/app:latest'
+              if [ "$1" = "ps" ] && [ "$2" = "-q" ] && [ "$3" = "--no-trunc" ]; then
+                printf '%s\n' c1 c2 c3 c4 c5
                 exit 0
               fi
-              if [ "$1" = "image" ] && [ "$2" = "inspect" ] && [ "$3" = "ghcr.io/example/app:latest" ]; then
-                printf '%s\n' '[{"RepoDigests":["ghcr.io/example/app@sha256:111"],"RepoTags":["ghcr.io/example/app:latest"]}]'
+              if [ "$1" = "container" ] && [ "$2" = "inspect" ] && [ "$*" = "container inspect c1 c2 c3 c4 c5" ]; then
+                printf '%s\n' '[{"Image":"sha256:aaa111","Config":{"Image":"ghcr.io/example/app:latest"}},{"Image":"sha256:aaa111","Config":{"Image":"ghcr.io/example/app:latest"}},{"Image":"sha256:bbb222","Config":{"Image":"nginx:1.30-alpine@sha256:222"}},{"Image":"sha256:ccc3334455667788","Config":{"Image":"sha256:ccc3334455667788"}},{"Image":"sha256:ddd444","Config":{"Image":"local-build:dev"}}]'
+                exit 0
+              fi
+              if [ "$1" = "image" ] && [ "$2" = "inspect" ] && [ "$3" = "sha256:aaa111" ]; then
+                printf '%s\n' '[{"RepoDigests":["mirror.example/app@sha256:999","ghcr.io/example/app@sha256:111"],"RepoTags":["ghcr.io/example/app:latest"],"Os":"linux","Architecture":"amd64"}]'
+                exit 0
+              fi
+              if [ "$1" = "image" ] && [ "$2" = "inspect" ] && [ "$3" = "sha256:bbb222" ]; then
+                printf '%s\n' '[{"RepoDigests":["nginx@sha256:222"],"RepoTags":[]}]'
+                exit 0
+              fi
+              if [ "$1" = "image" ] && [ "$2" = "inspect" ] && [ "$3" = "sha256:ccc3334455667788" ]; then
+                printf '%s\n' '[{"RepoDigests":["python@sha256:333"],"RepoTags":["python:3.12-slim"]}]'
+                exit 0
+              fi
+              if [ "$1" = "image" ] && [ "$2" = "inspect" ] && [ "$3" = "sha256:ddd444" ]; then
+                printf '%s\n' '[{"RepoDigests":[],"RepoTags":["local-build:dev"],"Size":12345}]'
                 exit 0
               fi
               printf '%s\n' 'docker received unexpected arguments' >&2
@@ -352,9 +368,24 @@
             that:
               - localirs_image_inventory.status == "ok"
               - localirs_image_inventory.data.applicable
-              - localirs_image_inventory.data.images | length == 1
+              - localirs_image_inventory.data.images | length == 3
               - localirs_image_inventory.data.images[0].reference == "ghcr.io/example/app:latest"
               - localirs_image_inventory.data.images[0].local_digest == "sha256:111"
+              - localirs_image_inventory.data.images[0].os == "linux"
+              - localirs_image_inventory.data.images[0].architecture == "amd64"
+              # A digest-pinned reference loses its pin so staleness compares the tag.
+              - localirs_image_inventory.data.images[1].reference == "nginx:1.30-alpine"
+              - localirs_image_inventory.data.images[1].local_digest == "sha256:222"
+              # A container run from a bare image ID falls back to the image's tag.
+              - localirs_image_inventory.data.images[2].reference == "python:3.12-slim"
+              - localirs_image_inventory.data.images[2].local_digest == "sha256:333"
+              # A locally built image (no repo digest) is left out, not unavailable,
+              # and listed as local_only so image_cve can report it unscanned.
+              - localirs_image_inventory.data.images | selectattr('reference', 'equalto', 'local-build:dev') | list | length == 0
+              - localirs_image_inventory.data.local_only | length == 1
+              - localirs_image_inventory.data.local_only[0].reference == "local-build:dev"
+              - localirs_image_inventory.data.local_only[0].image_id == "sha256:ddd444"
+              - localirs_image_inventory.data.local_only[0].size == 12345
       always:
         - name: Remove the fixture directory
           ansible.builtin.file:

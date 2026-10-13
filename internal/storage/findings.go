@@ -22,7 +22,20 @@ import (
 // It intentionally does not have a public transaction of its own: a finding
 // without its source sweep, or a processed marker without its findings, would
 // make catch-up and lifecycle resolution disagree about reality.
+//
+// The writes are set-based (homelab-p7p): a slow sweep carries ~20k
+// observations, and the original path's three or four round trips per
+// observation made its ingest take ~20-26s. The batch is now read with a
+// handful of queries (host names, the existing rows locked FOR UPDATE, recent
+// resolution counts for flapping), the lifecycle decisions are made in Go
+// exactly as before, and the results are written with one multi-row INSERT,
+// one multi-row UPDATE and one multi-row finding_events INSERT, in the same
+// event order the per-observation path produced. findings_sequential_test.go
+// keeps that original path and compares the two.
 func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Record) error {
+	if p.applyBatchOverride != nil {
+		return p.applyBatchOverride(ctx, tx, record)
+	}
 	if err := validateBatch(record.Evaluation); err != nil {
 		return err
 	}
@@ -35,19 +48,9 @@ func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Recor
 	if err != nil {
 		return err
 	}
-	observed := make(map[string]struct{}, len(record.Evaluation.Observations))
-	for _, observation := range record.Evaluation.Observations {
-		findingID := finding.IDFor(observation.HostID, observation.Check, observation.Subject)
-		if _, ok := observed[findingID]; ok {
-			// validateBatch has already established that a duplicate is an
-			// exact duplicate, so applying it twice would only create a
-			// misleading second event.
-			continue
-		}
-		observed[findingID] = struct{}{}
-		if err := p.applyObservation(ctx, tx, record, observation, findingID, suppressions, eventAt); err != nil {
-			return err
-		}
+	observations, observed := uniqueObservations(record.Evaluation.Observations)
+	if err := applyObservations(ctx, tx, record.DatasetID, observations, suppressions, eventAt); err != nil {
+		return err
 	}
 
 	coverage := uniqueCoverage(record.Evaluation.Coverage)
@@ -57,10 +60,8 @@ func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Recor
 		}
 		return coverage[i].Check < coverage[j].Check
 	})
-	for _, item := range coverage {
-		if err := p.resolveCovered(ctx, tx, item, observed, record.DatasetID, eventAt); err != nil {
-			return err
-		}
+	if err := resolveCovered(ctx, tx, coverage, observed, record.DatasetID, eventAt); err != nil {
+		return err
 	}
 
 	states := uniqueContainerStates(record.Evaluation.ContainerStates)
@@ -185,151 +186,334 @@ func loadActiveSuppressions(ctx context.Context, tx pgx.Tx, at time.Time) ([]fin
 	return items, rows.Err()
 }
 
-func (p *Postgres) applyObservation(ctx context.Context, tx pgx.Tx, record sweep.Record, observation finding.Observation, findingID string, suppressions []finding.Suppression, eventAt time.Time) error {
-	var hostName string
-	if err := tx.QueryRow(ctx, `SELECT name FROM hosts WHERE id = $1`, observation.HostID).Scan(&hostName); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("finding %s references unknown host %s", findingID, observation.HostID)
-		}
-		return err
-	}
-	matched := matchingSuppression(suppressions, hostName, observation.Check, observation.Subject)
+type keyedObservation struct {
+	id string
+	finding.Observation
+}
 
-	var lifecycleValue, dispositionValue string
-	var firstSeen, lastSeen time.Time
-	var resolvedAt, suppressUntil *time.Time
-	var oldSeverity string
-	var ackNoteValue pgtype.Text
-	err := tx.QueryRow(ctx, `
-		SELECT lifecycle_status, disposition, first_seen, last_seen, resolved_at, ack_note, suppress_until, severity
-		FROM findings
-		WHERE finding_id = $1
-		FOR UPDATE
-	`, findingID).Scan(&lifecycleValue, &dispositionValue, &firstSeen, &lastSeen, &resolvedAt, &ackNoteValue, &suppressUntil, &oldSeverity)
-	if errors.Is(err, pgx.ErrNoRows) {
-		lifecycle := finding.LifecycleNew
-		disposition := finding.DispositionActive
-		var matchedUntil *time.Time
-		if matched != nil {
-			disposition = finding.DispositionSuppressed
-			matchedUntil = matched.ExpiresAt
+// uniqueObservations keeps the first of each finding ID, in batch order.
+// validateBatch has already established that a duplicate is an exact
+// duplicate, so applying it twice would only create a misleading second event.
+func uniqueObservations(items []finding.Observation) ([]keyedObservation, map[string]struct{}) {
+	observed := make(map[string]struct{}, len(items))
+	result := make([]keyedObservation, 0, len(items))
+	for _, observation := range items {
+		findingID := finding.IDFor(observation.HostID, observation.Check, observation.Subject)
+		if _, ok := observed[findingID]; ok {
+			continue
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO findings (
-				finding_id, host_id, check_name, subject, severity, lifecycle_status,
-				disposition, first_seen, last_seen, evidence, dataset_id, suppress_until
-			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11)
-		`, findingID, observation.HostID, observation.Check, observation.Subject, observation.Severity,
-			lifecycle, disposition, eventAt, observation.Evidence, record.DatasetID, matchedUntil); err != nil {
-			return fmt.Errorf("insert finding %s: %w", findingID, err)
-		}
-		if err := insertFindingEvent(ctx, tx, findingID, "new", "", string(lifecycle), eventAt, record.DatasetID, ""); err != nil {
-			return err
-		}
-		if matched != nil {
-			if err := insertFindingEvent(ctx, tx, findingID, "suppressed", "", string(lifecycle), eventAt, record.DatasetID, matched.Note); err != nil {
-				return err
-			}
-		}
+		observed[findingID] = struct{}{}
+		result = append(result, keyedObservation{id: findingID, Observation: observation})
+	}
+	return result, observed
+}
+
+type storedFinding struct {
+	lifecycle     string
+	disposition   string
+	resolvedAt    *time.Time
+	ackNote       pgtype.Text
+	suppressUntil *time.Time
+	severity      string
+}
+
+// findingEventRows accumulates finding_events rows for one multi-row INSERT.
+// Rows are inserted in the order they were added, so the BIGSERIAL ids follow
+// the same order the per-observation path wrote them in.
+type findingEventRows struct {
+	findingIDs, eventTypes, fromStatuses, toStatuses, notes []string
+}
+
+func (e *findingEventRows) add(findingID, eventType, fromStatus, toStatus, note string) {
+	e.findingIDs = append(e.findingIDs, findingID)
+	e.eventTypes = append(e.eventTypes, eventType)
+	e.fromStatuses = append(e.fromStatuses, fromStatus)
+	e.toStatuses = append(e.toStatuses, toStatus)
+	e.notes = append(e.notes, note)
+}
+
+func (e *findingEventRows) insert(ctx context.Context, tx pgx.Tx, occurredAt time.Time, datasetID uuid.UUID) error {
+	if len(e.findingIDs) == 0 {
 		return nil
 	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO finding_events (finding_id, event_type, from_status, to_status, occurred_at, dataset_id, note)
+		SELECT e.finding_id, NULLIF(e.event_type, ''), NULLIF(e.from_status, ''), NULLIF(e.to_status, ''), $1, $2, NULLIF(e.note, '')
+		FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+		     WITH ORDINALITY AS e(finding_id, event_type, from_status, to_status, note, ord)
+		ORDER BY e.ord
+	`, occurredAt, datasetID, e.findingIDs, e.eventTypes, e.fromStatuses, e.toStatuses, e.notes); err != nil {
+		return fmt.Errorf("record %d finding events: %w", len(e.findingIDs), err)
+	}
+	return nil
+}
+
+func loadHostNames(ctx context.Context, tx pgx.Tx, observations []keyedObservation) (map[uuid.UUID]string, error) {
+	seen := make(map[uuid.UUID]struct{})
+	ids := make([]uuid.UUID, 0)
+	for _, observation := range observations {
+		if _, ok := seen[observation.HostID]; ok {
+			continue
+		}
+		seen[observation.HostID] = struct{}{}
+		ids = append(ids, observation.HostID)
+	}
+	rows, err := tx.Query(ctx, `SELECT id, name FROM hosts WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[uuid.UUID]string, len(ids))
+	for rows.Next() {
+		var id uuid.UUID
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
+}
+
+// lockFindings reads and row-locks every existing finding in the batch. The
+// lock order is by finding_id so two writers can never lock the same rows in
+// opposite orders.
+func lockFindings(ctx context.Context, tx pgx.Tx, ids []string) (map[string]storedFinding, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT finding_id, lifecycle_status, disposition, resolved_at, ack_note, suppress_until, severity
+		FROM findings
+		WHERE finding_id = ANY($1::text[])
+		ORDER BY finding_id
+		FOR UPDATE
+	`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string]storedFinding, len(ids))
+	for rows.Next() {
+		var id string
+		var item storedFinding
+		if err := rows.Scan(&id, &item.lifecycle, &item.disposition, &item.resolvedAt, &item.ackNote, &item.suppressUntil, &item.severity); err != nil {
+			return nil, err
+		}
+		result[id] = item
+	}
+	return result, rows.Err()
+}
+
+// recentResolutionCounts counts each finding's 'resolved' events since a
+// cutoff: the flapping input for a finding that is about to reopen.
+func recentResolutionCounts(ctx context.Context, tx pgx.Tx, ids []string, since time.Time) (map[string]int, error) {
+	result := make(map[string]int, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT finding_id, count(*) FROM finding_events
+		WHERE finding_id = ANY($1::text[]) AND event_type = 'resolved' AND occurred_at >= $2
+		GROUP BY finding_id
+	`, ids, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var count int
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, err
+		}
+		result[id] = count
+	}
+	return result, rows.Err()
+}
+
+func timestamptz(value *time.Time) pgtype.Timestamptz {
+	if value == nil {
+		return pgtype.Timestamptz{}
+	}
+	return pgtype.Timestamptz{Time: *value, Valid: true}
+}
+
+// applyObservations applies every observed finding's lifecycle transition.
+// The per-finding decisions are the same as the original per-observation
+// path; only the reads and writes are batched.
+func applyObservations(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID, observations []keyedObservation, suppressions []finding.Suppression, eventAt time.Time) error {
+	if len(observations) == 0 {
+		return nil
+	}
+	hostNames, err := loadHostNames(ctx, tx, observations)
 	if err != nil {
 		return err
 	}
-	var ackNote *string
-	if ackNoteValue.Valid {
-		value := ackNoteValue.String
-		ackNote = &value
+	ids := make([]string, len(observations))
+	for i, observation := range observations {
+		ids[i] = observation.id
 	}
-
-	oldLifecycle := finding.LifecycleStatus(lifecycleValue)
-	oldDisposition := finding.Disposition(dispositionValue)
-	newLifecycle := oldLifecycle
-	eventType := ""
-	switch oldLifecycle {
-	case finding.LifecycleNew:
-		newLifecycle = finding.LifecycleOngoing
-		eventType = "ongoing"
-	case finding.LifecycleResolved:
-		newLifecycle = finding.LifecycleNew
-		eventType = "reopened"
-		resolvedAt = nil
-		oldDisposition = finding.DispositionActive
-		ackNote = nil
-		suppressUntil = nil
-	case finding.LifecycleOngoing:
-		// A repeated observation remains ongoing; last_seen and evidence
-		// still advance below without generating a noisy event per sweep.
-	default:
-		return fmt.Errorf("finding %s has unknown lifecycle status %q", findingID, lifecycleValue)
+	existing, err := lockFindings(ctx, tx, ids)
+	if err != nil {
+		return err
 	}
-
-	newDisposition := oldDisposition
-	newSuppressUntil := suppressUntil
-	if oldDisposition == finding.DispositionSuppressed && (suppressUntil == nil || !suppressUntil.After(eventAt)) {
-		newDisposition = finding.DispositionActive
-		newSuppressUntil = nil
-	}
-	if matched != nil {
-		newDisposition = finding.DispositionSuppressed
-		newSuppressUntil = matched.ExpiresAt
-	}
-	if newLifecycle == finding.LifecycleNew && oldLifecycle == finding.LifecycleResolved {
-		newDisposition = finding.DispositionActive
-		newSuppressUntil = nil
-	}
-
-	flapping := false
-	if eventType == "reopened" {
-		var resolutions int
-		if err := tx.QueryRow(ctx, `
-			SELECT count(*) FROM finding_events
-			WHERE finding_id = $1 AND event_type = 'resolved' AND occurred_at >= $2
-		`, findingID, eventAt.Add(-24*time.Hour)).Scan(&resolutions); err != nil {
-			return err
+	reopening := make([]string, 0)
+	for id, item := range existing {
+		if item.lifecycle == string(finding.LifecycleResolved) {
+			reopening = append(reopening, id)
 		}
+	}
+	resolutions, err := recentResolutionCounts(ctx, tx, reopening, eventAt.Add(-24*time.Hour))
+	if err != nil {
+		return err
+	}
+
+	var insert struct {
+		ids, checks, subjects, severities, lifecycles, dispositions, evidence []string
+		hostIDs                                                               []uuid.UUID
+		suppressUntil                                                         []pgtype.Timestamptz
+	}
+	var update struct {
+		ids, lifecycles, dispositions, evidence, severities []string
+		resolvedAt, suppressUntil                           []pgtype.Timestamptz
+		ackNotes                                            []pgtype.Text
+	}
+	var events findingEventRows
+
+	for _, observation := range observations {
+		findingID := observation.id
+		hostName, known := hostNames[observation.HostID]
+		if !known {
+			return fmt.Errorf("finding %s references unknown host %s", findingID, observation.HostID)
+		}
+		matched := matchingSuppression(suppressions, hostName, observation.Check, observation.Subject)
+
+		current, found := existing[findingID]
+		if !found {
+			lifecycle := finding.LifecycleNew
+			disposition := finding.DispositionActive
+			var matchedUntil *time.Time
+			if matched != nil {
+				disposition = finding.DispositionSuppressed
+				matchedUntil = matched.ExpiresAt
+			}
+			insert.ids = append(insert.ids, findingID)
+			insert.hostIDs = append(insert.hostIDs, observation.HostID)
+			insert.checks = append(insert.checks, observation.Check)
+			insert.subjects = append(insert.subjects, observation.Subject)
+			insert.severities = append(insert.severities, observation.Severity)
+			insert.lifecycles = append(insert.lifecycles, string(lifecycle))
+			insert.dispositions = append(insert.dispositions, string(disposition))
+			insert.evidence = append(insert.evidence, string(observation.Evidence))
+			insert.suppressUntil = append(insert.suppressUntil, timestamptz(matchedUntil))
+			events.add(findingID, "new", "", string(lifecycle), "")
+			if matched != nil {
+				events.add(findingID, "suppressed", "", string(lifecycle), matched.Note)
+			}
+			continue
+		}
+
+		resolvedAt := current.resolvedAt
+		suppressUntil := current.suppressUntil
+		ackNote := current.ackNote
+		oldLifecycle := finding.LifecycleStatus(current.lifecycle)
+		oldDisposition := finding.Disposition(current.disposition)
+		newLifecycle := oldLifecycle
+		eventType := ""
+		switch oldLifecycle {
+		case finding.LifecycleNew:
+			newLifecycle = finding.LifecycleOngoing
+			eventType = "ongoing"
+		case finding.LifecycleResolved:
+			newLifecycle = finding.LifecycleNew
+			eventType = "reopened"
+			resolvedAt = nil
+			oldDisposition = finding.DispositionActive
+			ackNote = pgtype.Text{}
+			suppressUntil = nil
+		case finding.LifecycleOngoing:
+			// A repeated observation remains ongoing; last_seen and evidence
+			// still advance below without generating a noisy event per sweep.
+		default:
+			return fmt.Errorf("finding %s has unknown lifecycle status %q", findingID, current.lifecycle)
+		}
+
+		newDisposition := oldDisposition
+		newSuppressUntil := suppressUntil
+		if oldDisposition == finding.DispositionSuppressed && (suppressUntil == nil || !suppressUntil.After(eventAt)) {
+			newDisposition = finding.DispositionActive
+			newSuppressUntil = nil
+		}
+		if matched != nil {
+			newDisposition = finding.DispositionSuppressed
+			newSuppressUntil = matched.ExpiresAt
+		}
+		if newLifecycle == finding.LifecycleNew && oldLifecycle == finding.LifecycleResolved {
+			newDisposition = finding.DispositionActive
+			newSuppressUntil = nil
+		}
+
+		flapping := false
 		// The first resolution precedes the first reopen. Three prior
 		// resolutions therefore means this is the third reopen; the fourth
 		// reopen is the flapping threshold.
-		if resolutions >= 4 {
+		if eventType == "reopened" && resolutions[findingID] >= 4 {
 			flappingUntil := eventAt.Add(24 * time.Hour)
 			newDisposition = finding.DispositionSuppressed
 			newSuppressUntil = &flappingUntil
 			flapping = true
 		}
+
+		update.ids = append(update.ids, findingID)
+		update.lifecycles = append(update.lifecycles, string(newLifecycle))
+		update.dispositions = append(update.dispositions, string(newDisposition))
+		update.resolvedAt = append(update.resolvedAt, timestamptz(resolvedAt))
+		update.evidence = append(update.evidence, string(observation.Evidence))
+		update.ackNotes = append(update.ackNotes, ackNote)
+		update.suppressUntil = append(update.suppressUntil, timestamptz(newSuppressUntil))
+		update.severities = append(update.severities, observation.Severity)
+		if current.severity != observation.Severity {
+			events.add(findingID, "severity_changed", string(newLifecycle), string(newLifecycle), current.severity+" -> "+observation.Severity)
+		}
+		if eventType != "" {
+			events.add(findingID, eventType, string(oldLifecycle), string(newLifecycle), "")
+		}
+		if matched != nil && newDisposition == finding.DispositionSuppressed && oldDisposition != finding.DispositionSuppressed {
+			events.add(findingID, "suppressed", string(oldLifecycle), string(newLifecycle), matched.Note)
+		}
+		if flapping {
+			events.add(findingID, "flapping", string(newLifecycle), string(newLifecycle), "automatically suppressed after repeated reopenings")
+		}
 	}
 
-	if _, err := tx.Exec(ctx, `
-		UPDATE findings
-		SET lifecycle_status = $2, disposition = $3, last_seen = $4,
-			resolved_at = $5, evidence = $6, dataset_id = $7,
-			ack_note = $8, suppress_until = $9, severity = $10
-		WHERE finding_id = $1
-	`, findingID, newLifecycle, newDisposition, eventAt, resolvedAt, observation.Evidence, record.DatasetID, ackNote, newSuppressUntil, observation.Severity); err != nil {
-		return fmt.Errorf("update finding %s: %w", findingID, err)
-	}
-	if oldSeverity != observation.Severity {
-		if err := insertFindingEvent(ctx, tx, findingID, "severity_changed", string(newLifecycle), string(newLifecycle), eventAt, record.DatasetID, oldSeverity+" -> "+observation.Severity); err != nil {
-			return err
+	if len(insert.ids) > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO findings (
+				finding_id, host_id, check_name, subject, severity, lifecycle_status,
+				disposition, first_seen, last_seen, evidence, dataset_id, suppress_until
+			)
+			SELECT n.finding_id, n.host_id, n.check_name, n.subject, n.severity, n.lifecycle_status,
+			       n.disposition, $1, $1, n.evidence::jsonb, $2, n.suppress_until
+			FROM unnest($3::text[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::timestamptz[])
+			     AS n(finding_id, host_id, check_name, subject, severity, lifecycle_status, disposition, evidence, suppress_until)
+		`, eventAt, datasetID, insert.ids, insert.hostIDs, insert.checks, insert.subjects, insert.severities,
+			insert.lifecycles, insert.dispositions, insert.evidence, insert.suppressUntil); err != nil {
+			return fmt.Errorf("insert %d findings: %w", len(insert.ids), err)
 		}
 	}
-	if eventType != "" {
-		if err := insertFindingEvent(ctx, tx, findingID, eventType, string(oldLifecycle), string(newLifecycle), eventAt, record.DatasetID, ""); err != nil {
-			return err
+	if len(update.ids) > 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE findings AS f
+			SET lifecycle_status = u.lifecycle_status, disposition = u.disposition, last_seen = $1,
+				resolved_at = u.resolved_at, evidence = u.evidence::jsonb, dataset_id = $2,
+				ack_note = u.ack_note, suppress_until = u.suppress_until, severity = u.severity
+			FROM unnest($3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[], $9::timestamptz[], $10::text[])
+			     AS u(finding_id, lifecycle_status, disposition, resolved_at, evidence, ack_note, suppress_until, severity)
+			WHERE f.finding_id = u.finding_id
+		`, eventAt, datasetID, update.ids, update.lifecycles, update.dispositions, update.resolvedAt,
+			update.evidence, update.ackNotes, update.suppressUntil, update.severities); err != nil {
+			return fmt.Errorf("update %d findings: %w", len(update.ids), err)
 		}
 	}
-	if matched != nil && newDisposition == finding.DispositionSuppressed && oldDisposition != finding.DispositionSuppressed {
-		if err := insertFindingEvent(ctx, tx, findingID, "suppressed", string(oldLifecycle), string(newLifecycle), eventAt, record.DatasetID, matched.Note); err != nil {
-			return err
-		}
-	}
-	if flapping {
-		if err := insertFindingEvent(ctx, tx, findingID, "flapping", string(newLifecycle), string(newLifecycle), eventAt, record.DatasetID, "automatically suppressed after repeated reopenings"); err != nil {
-			return err
-		}
-	}
-	return nil
+	return events.insert(ctx, tx, eventAt, datasetID)
 }
 
 func insertFindingEvent(ctx context.Context, tx pgx.Tx, findingID, eventType, fromStatus, toStatus string, occurredAt time.Time, datasetID uuid.UUID, note string) error {
@@ -342,52 +526,62 @@ func insertFindingEvent(ctx context.Context, tx pgx.Tx, findingID, eventType, fr
 	return nil
 }
 
-func (p *Postgres) resolveCovered(ctx context.Context, tx pgx.Tx, coverage finding.Coverage, observed map[string]struct{}, datasetID uuid.UUID, eventAt time.Time) error {
+// resolveCovered resolves every new or ongoing finding for a covered
+// host/check that this batch did not observe and the coverage does not keep. Coverage arrives sorted by
+// (host, check), and the resolved events are written in that order and then
+// by finding_id.
+func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage, observed map[string]struct{}, datasetID uuid.UUID, eventAt time.Time) error {
+	if len(coverage) == 0 {
+		return nil
+	}
+	hostIDs := make([]uuid.UUID, len(coverage))
+	checks := make([]string, len(coverage))
+	for i, item := range coverage {
+		hostIDs[i], checks[i] = item.HostID, item.Check
+	}
 	rows, err := tx.Query(ctx, `
-		SELECT finding_id, lifecycle_status
-		FROM findings
-		WHERE host_id = $1 AND check_name = $2
-		  AND lifecycle_status IN ('new', 'ongoing')
-		FOR UPDATE
-	`, coverage.HostID, coverage.Check)
+		SELECT c.ord, f.finding_id, f.subject, f.lifecycle_status
+		FROM unnest($1::uuid[], $2::text[]) WITH ORDINALITY AS c(host_id, check_name, ord)
+		JOIN findings f ON f.host_id = c.host_id AND f.check_name = c.check_name
+		WHERE f.lifecycle_status IN ('new', 'ongoing')
+		ORDER BY c.ord, f.finding_id
+		FOR UPDATE OF f
+	`, hostIDs, checks)
 	if err != nil {
 		return err
 	}
-	var candidates []struct {
-		id     string
-		status string
-	}
+	var resolved []string
+	var events findingEventRows
 	for rows.Next() {
-		var findingID, lifecycleValue string
-		if err := rows.Scan(&findingID, &lifecycleValue); err != nil {
+		var ord int64
+		var findingID, subject, lifecycleValue string
+		if err := rows.Scan(&ord, &findingID, &subject, &lifecycleValue); err != nil {
 			rows.Close()
 			return err
 		}
-		candidates = append(candidates, struct {
-			id     string
-			status string
-		}{id: findingID, status: lifecycleValue})
+		if _, ok := observed[findingID]; ok {
+			continue
+		}
+		if coverage[ord-1].Keeps(subject) {
+			continue
+		}
+		resolved = append(resolved, findingID)
+		events.add(findingID, "resolved", lifecycleValue, string(finding.LifecycleResolved), "")
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, candidate := range candidates {
-		findingID, lifecycleValue := candidate.id, candidate.status
-		if _, ok := observed[findingID]; ok {
-			continue
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE findings SET lifecycle_status = 'resolved', resolved_at = $2
-			WHERE finding_id = $1
-		`, findingID, eventAt); err != nil {
-			return fmt.Errorf("resolve finding %s: %w", findingID, err)
-		}
-		if err := insertFindingEvent(ctx, tx, findingID, "resolved", lifecycleValue, string(finding.LifecycleResolved), eventAt, datasetID, ""); err != nil {
-			return err
-		}
+	if len(resolved) == 0 {
+		return nil
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `
+		UPDATE findings SET lifecycle_status = 'resolved', resolved_at = $2
+		WHERE finding_id = ANY($1::text[])
+	`, resolved, eventAt); err != nil {
+		return fmt.Errorf("resolve %d findings: %w", len(resolved), err)
+	}
+	return events.insert(ctx, tx, eventAt, datasetID)
 }
 
 func matchingSuppression(items []finding.Suppression, hostName, checkName, subject string) *finding.Suppression {

@@ -9,10 +9,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 
 VMID_MAPPING_UNAVAILABLE = "proxmox VMID mapping unavailable"
@@ -21,7 +22,13 @@ BACKUP_HISTORY_UNAVAILABLE = "proxmox backup history unavailable"
 STORAGE_DATA_UNAVAILABLE = "proxmox storage data unavailable"
 STORAGE_NODE_MISSING = "proxmox storage node missing from inventory"
 STORAGE_PCT_UNAVAILABLE = "proxmox storage percentage unavailable"
-SCHEDULE_GRACE_SECONDS = 2 * 60 * 60
+# Added to a job's largest schedule gap to get a guest's allowed backup age.
+# last_success_at is when the guest's own backup finished, so the grace has
+# to absorb week-to-week drift in when a long all-guest job reaches it: the
+# weekly godmachine job runs ~18h, so a guest late in it moves by hours
+# whenever the job starts late or runs slower. Overridable per run with the
+# backup_grace_seconds input (LOCALIRS_SLOW_PROXMOX_BACKUP_GRACE_SECONDS).
+DEFAULT_BACKUP_GRACE_SECONDS = 26 * 60 * 60
 DAY_INDEX = {
     "mon": 0,
     "tue": 1,
@@ -33,6 +40,14 @@ DAY_INDEX = {
 }
 DISABLED_STRINGS = {"0", "false", "no", "off", "disabled"}
 HISTORY_PAGE_SIZE = 500
+LOG_PAGE_SIZE = 5000
+# Task history older than this many schedule windows is not read: a guest
+# whose newest success is older than that is stale either way.
+HISTORY_LOOKBACK_WINDOWS = 2
+MIN_HISTORY_LOOKBACK_SECONDS = 14 * 24 * 60 * 60
+FINISHED_BACKUP_RE = re.compile(r"Finished Backup of VM ([0-9]+) \(([0-9]+):([0-9]{2}):([0-9]{2})\)")
+STARTING_BACKUP_RE = re.compile(r"Starting Backup of VM ([0-9]+) ")
+BACKUP_STARTED_AT_RE = re.compile(r"Backup started at ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})")
 
 
 class EndpointUnavailable(Exception):
@@ -213,7 +228,7 @@ def parse_day_expr(raw: str) -> list[int] | None:
     return sorted(set(days))
 
 
-def parse_schedule_window(schedule: str) -> int | None:
+def parse_schedule_window(schedule: str, grace_seconds: int = DEFAULT_BACKUP_GRACE_SECONDS) -> int | None:
     # Keep this evaluator intentionally narrow: it supports the Proxmox forms
     # LocalIRS relies on in fixtures and production (`daily`/`weekly`, explicit
     # day expressions like `mon..fri`, hour or HH:MM times, and same-day /N repeats).
@@ -283,7 +298,7 @@ def parse_schedule_window(schedule: str) -> int | None:
         if index == len(offsets) - 1:
             nxt += full_cycle_minutes
         gaps.append(nxt - current)
-    return max(gaps) * 60 + SCHEDULE_GRACE_SECONDS
+    return max(gaps) * 60 + grace_seconds
 
 
 def parse_vmid_set(value: Any) -> set[int]:
@@ -347,7 +362,9 @@ def normalize_vm_map(data: Any) -> dict[int, str]:
     return mapping
 
 
-def normalize_schedule_windows(data: Any, guest_vmids: set[int]) -> dict[int, int]:
+def normalize_schedule_windows(
+    data: Any, guest_vmids: set[int], grace_seconds: int = DEFAULT_BACKUP_GRACE_SECONDS
+) -> dict[int, int]:
     if not isinstance(data, list):
         raise EndpointUnavailable(BACKUP_SCHEDULE_UNAVAILABLE)
     windows: dict[int, int] = {}
@@ -360,7 +377,7 @@ def normalize_schedule_windows(data: Any, guest_vmids: set[int]) -> dict[int, in
         schedule = item.get("schedule")
         if not isinstance(schedule, str):
             continue
-        window = parse_schedule_window(schedule)
+        window = parse_schedule_window(schedule, grace_seconds)
         if window is None or window <= 0:
             continue
         for vmid in matched_vmids:
@@ -370,50 +387,146 @@ def normalize_schedule_windows(data: Any, guest_vmids: set[int]) -> dict[int, in
     return windows
 
 
+def format_epoch(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
 def parse_task_vmid(item: dict[str, Any]) -> int | None:
-    explicit = coerce_int(item.get("vmid"))
-    if explicit is not None and explicit > 0:
-        return explicit
+    """Return the guest a single-guest vzdump task backed up.
+
+    A scheduled job that covers several guests runs as one task whose id is
+    empty; its per-guest results are only in the task log.
+    """
     raw_id = item.get("id")
+    if isinstance(raw_id, int) and raw_id > 0:
+        return raw_id
     if isinstance(raw_id, str):
-        match = re.search(r"(?:qemu|lxc)/([0-9]+)", raw_id)
+        text = raw_id.strip()
+        if text.isdigit() and int(text) > 0:
+            return int(text)
+        match = re.fullmatch(r"(?:qemu|lxc)/([0-9]+)", text)
         if match is not None:
             return int(match.group(1))
     return None
 
 
-def parse_task_endtime(item: dict[str, Any]) -> str | None:
-    endtime = item.get("endtime")
-    seconds = coerce_int(endtime)
-    if seconds is not None and seconds >= 0:
-        return datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    if isinstance(endtime, str):
-        text = endtime.strip()
-        if not text:
-            return None
-        try:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        return parsed.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    return None
+def parse_log_successes(lines: list[str], task_start: int, task_end: int) -> dict[int, int]:
+    """Map each guest the vzdump log reports as finished to its finish time.
+
+    The log has no machine timestamps. Each guest's "Backup started at" line
+    is node-local wall time; its offset from UTC is recovered from the first
+    such line against the task's own start epoch (rounded to 15 minutes),
+    and the guest's finish is its start plus the duration on its "Finished
+    Backup" line. A guest without a start line falls back to the task end.
+    A guest whose backup failed has no "Finished Backup" line and is skipped.
+    """
+    offset: int | None = None
+    current_vmid: int | None = None
+    started_local: dict[int, int] = {}
+    finished: dict[int, int] = {}
+    for line in lines:
+        starting = STARTING_BACKUP_RE.search(line)
+        if starting is not None:
+            current_vmid = int(starting.group(1))
+            continue
+        started = BACKUP_STARTED_AT_RE.search(line)
+        if started is not None and current_vmid is not None:
+            naive = datetime.strptime(started.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+            local_seconds = int(naive.timestamp())
+            if offset is None:
+                offset = round((local_seconds - task_start) / 900) * 900
+            started_local[current_vmid] = local_seconds
+            continue
+        done = FINISHED_BACKUP_RE.search(line)
+        if done is not None:
+            vmid = int(done.group(1))
+            duration = int(done.group(2)) * 3600 + int(done.group(3)) * 60 + int(done.group(4))
+            if vmid in started_local and offset is not None:
+                finished[vmid] = min(started_local[vmid] - offset + duration, task_end)
+            else:
+                finished[vmid] = task_end
+    return finished
 
 
-def normalize_latest_backups(data: Any) -> dict[int, str]:
-    if not isinstance(data, list):
-        raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
-    latest: dict[int, str] = {}
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        vmid = parse_task_vmid(item)
-        endtime = parse_task_endtime(item)
-        if vmid is None or endtime is None:
-            continue
-        current = latest.get(vmid)
-        if current is None or endtime > current:
-            latest[vmid] = endtime
-    return latest
+def fetch_task_log(*, node: str, upid: str, **api: Any) -> list[str]:
+    lines: list[str] = []
+    start = 0
+    while True:
+        data = fetch_endpoint(
+            **api,
+            path=f"/nodes/{quote(node, safe='')}/tasks/{quote(upid, safe='')}/log",
+            query={"start": start, "limit": LOG_PAGE_SIZE},
+            unavailable_reason=BACKUP_HISTORY_UNAVAILABLE,
+        )
+        if not isinstance(data, list):
+            raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
+        for item in data:
+            if isinstance(item, dict) and isinstance(item.get("t"), str):
+                lines.append(item["t"])
+        if len(data) < LOG_PAGE_SIZE:
+            return lines
+        start += len(data)
+
+
+def fetch_node_latest_backups(*, node: str, wanted: set[int], since: int, **api: Any) -> dict[int, int]:
+    """Newest successful backup per wanted guest from one node's task history.
+
+    /cluster/tasks takes no filters on PVE 9 and only returns recent tasks,
+    so history comes from /nodes/{node}/tasks, newest first. A single-guest
+    task with status OK counts for its guest; a multi-guest job task is
+    resolved through its log, so one failed guest does not hide the others'
+    successes. Paging stops once every wanted guest has a success.
+    """
+    latest: dict[int, int] = {}
+    page_start = 0
+    seen_pages: set[str] = set()
+    while True:
+        data = fetch_endpoint(
+            **api,
+            path=f"/nodes/{quote(node, safe='')}/tasks",
+            query={
+                "typefilter": "vzdump",
+                "since": since,
+                "start": page_start,
+                "limit": HISTORY_PAGE_SIZE,
+            },
+            unavailable_reason=BACKUP_HISTORY_UNAVAILABLE,
+        )
+        if not isinstance(data, list):
+            raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
+        page_fingerprint = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        if page_fingerprint in seen_pages:
+            raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
+        seen_pages.add(page_fingerprint)
+
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            task_end = coerce_int(item.get("endtime"))
+            task_start = coerce_int(item.get("starttime"))
+            status = item.get("status")
+            if task_end is None or task_end <= 0 or not isinstance(status, str):
+                continue
+            vmid = parse_task_vmid(item)
+            if vmid is not None:
+                if status == "OK" and vmid in wanted and task_end > latest.get(vmid, 0):
+                    latest[vmid] = task_end
+                continue
+            upid = item.get("upid")
+            if not isinstance(upid, str) or not upid or wanted <= set(latest):
+                continue
+            successes = parse_log_successes(
+                fetch_task_log(node=node, upid=upid, **api),
+                task_start if task_start is not None else task_end,
+                task_end,
+            )
+            for guest, finished_at in successes.items():
+                if guest in wanted and finished_at > latest.get(guest, 0):
+                    latest[guest] = finished_at
+
+        if wanted <= set(latest) or len(data) < HISTORY_PAGE_SIZE:
+            return latest
+        page_start += len(data)
 
 
 def fetch_latest_backups(
@@ -424,44 +537,25 @@ def fetch_latest_backups(
     ca_file: str,
     timeout_seconds: int,
     connect_timeout_seconds: int,
+    vmids_by_node: dict[str, set[int]],
+    lookback_seconds: int,
+    now: int | None = None,
 ) -> dict[int, str]:
+    api = {
+        "api_url": api_url,
+        "token_id": token_id,
+        "token_secret": token_secret,
+        "ca_file": ca_file,
+        "timeout_seconds": timeout_seconds,
+        "connect_timeout_seconds": connect_timeout_seconds,
+    }
+    since = (int(time.time()) if now is None else now) - lookback_seconds
     latest: dict[int, str] = {}
-    page_start = 0
-    seen_pages: set[str] = set()
-
-    while True:
-        data = fetch_endpoint(
-            api_url=api_url,
-            token_id=token_id,
-            token_secret=token_secret,
-            ca_file=ca_file,
-            timeout_seconds=timeout_seconds,
-            connect_timeout_seconds=connect_timeout_seconds,
-            path="/cluster/tasks",
-            query={
-                "typefilter": "vzdump",
-                "statusfilter": "OK",
-                "start": page_start,
-                "limit": HISTORY_PAGE_SIZE,
-            },
-            unavailable_reason=BACKUP_HISTORY_UNAVAILABLE,
-        )
-        if not isinstance(data, list):
-            raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
-
-        page_fingerprint = json.dumps(data, sort_keys=True, separators=(",", ":"))
-        if page_fingerprint in seen_pages:
-            raise EndpointUnavailable(BACKUP_HISTORY_UNAVAILABLE)
-        seen_pages.add(page_fingerprint)
-
-        for vmid, endtime in normalize_latest_backups(data).items():
-            current = latest.get(vmid)
-            if current is None or endtime > current:
-                latest[vmid] = endtime
-
-        if len(data) < HISTORY_PAGE_SIZE:
-            return latest
-        page_start += len(data)
+    for node in sorted(vmids_by_node):
+        found = fetch_node_latest_backups(node=node, wanted=vmids_by_node[node], since=since, **api)
+        for vmid, finished_at in found.items():
+            latest[vmid] = format_epoch(finished_at)
+    return latest
 
 
 def coerce_pct(item: dict[str, Any]) -> int | None:
@@ -544,6 +638,7 @@ def collect(payload: dict[str, Any]) -> dict[str, Any]:
     ca_file = require_string(payload, "ca_file")
     timeout_seconds = require_positive_int(payload, "timeout_seconds")
     connect_timeout_seconds = require_positive_int(payload, "connect_timeout_seconds", default=5)
+    backup_grace_seconds = require_positive_int(payload, "backup_grace_seconds", default=DEFAULT_BACKUP_GRACE_SECONDS)
     guest_vmid_by_host = require_guest_vmid_map(payload)
     node_hosts = require_node_hosts(payload)
 
@@ -584,10 +679,22 @@ def collect(payload: dict[str, Any]) -> dict[str, Any]:
                     unavailable_reason=BACKUP_SCHEDULE_UNAVAILABLE,
                 ),
                 guest_vmids,
+                backup_grace_seconds,
             )
         except EndpointUnavailable:
             backup_by_host = make_unavailable_by_host(guest_hosts, BACKUP_SCHEDULE_UNAVAILABLE)
         else:
+            # A guest's backup history lives on the PVE node that runs it.
+            # That node need not be an inventory host: LocalIRS monitors the
+            # guests, and the PVE nodes are reached only through the API.
+            vmids_by_node: dict[str, set[int]] = {}
+            for vmid in guest_vmids:
+                node = vm_map.get(vmid)
+                if node is not None and vmid in schedule_windows:
+                    vmids_by_node.setdefault(node, set()).add(vmid)
+            lookback_seconds = max(
+                [MIN_HISTORY_LOOKBACK_SECONDS, *(HISTORY_LOOKBACK_WINDOWS * w for w in schedule_windows.values())]
+            )
             try:
                 latest_backups = fetch_latest_backups(
                     api_url=api_url,
@@ -596,15 +703,16 @@ def collect(payload: dict[str, Any]) -> dict[str, Any]:
                     ca_file=ca_file,
                     timeout_seconds=timeout_seconds,
                     connect_timeout_seconds=connect_timeout_seconds,
+                    vmids_by_node=vmids_by_node,
+                    lookback_seconds=lookback_seconds,
                 )
             except EndpointUnavailable:
                 backup_by_host = make_unavailable_by_host(guest_hosts, BACKUP_HISTORY_UNAVAILABLE)
             else:
                 backup_by_host = {}
-                known_nodes = set(node_hosts)
                 for host, vmid in guest_vmid_by_host.items():
                     node = vm_map.get(vmid)
-                    if node is None or node not in known_nodes:
+                    if node is None:
                         backup_by_host[host] = {"status": "unavailable", "reason": VMID_MAPPING_UNAVAILABLE}
                         continue
                     expected_within_seconds = schedule_windows.get(vmid)

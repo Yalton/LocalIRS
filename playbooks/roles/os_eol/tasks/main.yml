@@ -12,11 +12,20 @@
 
 - name: Detect appliance distributions built on a general-purpose OS
   ansible.builtin.command:
-    # TrueNAS SCALE and Proxmox VE report ID=debian; their own tools tell them apart.
+    # TrueNAS SCALE and Proxmox VE report ID=debian, and TrueNAS CORE reports
+    # ID=freebsd; their own files tell them apart. CORE is read from its
+    # world-readable /etc/version ("TrueNAS-13.0-U6.8 (...)") because its
+    # midclt socket refuses the unprivileged connecting user.
     argv:
       - /bin/sh
       - -c
-      - if [ -x /usr/bin/midclt ]; then echo truenas_scale; elif [ -x /usr/bin/pveversion ]; then echo proxmox_ve; else echo none; fi
+      - >-
+        if [ -x /usr/bin/midclt ]; then echo truenas_scale;
+        elif grep -q '^TrueNAS-' "$1" 2>/dev/null; then echo truenas_core;
+        elif [ -x /usr/bin/pveversion ]; then echo proxmox_ve;
+        else echo none; fi
+      - sh
+      - "{{ localirs_os_eol_truenas_version_path | default('/etc/version') }}"
   register: localirs_os_appliance
   changed_when: false
   failed_when: false

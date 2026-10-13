@@ -527,7 +527,7 @@ func insertFindingEvent(ctx context.Context, tx pgx.Tx, findingID, eventType, fr
 }
 
 // resolveCovered resolves every new or ongoing finding for a covered
-// host/check that this batch did not observe. Coverage arrives sorted by
+// host/check that this batch did not observe and the coverage does not keep. Coverage arrives sorted by
 // (host, check), and the resolved events are written in that order and then
 // by finding_id.
 func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage, observed map[string]struct{}, datasetID uuid.UUID, eventAt time.Time) error {
@@ -540,7 +540,7 @@ func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage,
 		hostIDs[i], checks[i] = item.HostID, item.Check
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT f.finding_id, f.lifecycle_status
+		SELECT c.ord, f.finding_id, f.subject, f.lifecycle_status
 		FROM unnest($1::uuid[], $2::text[]) WITH ORDINALITY AS c(host_id, check_name, ord)
 		JOIN findings f ON f.host_id = c.host_id AND f.check_name = c.check_name
 		WHERE f.lifecycle_status IN ('new', 'ongoing')
@@ -553,12 +553,16 @@ func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage,
 	var resolved []string
 	var events findingEventRows
 	for rows.Next() {
-		var findingID, lifecycleValue string
-		if err := rows.Scan(&findingID, &lifecycleValue); err != nil {
+		var ord int64
+		var findingID, subject, lifecycleValue string
+		if err := rows.Scan(&ord, &findingID, &subject, &lifecycleValue); err != nil {
 			rows.Close()
 			return err
 		}
 		if _, ok := observed[findingID]; ok {
+			continue
+		}
+		if coverage[ord-1].Keeps(subject) {
 			continue
 		}
 		resolved = append(resolved, findingID)

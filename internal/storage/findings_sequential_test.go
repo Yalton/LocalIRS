@@ -244,7 +244,7 @@ func (p *Postgres) applyObservationSequential(ctx context.Context, tx pgx.Tx, re
 
 func (p *Postgres) resolveCoveredSequential(ctx context.Context, tx pgx.Tx, coverage finding.Coverage, observed map[string]struct{}, datasetID uuid.UUID, eventAt time.Time) error {
 	rows, err := tx.Query(ctx, `
-		SELECT finding_id, lifecycle_status
+		SELECT finding_id, subject, lifecycle_status
 		FROM findings
 		WHERE host_id = $1 AND check_name = $2
 		  AND lifecycle_status IN ('new', 'ongoing')
@@ -258,10 +258,13 @@ func (p *Postgres) resolveCoveredSequential(ctx context.Context, tx pgx.Tx, cove
 		status string
 	}
 	for rows.Next() {
-		var findingID, lifecycleValue string
-		if err := rows.Scan(&findingID, &lifecycleValue); err != nil {
+		var findingID, subject, lifecycleValue string
+		if err := rows.Scan(&findingID, &subject, &lifecycleValue); err != nil {
 			rows.Close()
 			return err
+		}
+		if coverage.Keeps(subject) {
+			continue
 		}
 		candidates = append(candidates, struct {
 			id     string

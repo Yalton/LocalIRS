@@ -297,6 +297,52 @@ func TestSlowUnavailableObservationDoesNotResolveExistingFinding(t *testing.T) {
 	}
 }
 
+func TestImageCVECoverageResolvesScannedImagesAndKeepsUnscannedOnes(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "imageStore")
+	sourceID := uuid.New()
+	base := time.Date(2026, 10, 13, 9, 0, 0, 0, time.UTC)
+	cve := func(subject string) finding.Observation {
+		return finding.Observation{
+			HostID: seeded.ID, Check: finding.CheckImageCVE, Subject: subject,
+			Severity: finding.SeverityWarning, Evidence: json.RawMessage(`{"severity":"high"}`),
+		}
+	}
+	scanned, unscanned := "sha256:111:CVE-2099-0001:openssl", "sha256:444:CVE-2099-0002:zlib"
+	initial := finding.Batch{
+		Observations: []finding.Observation{cve(scanned), cve(unscanned)},
+		Coverage:     []finding.Coverage{{HostID: seeded.ID, Check: finding.CheckImageCVE}},
+	}
+	if err := store.Record(ctx, slowFindingRecord(seeded, sourceID, uuid.New(), base, initial)); err != nil {
+		t.Fatalf("record initial image findings: %v", err)
+	}
+
+	// Next sweep: sha256:111 was rescanned and its CVE is gone; sha256:444
+	// could not be scanned, so its finding is neither confirmed nor refuted.
+	later := finding.Batch{
+		Coverage: []finding.Coverage{{HostID: seeded.ID, Check: finding.CheckImageCVE, KeepPrefixes: []string{"sha256:444"}}},
+	}
+	if err := store.Record(ctx, slowFindingRecord(seeded, sourceID, uuid.New(), base.Add(time.Hour), later)); err != nil {
+		t.Fatalf("record later image sweep: %v", err)
+	}
+
+	items, err := store.ListFindings(ctx, finding.Query{Check: finding.CheckImageCVE}, base.Add(2*time.Hour))
+	if err != nil {
+		t.Fatalf("list image findings: %v", err)
+	}
+	statuses := map[string]string{}
+	for _, item := range items {
+		statuses[item.Subject] = item.EffectiveStatus(base.Add(2 * time.Hour))
+	}
+	if statuses[scanned] != string(finding.LifecycleResolved) {
+		t.Fatalf("scanned image finding = %q, want resolved", statuses[scanned])
+	}
+	if statuses[unscanned] != string(finding.LifecycleNew) {
+		t.Fatalf("unscanned image finding = %q, want new (kept open)", statuses[unscanned])
+	}
+}
+
 func TestFindingPersistenceFailureRollsBackTheWholeSweep(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)

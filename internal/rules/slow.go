@@ -73,6 +73,7 @@ type staleImage struct {
 
 type imageUnavailable struct {
 	Reference string `json:"reference"`
+	Digest    string `json:"digest,omitempty"`
 	Reason    string `json:"reason"`
 }
 
@@ -169,6 +170,7 @@ type zpoolData struct {
 type slowCheckResult struct {
 	observations []finding.Observation
 	covered      bool
+	keepPrefixes []string
 }
 
 const maxBackupWindowSeconds = int64(1<<63-1) / int64(time.Second)
@@ -200,7 +202,7 @@ func EvaluateSlow(input finding.Input) finding.Batch {
 				continue
 			}
 			if result.covered {
-				batch.Coverage = append(batch.Coverage, finding.Coverage{HostID: item.Host.ID, Check: checkName})
+				batch.Coverage = append(batch.Coverage, finding.Coverage{HostID: item.Host.ID, Check: checkName, KeepPrefixes: result.keepPrefixes})
 			}
 			batch.Observations = append(batch.Observations, result.observations...)
 		}
@@ -526,7 +528,18 @@ func evaluateImageCVE(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, e
 	}
 
 	data := imageCVEData{Applicable: true, Images: images, Unavailable: unavailableImages}
-	result := slowCheckResult{covered: len(data.Unavailable) == 0}
+	// Coverage is per image: an image that could not be scanned keeps its own
+	// open findings (subjects start with its digest), and every other image's
+	// unobserved findings still resolve. An unavailable entry without a digest
+	// cannot be matched to its findings, so it withholds the whole host.
+	result := slowCheckResult{covered: true}
+	for _, item := range data.Unavailable {
+		if item.Digest == "" {
+			result.covered, result.keepPrefixes = false, nil
+			break
+		}
+		result.keepPrefixes = append(result.keepPrefixes, item.Digest)
+	}
 	seen := map[string]struct{}{}
 	for _, image := range data.Images {
 		for _, vulnerability := range image.Vulnerabilities {
@@ -656,6 +669,7 @@ func normalizeImageUnavailable(payload []imageUnavailable) ([]imageUnavailable, 
 	unavailable := make([]imageUnavailable, 0, len(payload))
 	for index, item := range payload {
 		item.Reference = strings.TrimSpace(item.Reference)
+		item.Digest = strings.TrimSpace(item.Digest)
 		item.Reason = strings.TrimSpace(item.Reason)
 		if item.Reference == "" {
 			return nil, fmt.Errorf("image unavailable entry %d missing reference", index)

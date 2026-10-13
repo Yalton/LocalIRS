@@ -424,6 +424,62 @@ func TestEvaluateSlowBackupRequiresPresentLastSuccessAt(t *testing.T) {
 	}
 }
 
+func TestEvaluateSlowImageCVECoverageKeepsOnlyUnscannedImages(t *testing.T) {
+	hostID := uuid.MustParse("00000000-0000-0000-0000-0000000000c1")
+	tests := []struct {
+		name        string
+		unavailable string
+		wantCovered bool
+		wantKeep    []string
+	}{
+		{
+			name:        "unscanned images with digests keep only their own findings",
+			unavailable: `[{"reference":"ghcr.io/example/private:latest","digest":"sha256:444","reason":"pull denied"},{"reference":"ghcr.io/example/big:latest","digest":"sha256:555","reason":"trivy image scan timed out"}]`,
+			wantCovered: true,
+			wantKeep:    []string{"sha256:444", "sha256:555"},
+		},
+		{
+			name:        "an unscanned image without a digest withholds the host",
+			unavailable: `[{"reference":"ghcr.io/example/private:latest","digest":"sha256:444","reason":"pull denied"},{"reference":"ghcr.io/example/odd:latest","reason":"invalid image entry"}]`,
+			wantCovered: false,
+		},
+		{
+			name:        "every image scanned covers the host with nothing kept",
+			unavailable: `[]`,
+			wantCovered: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			batch := EvaluateSlow(slowInput(slowCollectedAt, reachableHost(hostID, "imagebox", withSlowChecks(
+				healthySlowChecks("debian", "12", "2028-06-10"),
+				finding.CheckImageCVE, check(finding.StatusOK, `{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"}]}],"unavailable":`+tc.unavailable+`}`, ""),
+			))))
+			var got *finding.Coverage
+			for i := range batch.Coverage {
+				if batch.Coverage[i].Check == finding.CheckImageCVE {
+					got = &batch.Coverage[i]
+				}
+			}
+			if (got != nil) != tc.wantCovered {
+				t.Fatalf("image_cve covered = %v, want %v", got != nil, tc.wantCovered)
+			}
+			if got == nil {
+				return
+			}
+			if !reflect.DeepEqual(got.KeepPrefixes, tc.wantKeep) {
+				t.Fatalf("KeepPrefixes = %v, want %v", got.KeepPrefixes, tc.wantKeep)
+			}
+			if kept := got.Keeps("sha256:444:CVE-2099-0009:zlib"); kept != (len(tc.wantKeep) > 0) {
+				t.Fatalf("Keeps(sha256:444 finding) = %v with keep %v", kept, tc.wantKeep)
+			}
+			if got.Keeps("sha256:111:CVE-2099-0001:openssl") || got.Keeps("sha256:4444:CVE-2099-0009:zlib") {
+				t.Fatalf("Keeps matched a scanned image's finding or a digest that only shares a prefix")
+			}
+		})
+	}
+}
+
 func TestEvaluateSlowMalformedImageEntriesWithholdCoverageAndNeverFormSubjects(t *testing.T) {
 	tests := []struct {
 		name  string

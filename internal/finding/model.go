@@ -103,9 +103,10 @@ func (o Observation) Validate() error {
 
 // Coverage says a host/check was fully evaluated, so its open findings the
 // batch did not observe can resolve. KeepPrefixes exempts findings whose
-// subject starts with one of them plus ":" -- for image_cve, the digests of
-// images that could not be scanned this sweep, whose earlier findings are
-// neither confirmed nor refuted.
+// subject is one of them or starts with it plus ":" -- for image_cve, the
+// digests of images that could not be scanned this sweep, whose earlier
+// findings (per image, or per CVE before 2026-10-13) are neither confirmed
+// nor refuted.
 type Coverage struct {
 	HostID       uuid.UUID
 	Check        string
@@ -115,7 +116,7 @@ type Coverage struct {
 // Keeps reports whether a finding subject is exempt from resolution.
 func (c Coverage) Keeps(subject string) bool {
 	for _, prefix := range c.KeepPrefixes {
-		if strings.HasPrefix(subject, prefix+":") {
+		if subject == prefix || strings.HasPrefix(subject, prefix+":") {
 			return true
 		}
 	}

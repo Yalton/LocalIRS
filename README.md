@@ -485,8 +485,11 @@ temporary `localirs_output` path with mode `0600`, and the wrapper exits
 non-zero when no document was produced. The slow source timeout is 1,800
 seconds. `image_stale` and `image_cve` clamp every single Skopeo or Trivy
 operation to 300 seconds; one timed-out image becomes `unavailable` evidence
-for that image and does not abort the rest of the sweep. An image with more
-than 2,000 vulnerabilities keeps its 2,000 most severe, marked `capped` with
+for that image and does not abort the rest of the sweep. image_cve reports
+only critical and high CVEs that have a fixed version, skips kernel packages
+(the container runs the host's kernel), and the rule writes one finding per
+image (subject = digest) listing its CVEs. An image with more
+than 2,000 such vulnerabilities keeps its 2,000 most severe, marked `capped` with
 the full `total`, instead of making the host unavailable. A locally built
 image (no repo digest) cannot be scanned from the registry; image_inventory
 lists it in `local_only` with its size, and image_cve exports it from the

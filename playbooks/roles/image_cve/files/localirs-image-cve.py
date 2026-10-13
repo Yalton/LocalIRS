@@ -29,6 +29,11 @@ SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
 # medium, low and unknown long tail of base-image packages was most of the
 # volume and none of the signal.
 REPORTED_SEVERITIES = frozenset({"critical", "high"})
+# Kernel packages in an image are build headers; a container runs on its
+# host's kernel, so their CVEs are the host's (security_updates), not the
+# image's.
+KERNEL_PACKAGE_PREFIXES = ("linux-headers", "linux-image", "linux-modules", "linux-kbuild")
+KERNEL_PACKAGES = frozenset({"linux-libc-dev", "kernel-headers", "kernel-devel"})
 TIMEOUT_KILL_GRACE_SECONDS = 0.2
 
 # Locally built images (no registry digest) are exported from their host with
@@ -74,6 +79,10 @@ def repository_from_reference(reference: str) -> str:
     return without_digest
 
 
+def is_kernel_package(package: str) -> bool:
+    return package in KERNEL_PACKAGES or package.startswith(KERNEL_PACKAGE_PREFIXES)
+
+
 def normalize_vulnerabilities(payload: dict[str, object]) -> tuple[list[dict[str, str]], str | None]:
     results = payload.get("Results", [])
     if not isinstance(results, list):
@@ -97,6 +106,11 @@ def normalize_vulnerabilities(payload: dict[str, object]) -> tuple[list[dict[str
                 continue
             vuln_id = str(vuln.get("VulnerabilityID", "") or "").strip()
             package = str(vuln.get("PkgName", "") or "").strip()
+            fixed_version = str(vuln.get("FixedVersion", "") or "").strip()
+            # Only what the operator can fix by updating the image is reported:
+            # a CVE with no fixed version has no action yet.
+            if not fixed_version or is_kernel_package(package):
+                continue
             key = (vuln_id, package)
             if key in seen:
                 continue
@@ -106,7 +120,7 @@ def normalize_vulnerabilities(payload: dict[str, object]) -> tuple[list[dict[str
                     "id": vuln_id,
                     "package": package,
                     "severity": severity,
-                    "fixed_version": str(vuln.get("FixedVersion", "") or "").strip(),
+                    "fixed_version": fixed_version,
                 }
             )
 

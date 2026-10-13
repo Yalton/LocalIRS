@@ -181,6 +181,14 @@ entries = [
     # toward the total.
     {"VulnerabilityID": f"CVE-2098-{idx:04d}", "PkgName": f"low-{idx}", "Severity": severity, "FixedVersion": "1.0.0"}
     for idx, severity in enumerate(["LOW", "MEDIUM", "UNKNOWN", ""])
+] + [
+    # No fixed version, or a kernel package (the container runs on the
+    # host's kernel): never reported either.
+    {"VulnerabilityID": "CVE-2097-0001", "PkgName": "nofix", "Severity": "CRITICAL", "FixedVersion": ""},
+    {"VulnerabilityID": "CVE-2097-0002", "PkgName": "nofix-null", "Severity": "HIGH"},
+    {"VulnerabilityID": "CVE-2097-0003", "PkgName": "linux-libc-dev", "Severity": "CRITICAL", "FixedVersion": "6.1.1"},
+    {"VulnerabilityID": "CVE-2097-0004", "PkgName": "linux-headers-6.1.0-13-amd64", "Severity": "HIGH", "FixedVersion": "6.1.1"},
+    {"VulnerabilityID": "CVE-2097-0005", "PkgName": "kernel-headers", "Severity": "HIGH", "FixedVersion": "6.1.1"},
 ]
 print(json.dumps({"Results": [{"Vulnerabilities": entries}]}))
 PY

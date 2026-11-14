@@ -49,7 +49,7 @@ func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Recor
 		return err
 	}
 	observations, observed := uniqueObservations(record.Evaluation.Observations)
-	if err := applyObservations(ctx, tx, record.DatasetID, observations, suppressions, eventAt); err != nil {
+	if err := applyObservations(ctx, tx, record.RunID, observations, suppressions, eventAt); err != nil {
 		return err
 	}
 
@@ -60,7 +60,7 @@ func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Recor
 		}
 		return coverage[i].Check < coverage[j].Check
 	})
-	if err := resolveCovered(ctx, tx, coverage, observed, record.DatasetID, eventAt); err != nil {
+	if err := resolveCovered(ctx, tx, coverage, observed, record.RunID, eventAt); err != nil {
 		return err
 	}
 
@@ -75,7 +75,7 @@ func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Recor
 			return fmt.Errorf("persist container state %s/%s: %w", state.HostID, state.Subject, err)
 		}
 	}
-	return replaceContainerInventories(ctx, tx, record.Evaluation.Inventories, record.DatasetID, eventAt)
+	return replaceContainerInventories(ctx, tx, record.Evaluation.Inventories, record.RunID, eventAt)
 }
 
 func validateBatch(batch finding.Batch) error {
@@ -232,17 +232,17 @@ func (e *findingEventRows) add(findingID, eventType, fromStatus, toStatus, note 
 	e.notes = append(e.notes, note)
 }
 
-func (e *findingEventRows) insert(ctx context.Context, tx pgx.Tx, occurredAt time.Time, datasetID uuid.UUID) error {
+func (e *findingEventRows) insert(ctx context.Context, tx pgx.Tx, occurredAt time.Time, runID uuid.UUID) error {
 	if len(e.findingIDs) == 0 {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO finding_events (finding_id, event_type, from_status, to_status, occurred_at, dataset_id, note)
+		INSERT INTO finding_events (finding_id, event_type, from_status, to_status, occurred_at, run_id, note)
 		SELECT e.finding_id, NULLIF(e.event_type, ''), NULLIF(e.from_status, ''), NULLIF(e.to_status, ''), $1, $2, NULLIF(e.note, '')
 		FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
 		     WITH ORDINALITY AS e(finding_id, event_type, from_status, to_status, note, ord)
 		ORDER BY e.ord
-	`, occurredAt, datasetID, e.findingIDs, e.eventTypes, e.fromStatuses, e.toStatuses, e.notes); err != nil {
+	`, occurredAt, runID, e.findingIDs, e.eventTypes, e.fromStatuses, e.toStatuses, e.notes); err != nil {
 		return fmt.Errorf("record %d finding events: %w", len(e.findingIDs), err)
 	}
 	return nil
@@ -339,7 +339,7 @@ func timestamptz(value *time.Time) pgtype.Timestamptz {
 // applyObservations applies every observed finding's lifecycle transition.
 // The per-finding decisions are the same as the original per-observation
 // path; only the reads and writes are batched.
-func applyObservations(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID, observations []keyedObservation, suppressions []finding.Suppression, eventAt time.Time) error {
+func applyObservations(ctx context.Context, tx pgx.Tx, runID uuid.UUID, observations []keyedObservation, suppressions []finding.Suppression, eventAt time.Time) error {
 	if len(observations) == 0 {
 		return nil
 	}
@@ -488,13 +488,13 @@ func applyObservations(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID, obse
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO findings (
 				finding_id, host_id, check_name, subject, severity, lifecycle_status,
-				disposition, first_seen, last_seen, evidence, dataset_id, suppress_until
+				disposition, first_seen, last_seen, evidence, run_id, suppress_until
 			)
 			SELECT n.finding_id, n.host_id, n.check_name, n.subject, n.severity, n.lifecycle_status,
 			       n.disposition, $1, $1, n.evidence::jsonb, $2, n.suppress_until
 			FROM unnest($3::text[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::timestamptz[])
 			     AS n(finding_id, host_id, check_name, subject, severity, lifecycle_status, disposition, evidence, suppress_until)
-		`, eventAt, datasetID, insert.ids, insert.hostIDs, insert.checks, insert.subjects, insert.severities,
+		`, eventAt, runID, insert.ids, insert.hostIDs, insert.checks, insert.subjects, insert.severities,
 			insert.lifecycles, insert.dispositions, insert.evidence, insert.suppressUntil); err != nil {
 			return fmt.Errorf("insert %d findings: %w", len(insert.ids), err)
 		}
@@ -503,24 +503,24 @@ func applyObservations(ctx context.Context, tx pgx.Tx, datasetID uuid.UUID, obse
 		if _, err := tx.Exec(ctx, `
 			UPDATE findings AS f
 			SET lifecycle_status = u.lifecycle_status, disposition = u.disposition, last_seen = $1,
-				resolved_at = u.resolved_at, evidence = u.evidence::jsonb, dataset_id = $2,
+				resolved_at = u.resolved_at, evidence = u.evidence::jsonb, dataset_id = NULL, run_id = $2,
 				ack_note = u.ack_note, suppress_until = u.suppress_until, severity = u.severity
 			FROM unnest($3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::text[], $8::text[], $9::timestamptz[], $10::text[])
 			     AS u(finding_id, lifecycle_status, disposition, resolved_at, evidence, ack_note, suppress_until, severity)
 			WHERE f.finding_id = u.finding_id
-		`, eventAt, datasetID, update.ids, update.lifecycles, update.dispositions, update.resolvedAt,
+		`, eventAt, runID, update.ids, update.lifecycles, update.dispositions, update.resolvedAt,
 			update.evidence, update.ackNotes, update.suppressUntil, update.severities); err != nil {
 			return fmt.Errorf("update %d findings: %w", len(update.ids), err)
 		}
 	}
-	return events.insert(ctx, tx, eventAt, datasetID)
+	return events.insert(ctx, tx, eventAt, runID)
 }
 
-func insertFindingEvent(ctx context.Context, tx pgx.Tx, findingID, eventType, fromStatus, toStatus string, occurredAt time.Time, datasetID uuid.UUID, note string) error {
+func insertFindingEvent(ctx context.Context, tx pgx.Tx, findingID, eventType, fromStatus, toStatus string, occurredAt time.Time, runID uuid.UUID, note string) error {
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO finding_events (finding_id, event_type, from_status, to_status, occurred_at, dataset_id, note)
+		INSERT INTO finding_events (finding_id, event_type, from_status, to_status, occurred_at, run_id, note)
 		VALUES ($1, NULLIF($2, ''), NULLIF($3, ''), NULLIF($4, ''), $5, $6, NULLIF($7, ''))
-	`, findingID, eventType, fromStatus, toStatus, occurredAt, datasetID, note); err != nil {
+	`, findingID, eventType, fromStatus, toStatus, occurredAt, runID, note); err != nil {
 		return fmt.Errorf("record finding event %s/%s: %w", findingID, eventType, err)
 	}
 	return nil
@@ -530,7 +530,7 @@ func insertFindingEvent(ctx context.Context, tx pgx.Tx, findingID, eventType, fr
 // host/check that this batch did not observe and the coverage does not keep. Coverage arrives sorted by
 // (host, check), and the resolved events are written in that order and then
 // by finding_id.
-func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage, observed map[string]struct{}, datasetID uuid.UUID, eventAt time.Time) error {
+func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage, observed map[string]struct{}, runID uuid.UUID, eventAt time.Time) error {
 	if len(coverage) == 0 {
 		return nil
 	}
@@ -581,7 +581,7 @@ func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage,
 	`, resolved, eventAt); err != nil {
 		return fmt.Errorf("resolve %d findings: %w", len(resolved), err)
 	}
-	return events.insert(ctx, tx, eventAt, datasetID)
+	return events.insert(ctx, tx, eventAt, runID)
 }
 
 func matchingSuppression(items []finding.Suppression, hostName, checkName, subject string) *finding.Suppression {
@@ -680,7 +680,7 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 		           WHERE e.finding_id = f.finding_id AND e.event_type IN ('new', 'reopened', 'severity_changed')
 		           ORDER BY e.id DESC LIMIT 1
 		       ), 0) ELSE 0 END, f.last_seen,
-		       f.resolved_at, f.evidence, f.dataset_id, f.ack_note, f.suppress_until
+		       f.resolved_at, f.evidence, COALESCE(f.dataset_id, f.run_id), f.ack_note, f.suppress_until
 		FROM findings f
 		JOIN hosts h ON h.id = f.host_id
 		WHERE ($1 = '' OR h.name = $1)

@@ -1,12 +1,12 @@
 #!/bin/sh
-# What Paimon's shell connector executes. Paimon stores this script's stdout
-# byte-for-byte as the dataset, so stdout must be the sweep document and
-# nothing else -- ansible-playbook's own progress output goes to stderr
-# (">&2" below), never mixed into the payload.
+# What LocalIRS's sweep scheduler executes. LocalIRS parses this script's
+# stdout as the sweep document, so stdout must be the document and nothing
+# else -- ansible-playbook's own progress output goes to stderr (">&2"
+# below), never mixed into the payload.
 #
-# Exiting non-zero when the document was not produced is deliberate: Paimon
-# records a failed run with the error, and LocalIRS's staleness check sees no
-# new dataset. A wrapper that emitted an empty or partial document instead
+# Exiting non-zero when the document was not produced is deliberate: LocalIRS
+# records a failed run with the end of stderr, and its staleness check sees
+# no new sweep. A wrapper that emitted an empty or partial document instead
 # would report a broken sweep as a healthy one.
 #
 # Syntax-check this file's target playbooks on ansibleBox, not here -- Ansible
@@ -115,13 +115,13 @@ fi
 
 set -- "$@" "$playbook_dir/${sweep}_sweep.yml"
 
-# Bound the playbook below Paimon's own source timeout (240s fast, 1800s
-# slow) so a stalled host fails this sweep cleanly. timeout(1) runs the
-# playbook in its own process group and kills that whole group: ansible's
-# forks and ssh clients included. Paimon cannot do this itself, because it
-# runs as a different user and may only signal sudo; a playbook left running
-# keeps the shared SSH ControlMaster connection busy and stalls every later
-# sweep.
+# Bound the playbook below the caller's own timeout (LocalIRS's defaults are
+# 240s fast, 1800s slow) so a stalled host fails this sweep cleanly.
+# timeout(1) runs the playbook in its own process group and kills that whole
+# group: ansible's forks and ssh clients included. A caller that reaches this
+# script through sudo cannot do that itself, because it may only signal sudo;
+# a playbook left running keeps the shared SSH ControlMaster connection busy
+# and stalls every later sweep.
 case "$sweep" in
     fast) default_timeout=220 ;;
     slow) default_timeout=1740 ;;
@@ -134,12 +134,24 @@ case "$sweep_timeout" in
         ;;
 esac
 
-# The playbook runs as a background job so that a SIGTERM relayed by sudo
-# (Paimon's timeout firing first) interrupts wait and is passed on to
-# timeout(1), which signals the playbook's process group.
+# The playbook runs as a background job so that a SIGTERM from the caller
+# (its timeout firing first, or the service stopping) interrupts wait and is
+# passed on to timeout(1), which signals the playbook's process group. The
+# caller cannot do that itself: timeout(1) puts the playbook in a group of
+# its own, which a signal sent to this script's group does not reach.
+#
+# The trap is set before the job starts. Set after it, a SIGTERM arriving
+# between the two lines would end this script and leave the playbook
+# running. A signal that arrives before the job's pid is known is remembered
+# and passed on as soon as it is.
+playbook_pid=
+stop_requested=
+trap 'stop_requested=1; if [ -n "$playbook_pid" ]; then kill -TERM "$playbook_pid" 2>/dev/null || true; fi' TERM INT HUP
 timeout --kill-after=10 "$sweep_timeout" ansible-playbook "$@" >&2 &
 playbook_pid=$!
-trap 'kill -TERM "$playbook_pid" 2>/dev/null || true' TERM INT HUP
+if [ -n "$stop_requested" ]; then
+    kill -TERM "$playbook_pid" 2>/dev/null || true
+fi
 playbook_status=0
 wait "$playbook_pid" || playbook_status=$?
 if [ "$playbook_status" -gt 128 ] && kill -0 "$playbook_pid" 2>/dev/null; then

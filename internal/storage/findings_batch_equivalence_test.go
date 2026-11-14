@@ -47,7 +47,6 @@ func TestBatchedFindingWritesMatchTheSequentialPath(t *testing.T) {
 	const subjects = 12
 
 	rng := rand.New(rand.NewSource(20261006))
-	sourceID := uuid.New()
 	base := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
 	// Suppression rules use disjoint subject patterns: rule IDs are random
 	// per store, and loadActiveSuppressions picks the first match by ID.
@@ -86,7 +85,7 @@ func TestBatchedFindingWritesMatchTheSequentialPath(t *testing.T) {
 		for _, store := range stores {
 			collectedAt := at
 			record := sweep.Record{
-				ID: recordID, SourceID: sourceID, Sweep: "slow", DatasetID: datasetID,
+				ID: recordID, Sweep: "slow", RunID: datasetID,
 				ReceivedAt: at, CollectedAt: &collectedAt, HostCount: len(hosts), Outcome: sweep.OutcomeOK,
 				Evaluation: batch,
 			}
@@ -213,7 +212,7 @@ func snapshotFindingState(t *testing.T, ctx context.Context, pool *pgxpool.Pool)
 	// different findings' 'resolved' events within one covered host/check was
 	// never defined (the sequential path read candidates without ORDER BY).
 	rows, err = pool.Query(ctx, `
-		SELECT event_type, json_build_array(finding_id, event_type, from_status, to_status, occurred_at, dataset_id, note)::text
+		SELECT event_type, json_build_array(finding_id, event_type, from_status, to_status, occurred_at, run_id, note)::text
 		FROM finding_events ORDER BY finding_id, id
 	`)
 	if err != nil {

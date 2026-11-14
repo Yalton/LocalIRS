@@ -11,23 +11,7 @@ import (
 
 	"localirs/internal/finding"
 	"localirs/internal/host"
-	"localirs/internal/paimon"
 )
-
-type fakeFetcher struct {
-	raw      []byte
-	err      error
-	metadata paimon.DatasetMetadata
-	metaErr  error
-}
-
-func (f fakeFetcher) DatasetRaw(context.Context, uuid.UUID) ([]byte, error) {
-	return f.raw, f.err
-}
-
-func (f fakeFetcher) DatasetMetadata(context.Context, uuid.UUID) (paimon.DatasetMetadata, error) {
-	return f.metadata, f.metaErr
-}
 
 type fakeHosts struct {
 	byName map[string]host.Host
@@ -106,18 +90,29 @@ const fastPayload = `{
   }
 }`
 
-func newTestServiceWithFetcher(fetcher fakeFetcher, hosts fakeHosts, repo *fakeSweeps) *Service {
-	fixed := time.Date(2026, 8, 30, 9, 0, 0, 0, time.UTC)
-	return NewService(fetcher, hosts, repo, func() time.Time { return fixed }, uuid.New, nil)
+// testService feeds one fixed document to the service, so a test reads as
+// "ingest this payload" without building a Run each time.
+type testService struct {
+	*Service
+	raw []byte
 }
 
-func newTestService(raw string, fetchErr error, hosts fakeHosts, repo *fakeSweeps) *Service {
-	return newTestServiceWithFetcher(fakeFetcher{raw: []byte(raw), err: fetchErr}, hosts, repo)
+func (s testService) Ingest(ctx context.Context, runID uuid.UUID) (Record, error) {
+	return s.Service.Ingest(ctx, Run{ID: runID, Raw: s.raw})
+}
+
+var fixedIngestAt = time.Date(2026, 8, 30, 9, 0, 0, 0, time.UTC)
+
+func newTestService(raw string, hosts fakeHosts, repo *fakeSweeps) testService {
+	return testService{
+		Service: NewService(hosts, repo, func() time.Time { return fixedIngestAt }, uuid.New, nil),
+		raw:     []byte(raw),
+	}
 }
 
 func TestIngestRecordsEveryKnownHost(t *testing.T) {
 	repo := &fakeSweeps{}
-	service := newTestService(fastPayload, nil, registry("serviceStore", "botbox"), repo)
+	service := newTestService(fastPayload, registry("serviceStore", "botbox"), repo)
 
 	record, err := service.Ingest(context.Background(), uuid.New())
 	if err != nil {
@@ -145,7 +140,7 @@ func TestIngestRecordsEveryKnownHost(t *testing.T) {
 func TestIngestCarriesAnEvaluationBatchIntoPersistence(t *testing.T) {
 	repo := &fakeSweeps{}
 	evaluator := &fakeEvaluator{batch: finding.Batch{Coverage: []finding.Coverage{{HostID: uuid.New(), Check: finding.CheckDiskPressure}}}}
-	service := newTestService(fastPayload, nil, registry("serviceStore", "botbox"), repo)
+	service := newTestService(fastPayload, registry("serviceStore", "botbox"), repo)
 	service.evaluator = evaluator
 
 	if _, err := service.Ingest(context.Background(), uuid.New()); err != nil {
@@ -169,7 +164,7 @@ func TestIngestPassesSweepNameToEvaluator(t *testing.T) {
     "serviceStore": {"reachable": true, "checks": {"systemd_failed": {"status": "ok"}}}
   }
 }`
-	service := newTestService(payload, nil, registry("serviceStore"), repo)
+	service := newTestService(payload, registry("serviceStore"), repo)
 	service.evaluator = evaluator
 
 	if _, err := service.Ingest(context.Background(), uuid.New()); err != nil {
@@ -186,7 +181,7 @@ func TestIngestPassesSweepNameToEvaluator(t *testing.T) {
 func TestIngestDoesNotEvaluateAnInvalidPayload(t *testing.T) {
 	repo := &fakeSweeps{}
 	evaluator := &fakeEvaluator{}
-	service := newTestService("{not json", nil, registry("serviceStore"), repo)
+	service := newTestService("{not json", registry("serviceStore"), repo)
 	service.evaluator = evaluator
 
 	if _, err := service.Ingest(context.Background(), uuid.New()); !errors.Is(err, ErrInvalidPayload) {
@@ -203,7 +198,7 @@ func TestIngestDoesNotEvaluateAnInvalidPayload(t *testing.T) {
 func TestIngestReportsInventoryDriftWithoutDiscardingTheSweep(t *testing.T) {
 	repo := &fakeSweeps{}
 	// serviceStore is known; botbox is in the payload but not the registry.
-	service := newTestService(fastPayload, nil, registry("serviceStore"), repo)
+	service := newTestService(fastPayload, registry("serviceStore"), repo)
 
 	record, err := service.Ingest(context.Background(), uuid.New())
 	if err != nil {
@@ -235,7 +230,7 @@ func TestIngestReportsAnEnabledRegistryHostAbsentFromTheSweep(t *testing.T) {
 	// Both payload hosts are registered, but "ghostHost" is an enabled
 	// registry host the payload never mentions.
 	hosts := registry("serviceStore", "botbox", "ghostHost")
-	service := newTestService(fastPayload, nil, hosts, repo)
+	service := newTestService(fastPayload, hosts, repo)
 
 	record, err := service.Ingest(context.Background(), uuid.New())
 	if err != nil {
@@ -263,7 +258,7 @@ func TestIngestReportsBothDirectionsOfDriftAtOnce(t *testing.T) {
 	// serviceStore is known; botbox is unknown to the registry; ghostHost is
 	// an enabled registry host the payload never mentions.
 	hosts := registry("serviceStore", "ghostHost")
-	service := newTestService(fastPayload, nil, hosts, repo)
+	service := newTestService(fastPayload, hosts, repo)
 
 	record, err := service.Ingest(context.Background(), uuid.New())
 	if err != nil {
@@ -287,7 +282,7 @@ func TestIngestIgnoresADisabledRegistryHostAbsentFromTheSweep(t *testing.T) {
 	repo := &fakeSweeps{}
 	hosts := registry("serviceStore", "botbox")
 	hosts.byName["retiredHost"] = host.Host{ID: uuid.New(), Name: "retiredHost", Kind: "guest", Enabled: false}
-	service := newTestService(fastPayload, nil, hosts, repo)
+	service := newTestService(fastPayload, hosts, repo)
 
 	record, err := service.Ingest(context.Background(), uuid.New())
 	if err != nil {
@@ -300,7 +295,7 @@ func TestIngestIgnoresADisabledRegistryHostAbsentFromTheSweep(t *testing.T) {
 
 func TestIngestRecordsAnUnparseablePayloadAsInvalid(t *testing.T) {
 	repo := &fakeSweeps{}
-	service := newTestService("{not json", nil, registry("serviceStore"), repo)
+	service := newTestService("{not json", registry("serviceStore"), repo)
 
 	record, err := service.Ingest(context.Background(), uuid.New())
 	if !errors.Is(err, ErrInvalidPayload) {
@@ -322,146 +317,88 @@ func TestIngestRecordsAnUnparseablePayloadAsInvalid(t *testing.T) {
 	}
 }
 
-func TestIngestRecordsNothingWhenTheFetchFails(t *testing.T) {
-	repo := &fakeSweeps{}
-	service := newTestService("", errors.New("paimon unreachable"), registry("serviceStore"), repo)
-
-	if _, err := service.Ingest(context.Background(), uuid.New()); err == nil {
-		t.Fatalf("expected the fetch error to surface")
-	}
-	// Nothing is known -- not even that the sweep was malformed -- so nothing
-	// may be asserted about it in the database.
-	if len(repo.records) != 0 {
-		t.Fatalf("a failed fetch must record no sweep, got %d", len(repo.records))
-	}
-}
-
 func TestIngestSurfacesAPersistenceFailure(t *testing.T) {
 	repo := &fakeSweeps{err: errors.New("database down")}
-	service := newTestService(fastPayload, nil, registry("serviceStore", "botbox"), repo)
+	service := newTestService(fastPayload, registry("serviceStore", "botbox"), repo)
 
 	if _, err := service.Ingest(context.Background(), uuid.New()); err == nil {
 		t.Fatalf("a failed write must surface, or the caller reports success for a sweep it did not store")
 	}
 }
 
-// TestIngestUsesDatasetMetadataReceivedAtAsCollectedAt proves the success
-// path: CollectedAt comes from Paimon's own DatasetMetadata, not from the
-// ingest-time clock, so a redelivery long after the fleet was actually
-// swept still reports the real collection time.
-func TestIngestUsesDatasetMetadataReceivedAtAsCollectedAt(t *testing.T) {
+// TestIngestRecordsTheRunIDAndWhenTheCommandFinished proves a record is tied
+// to the local run that produced it and keeps the run's own finish time as
+// CollectedAt, separate from the ingest clock.
+func TestIngestRecordsTheRunIDAndWhenTheCommandFinished(t *testing.T) {
 	repo := &fakeSweeps{}
-	collectedAt := time.Date(2026, 8, 30, 8, 30, 0, 0, time.UTC) // 30 minutes before the fixed ingest clock
-	fetcher := fakeFetcher{
-		raw:      []byte(fastPayload),
-		metadata: paimon.DatasetMetadata{ReceivedAt: collectedAt},
+	evaluator := &fakeEvaluator{}
+	service := newTestService(fastPayload, registry("serviceStore", "botbox"), repo)
+	service.evaluator = evaluator
+	runID := uuid.New()
+	finishedAt := fixedIngestAt.Add(-30 * time.Second)
+
+	record, err := service.Service.Ingest(context.Background(), Run{ID: runID, CollectedAt: finishedAt, Raw: service.raw, ExpectSweep: "fast"})
+	if err != nil {
+		t.Fatalf("ingest: %v", err)
 	}
-	service := newTestServiceWithFetcher(fetcher, registry("serviceStore", "botbox"), repo)
+	if record.RunID != runID || repo.records[0].RunID != runID {
+		t.Fatalf("RunID = %v, want %v", record.RunID, runID)
+	}
+	if evaluator.input.RunID != runID {
+		t.Fatalf("evaluator RunID = %v, want %v", evaluator.input.RunID, runID)
+	}
+	if record.CollectedAt == nil || !record.CollectedAt.Equal(finishedAt) {
+		t.Fatalf("CollectedAt = %v, want %v", record.CollectedAt, finishedAt)
+	}
+	if !evaluator.input.CollectedAt.Equal(finishedAt) {
+		t.Fatalf("evaluator CollectedAt = %v, want %v", evaluator.input.CollectedAt, finishedAt)
+	}
+	if !record.ReceivedAt.Equal(fixedIngestAt) {
+		t.Fatalf("ReceivedAt = %v, want the ingest clock %v", record.ReceivedAt, fixedIngestAt)
+	}
+}
+
+func TestIngestFallsBackToIngestTimeWhenTheRunHasNoFinishTime(t *testing.T) {
+	repo := &fakeSweeps{}
+	service := newTestService(fastPayload, registry("serviceStore", "botbox"), repo)
 
 	record, err := service.Ingest(context.Background(), uuid.New())
 	if err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
-	if record.CollectedAt == nil || !record.CollectedAt.Equal(collectedAt) {
-		t.Fatalf("CollectedAt = %v, want %v", record.CollectedAt, collectedAt)
-	}
-	if record.CollectedAt.Equal(record.ReceivedAt) {
-		t.Fatalf("CollectedAt must come from Paimon's metadata, not the ingest clock")
-	}
-}
-
-// TestIngestFallsBackToIngestTimeWhenMetadataFetchFails proves the fallback
-// path: a metadata fetch failure must not fail ingestion (the payload
-// itself was fetched successfully and is real data), and CollectedAt must
-// fall back to the ingest time rather than being left silently blank.
-func TestIngestFallsBackToIngestTimeWhenMetadataFetchFails(t *testing.T) {
-	repo := &fakeSweeps{}
-	fetcher := fakeFetcher{
-		raw:     []byte(fastPayload),
-		metaErr: errors.New("paimon unreachable"),
-	}
-	service := newTestServiceWithFetcher(fetcher, registry("serviceStore", "botbox"), repo)
-
-	record, err := service.Ingest(context.Background(), uuid.New())
-	if err != nil {
-		t.Fatalf("a metadata fetch failure must not fail ingestion: %v", err)
-	}
-	if record.Outcome != OutcomeOK {
-		t.Fatalf("outcome = %q, want %q -- the payload itself is fine", record.Outcome, OutcomeOK)
-	}
-	if record.CollectedAt == nil {
-		t.Fatalf("CollectedAt must fall back to the ingest time, not be left nil")
-	}
-	if !record.CollectedAt.Equal(record.ReceivedAt) {
+	if record.CollectedAt == nil || !record.CollectedAt.Equal(record.ReceivedAt) {
 		t.Fatalf("CollectedAt = %v, want it to fall back to ReceivedAt = %v", record.CollectedAt, record.ReceivedAt)
 	}
-	if len(repo.records) != 1 {
-		t.Fatalf("the sweep must still be recorded, got %d rows", len(repo.records))
+}
+
+// TestIngestRejectsADocumentForAnotherSweep covers a miswired command: the
+// slow sweep's schedule must not refresh the fast sweep's findings.
+func TestIngestRejectsADocumentForAnotherSweep(t *testing.T) {
+	repo := &fakeSweeps{}
+	evaluator := &fakeEvaluator{}
+	service := newTestService(fastPayload, registry("serviceStore", "botbox"), repo)
+	service.evaluator = evaluator
+
+	record, err := service.Service.Ingest(context.Background(), Run{ID: uuid.New(), Raw: service.raw, ExpectSweep: "slow"})
+	if !errors.Is(err, ErrInvalidPayload) {
+		t.Fatalf("expected ErrInvalidPayload, got %v", err)
+	}
+	if record.Outcome != OutcomeInvalid || record.Sweep != "unknown" || !strings.Contains(record.Error, `"fast"`) {
+		t.Fatalf("record = %#v, want an invalid sweep naming the document's sweep", record)
+	}
+	if evaluator.calls != 0 || len(repo.records) != 1 {
+		t.Fatalf("evaluator calls = %d, records = %d; want 0 and 1", evaluator.calls, len(repo.records))
 	}
 }
 
-func TestIngestUsesTheConfiguredSourceWhenMetadataFetchFails(t *testing.T) {
+func TestIngestRefusesANilRunID(t *testing.T) {
 	repo := &fakeSweeps{}
-	service := newTestServiceWithFetcher(fakeFetcher{
-		raw:     []byte(fastPayload),
-		metaErr: errors.New("paimon metadata temporarily unavailable"),
-	}, registry("serviceStore", "botbox"), repo)
-	sourceID := uuid.New()
-	service.SetSourceID(sourceID)
+	service := newTestService(fastPayload, registry("serviceStore", "botbox"), repo)
 
-	record, err := service.Ingest(context.Background(), uuid.New())
-	if err != nil {
-		t.Fatalf("ingest: %v", err)
+	if _, err := service.Ingest(context.Background(), uuid.Nil); err == nil {
+		t.Fatalf("a run with no ID must be refused: nothing could cite it")
 	}
-	if record.SourceID != sourceID {
-		t.Fatalf("source ID = %v, want configured source %v", record.SourceID, sourceID)
-	}
-}
-
-func TestIngestWithReceivedAtUsesTheListingTimestampWhenMetadataFetchFails(t *testing.T) {
-	repo := &fakeSweeps{}
-	fixedIngestAt := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
-	listedAt := fixedIngestAt.Add(-45 * time.Minute)
-	service := NewService(fakeFetcher{
-		raw:     []byte(fastPayload),
-		metaErr: errors.New("metadata endpoint unavailable"),
-	}, registry("serviceStore", "botbox"), repo, func() time.Time { return fixedIngestAt }, uuid.New, nil)
-	service.SetSourceID(uuid.New())
-
-	record, err := service.IngestWithReceivedAt(context.Background(), uuid.New(), listedAt)
-	if err != nil {
-		t.Fatalf("ingest: %v", err)
-	}
-	if record.CollectedAt == nil || !record.CollectedAt.Equal(listedAt) {
-		t.Fatalf("CollectedAt = %v, want listing timestamp %v", record.CollectedAt, listedAt)
-	}
-}
-
-func TestIngestWithSourceUsesTheSourceHintAndListingTimestampWhenMetadataFetchFails(t *testing.T) {
-	repo := &fakeSweeps{}
-	fixedIngestAt := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
-	listedAt := fixedIngestAt.Add(-45 * time.Minute)
-	sourceHint := uuid.New()
-	payload := `{
-  "schema": "localirs.sweep.v1",
-  "sweep": "slow",
-  "hosts": {
-    "serviceStore": {"reachable": true, "checks": {"systemd_failed": {"status": "ok"}}}
-  }
-}`
-	service := NewService(fakeFetcher{
-		raw:     []byte(payload),
-		metaErr: errors.New("metadata endpoint unavailable"),
-	}, registry("serviceStore"), repo, func() time.Time { return fixedIngestAt }, uuid.New, nil)
-
-	record, err := service.IngestWithSource(context.Background(), uuid.New(), sourceHint, listedAt)
-	if err != nil {
-		t.Fatalf("ingest: %v", err)
-	}
-	if record.SourceID != sourceHint {
-		t.Fatalf("SourceID = %v, want source hint %v", record.SourceID, sourceHint)
-	}
-	if record.CollectedAt == nil || !record.CollectedAt.Equal(listedAt) {
-		t.Fatalf("CollectedAt = %v, want listing timestamp %v", record.CollectedAt, listedAt)
+	if len(repo.records) != 0 {
+		t.Fatalf("nothing may be recorded for a run with no ID, got %d", len(repo.records))
 	}
 }

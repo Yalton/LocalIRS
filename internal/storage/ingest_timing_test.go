@@ -15,23 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"localirs/internal/host"
-	"localirs/internal/paimon"
 	"localirs/internal/rules"
 	"localirs/internal/storage"
 	"localirs/internal/sweep"
 )
-
-type fileFetcher struct {
-	raw        []byte
-	sourceID   uuid.UUID
-	receivedAt time.Time
-}
-
-func (f fileFetcher) DatasetRaw(context.Context, uuid.UUID) ([]byte, error) { return f.raw, nil }
-
-func (f fileFetcher) DatasetMetadata(_ context.Context, id uuid.UUID) (paimon.DatasetMetadata, error) {
-	return paimon.DatasetMetadata{ID: id, SourceID: f.sourceID, ReceivedAt: f.receivedAt}, nil
-}
 
 // TestIngestTimingOnARealPayload times the whole ingest of a real sweep
 // payload (rules evaluation plus persistence) through the batched write path
@@ -40,7 +27,7 @@ func (f fileFetcher) DatasetMetadata(_ context.Context, id uuid.UUID) (paimon.Da
 // finding is an update, the steady state of the nightly slow sweep). The two
 // schemas must end up with the same findings and events. It is a
 // measurement, so it only runs when LOCALIRS_INGEST_TIMING_PAYLOAD names a
-// payload file, e.g. a slow dataset downloaded from Paimon.
+// payload file, e.g. a captured slow sweep document.
 func TestIngestTimingOnARealPayload(t *testing.T) {
 	path := os.Getenv("LOCALIRS_INGEST_TIMING_PAYLOAD")
 	if path == "" {
@@ -84,16 +71,14 @@ func TestIngestTimingOnARealPayload(t *testing.T) {
 		}
 	}
 
-	sourceID := uuid.New()
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	for round, label := range []string{"empty schema (all inserts)", "second ingest (all updates)"} {
 		at := base.Add(time.Duration(round) * time.Minute)
-		datasetID := uuid.New()
+		runID := uuid.New()
 		for _, path := range paths {
-			fetcher := fileFetcher{raw: raw, sourceID: sourceID, receivedAt: at}
-			service := sweep.NewService(fetcher, path.store, path.store, func() time.Time { return at }, nil, nil).WithEvaluator(rules.NewService(path.store))
+			service := sweep.NewService(path.store, path.store, func() time.Time { return at }, nil, nil).WithEvaluator(rules.NewService(path.store))
 			start := time.Now()
-			record, err := service.Ingest(ctx, datasetID)
+			record, err := service.Ingest(ctx, sweep.Run{ID: runID, CollectedAt: at, Raw: raw})
 			took := time.Since(start)
 			if err != nil {
 				t.Fatalf("%s %s: ingest: %v", path.label, label, err)

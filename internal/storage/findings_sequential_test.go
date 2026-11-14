@@ -73,7 +73,7 @@ func (p *Postgres) applyBatchSequential(ctx context.Context, tx pgx.Tx, record s
 		return coverage[i].Check < coverage[j].Check
 	})
 	for _, item := range coverage {
-		if err := p.resolveCoveredSequential(ctx, tx, item, observed, record.DatasetID, eventAt); err != nil {
+		if err := p.resolveCoveredSequential(ctx, tx, item, observed, record.RunID, eventAt); err != nil {
 			return err
 		}
 	}
@@ -89,7 +89,7 @@ func (p *Postgres) applyBatchSequential(ctx context.Context, tx pgx.Tx, record s
 			return fmt.Errorf("persist container state %s/%s: %w", state.HostID, state.Subject, err)
 		}
 	}
-	return replaceContainerInventories(ctx, tx, record.Evaluation.Inventories, record.DatasetID, eventAt)
+	return replaceContainerInventories(ctx, tx, record.Evaluation.Inventories, record.RunID, eventAt)
 }
 
 func (p *Postgres) applyObservationSequential(ctx context.Context, tx pgx.Tx, record sweep.Record, observation finding.Observation, findingID string, suppressions []finding.Suppression, hostNames map[uuid.UUID]string, eventAt time.Time) error {
@@ -127,18 +127,18 @@ func (p *Postgres) applyObservationSequential(ctx context.Context, tx pgx.Tx, re
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO findings (
 				finding_id, host_id, check_name, subject, severity, lifecycle_status,
-				disposition, first_seen, last_seen, evidence, dataset_id, suppress_until
+				disposition, first_seen, last_seen, evidence, run_id, suppress_until
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11)
 		`, findingID, observation.HostID, observation.Check, observation.Subject, observation.Severity,
-			lifecycle, disposition, eventAt, observation.Evidence, record.DatasetID, matchedUntil); err != nil {
+			lifecycle, disposition, eventAt, observation.Evidence, record.RunID, matchedUntil); err != nil {
 			return fmt.Errorf("insert finding %s: %w", findingID, err)
 		}
-		if err := insertFindingEvent(ctx, tx, findingID, "new", "", string(lifecycle), eventAt, record.DatasetID, ""); err != nil {
+		if err := insertFindingEvent(ctx, tx, findingID, "new", "", string(lifecycle), eventAt, record.RunID, ""); err != nil {
 			return err
 		}
 		if matched != nil {
-			if err := insertFindingEvent(ctx, tx, findingID, "suppressed", "", string(lifecycle), eventAt, record.DatasetID, matched.Note); err != nil {
+			if err := insertFindingEvent(ctx, tx, findingID, "suppressed", "", string(lifecycle), eventAt, record.RunID, matched.Note); err != nil {
 				return err
 			}
 		}
@@ -213,29 +213,29 @@ func (p *Postgres) applyObservationSequential(ctx context.Context, tx pgx.Tx, re
 	if _, err := tx.Exec(ctx, `
 		UPDATE findings
 		SET lifecycle_status = $2, disposition = $3, last_seen = $4,
-			resolved_at = $5, evidence = $6, dataset_id = $7,
+			resolved_at = $5, evidence = $6, dataset_id = NULL, run_id = $7,
 			ack_note = $8, suppress_until = $9, severity = $10
 		WHERE finding_id = $1
-	`, findingID, newLifecycle, newDisposition, eventAt, resolvedAt, observation.Evidence, record.DatasetID, ackNote, newSuppressUntil, observation.Severity); err != nil {
+	`, findingID, newLifecycle, newDisposition, eventAt, resolvedAt, observation.Evidence, record.RunID, ackNote, newSuppressUntil, observation.Severity); err != nil {
 		return fmt.Errorf("update finding %s: %w", findingID, err)
 	}
 	if oldSeverity != observation.Severity {
-		if err := insertFindingEvent(ctx, tx, findingID, "severity_changed", string(newLifecycle), string(newLifecycle), eventAt, record.DatasetID, oldSeverity+" -> "+observation.Severity); err != nil {
+		if err := insertFindingEvent(ctx, tx, findingID, "severity_changed", string(newLifecycle), string(newLifecycle), eventAt, record.RunID, oldSeverity+" -> "+observation.Severity); err != nil {
 			return err
 		}
 	}
 	if eventType != "" {
-		if err := insertFindingEvent(ctx, tx, findingID, eventType, string(oldLifecycle), string(newLifecycle), eventAt, record.DatasetID, ""); err != nil {
+		if err := insertFindingEvent(ctx, tx, findingID, eventType, string(oldLifecycle), string(newLifecycle), eventAt, record.RunID, ""); err != nil {
 			return err
 		}
 	}
 	if matched != nil && newDisposition == finding.DispositionSuppressed && oldDisposition != finding.DispositionSuppressed {
-		if err := insertFindingEvent(ctx, tx, findingID, "suppressed", string(oldLifecycle), string(newLifecycle), eventAt, record.DatasetID, matched.Note); err != nil {
+		if err := insertFindingEvent(ctx, tx, findingID, "suppressed", string(oldLifecycle), string(newLifecycle), eventAt, record.RunID, matched.Note); err != nil {
 			return err
 		}
 	}
 	if flapping {
-		if err := insertFindingEvent(ctx, tx, findingID, "flapping", string(newLifecycle), string(newLifecycle), eventAt, record.DatasetID, "automatically suppressed after repeated reopenings"); err != nil {
+		if err := insertFindingEvent(ctx, tx, findingID, "flapping", string(newLifecycle), string(newLifecycle), eventAt, record.RunID, "automatically suppressed after repeated reopenings"); err != nil {
 			return err
 		}
 	}

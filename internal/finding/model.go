@@ -69,8 +69,9 @@ type CheckInput struct {
 }
 
 type Input struct {
-	Sweep       string
-	DatasetID   uuid.UUID
+	Sweep string
+	// RunID is the local sweep run the document came from.
+	RunID       uuid.UUID
 	CollectedAt time.Time
 	Hosts       []HostInput
 }
@@ -142,8 +143,11 @@ type Container struct {
 	ComposeProject    string
 	ComposeWorkingDir string
 	ComposeService    string
-	DatasetID         uuid.UUID
-	UpdatedAt         time.Time
+	// DatasetID is the id of the sweep document the row came from: the local
+	// sweep run id, or for a row written before LocalIRS ran its own sweeps,
+	// the id of the external dataset. The API reports it as "dataset_id".
+	DatasetID uuid.UUID
+	UpdatedAt time.Time
 }
 
 // ContainerInventory replaces one host's container list. The evaluator
@@ -188,9 +192,13 @@ type Finding struct {
 	LastSeen          time.Time
 	ResolvedAt        *time.Time
 	Evidence          json.RawMessage
-	DatasetID         uuid.UUID
-	AckNote           string
-	SuppressUntil     *time.Time
+	// DatasetID is the id of the sweep document that last wrote the finding:
+	// the local sweep run id, or for a finding last written before LocalIRS
+	// ran its own sweeps, the id of the external dataset. The API reports it
+	// as "dataset_id".
+	DatasetID     uuid.UUID
+	AckNote       string
+	SuppressUntil *time.Time
 }
 
 // EffectiveStatus projects the two internal state dimensions into the public

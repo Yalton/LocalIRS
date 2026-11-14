@@ -15,7 +15,6 @@ import (
 
 	"localirs/internal/finding"
 	"localirs/internal/host"
-	"localirs/internal/paimon"
 )
 
 const (
@@ -26,16 +25,15 @@ const (
 
 // Record is one ingested sweep as it will be persisted.
 type Record struct {
-	ID         uuid.UUID
-	SourceID   uuid.UUID
+	ID uuid.UUID
+	// RunID is the id of the local sweep run that produced this document. It
+	// is what findings, events and the container list cite as their origin.
+	RunID      uuid.UUID
 	Sweep      string
-	DatasetID  uuid.UUID
 	ReceivedAt time.Time
-	// CollectedAt is Paimon's own record of when it collected the dataset
-	// (its DatasetMetadata's ReceivedAt), not when LocalIRS ingested the
-	// webhook delivery -- those two can differ by however long a delivery
-	// spent retrying. Nil when the metadata fetch failed; callers must fall
-	// back to ReceivedAt in that case, which is exactly what
+	// CollectedAt is when the sweep command finished producing the document,
+	// as opposed to ReceivedAt, when it was ingested. Nil when the caller
+	// did not say; readers then fall back to ReceivedAt, which is what
 	// Postgres.LastReceivedAt's COALESCE does.
 	CollectedAt *time.Time
 	HostCount   int
@@ -43,15 +41,6 @@ type Record struct {
 	Error       string
 	Hosts       []HostRecord
 	Evaluation  finding.Batch
-}
-
-// Checkpoint identifies the newest dataset durably processed for a Paimon
-// source. It lives in the sweep package because both storage and the recovery
-// service use the same collection-time tuple to reason about ordering.
-type Checkpoint struct {
-	SourceID   uuid.UUID
-	DatasetID  uuid.UUID
-	ReceivedAt time.Time
 }
 
 // HostRecord is what one registry host reported in one sweep.
@@ -62,37 +51,43 @@ type HostRecord struct {
 	ChecksSHA256 string
 }
 
-// DatasetFetcher is the slice of the Paimon client this service needs.
-// *paimon.Client satisfies it directly.
-type DatasetFetcher interface {
-	DatasetRaw(ctx context.Context, id uuid.UUID) ([]byte, error)
-	// DatasetMetadata fetches a dataset's own metadata, notably its
-	// ReceivedAt -- see Record.CollectedAt for why Ingest needs it
-	// alongside the raw bytes.
-	DatasetMetadata(ctx context.Context, id uuid.UUID) (paimon.DatasetMetadata, error)
+// Run is one sweep command's output, handed to Ingest by the scheduler.
+type Run struct {
+	// ID identifies the run. Ingesting the same ID twice records it once.
+	ID uuid.UUID
+	// CollectedAt is when the command finished. Zero means "now".
+	CollectedAt time.Time
+	// Raw is the command's stdout: the sweep document.
+	Raw []byte
+	// ExpectSweep, when set, is the sweep the command was scheduled as. A
+	// document naming another sweep is recorded as invalid: it would
+	// otherwise refresh the wrong sweep's findings and staleness clock.
+	ExpectSweep string
 }
 
 type Repository interface {
-	// Record persists one sweep and its host rows. A dataset id already
-	// recorded is a no-op, not an error: Paimon's delivery is at-least-once,
-	// so the same notification legitimately arrives twice.
+	// Record persists one sweep and its host rows. A run id already recorded
+	// is a no-op, not an error.
 	Record(ctx context.Context, record Record) error
 	LastReceivedAt(ctx context.Context, sweepName string) (time.Time, bool, error)
 }
 
 type Service struct {
-	fetcher   DatasetFetcher
 	hosts     host.Repository
 	repo      Repository
 	now       func() time.Time
 	newID     func() uuid.UUID
 	logger    *slog.Logger
 	evaluator finding.Evaluator
-	sourceMu  stdsync.RWMutex
-	sourceID  uuid.UUID
+
+	// mu serializes ingests. The fast and the slow sweep run on their own
+	// schedules and can finish at the same moment; letting their ingests
+	// interleave would apply finding lifecycle transitions in an order that
+	// depends on timing rather than on which document was collected first.
+	mu stdsync.Mutex
 }
 
-func NewService(fetcher DatasetFetcher, hosts host.Repository, repo Repository, now func() time.Time, newID func() uuid.UUID, logger *slog.Logger) *Service {
+func NewService(hosts host.Repository, repo Repository, now func() time.Time, newID func() uuid.UUID, logger *slog.Logger) *Service {
 	if now == nil {
 		now = time.Now
 	}
@@ -102,7 +97,7 @@ func NewService(fetcher DatasetFetcher, hosts host.Repository, repo Repository, 
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{fetcher: fetcher, hosts: hosts, repo: repo, now: now, newID: newID, logger: logger}
+	return &Service{hosts: hosts, repo: repo, now: now, newID: newID, logger: logger}
 }
 
 // WithEvaluator attaches the rule pack without changing the constructor
@@ -113,31 +108,11 @@ func (s *Service) WithEvaluator(evaluator finding.Evaluator) *Service {
 	return s
 }
 
-// SetSourceID binds source identity to ingests made through this service. The
-// metadata endpoint normally supplies it, but the synchronizer's source is
-// the authoritative fallback when that endpoint is temporarily unavailable;
-// without it a successful payload could be persisted without a checkpoint.
-func (s *Service) SetSourceID(sourceID uuid.UUID) {
-	s.sourceMu.Lock()
-	s.sourceID = sourceID
-	s.sourceMu.Unlock()
-}
-
-func (s *Service) configuredSourceID() uuid.UUID {
-	s.sourceMu.RLock()
-	defer s.sourceMu.RUnlock()
-	return s.sourceID
-}
-
-// Ingest fetches one dataset's raw bytes, parses them against the sweep
-// contract, resolves the hosts it names against the registry, and records what
-// each reported.
+// Ingest parses one sweep run's document against the sweep contract, resolves
+// the hosts it names against the registry, and records what each reported.
 //
-// Ingestion produces one of four outcomes:
+// Ingestion produces one of three outcomes:
 //
-//   - A fetch failure (DatasetRaw itself errors) records nothing at all,
-//     because unlike a parse failure it leaves nothing that can be
-//     truthfully asserted -- not even that the sweep was malformed.
 //   - `invalid` means the producer is broken and NOTHING is known about any
 //     host.
 //   - `partial` means the payload is well-formed but the payload and the
@@ -152,75 +127,33 @@ func (s *Service) configuredSourceID() uuid.UUID {
 //   - `ok` means every payload host resolved and every enabled registry
 //     host is accounted for.
 //
-// A fifth case is not an outcome at all: a non-ErrNotFound error from
+// A fourth case is not an outcome at all: a non-ErrNotFound error from
 // host.ByName while resolving a host (a database failure mid-resolution,
 // not "this host isn't registered") returns immediately and persists
-// nothing, the same as a fetch failure and for the same reason -- a partial
-// resolution is not something that can be truthfully recorded as any of the
-// three outcomes above.
-func (s *Service) Ingest(ctx context.Context, datasetID uuid.UUID) (Record, error) {
-	return s.ingest(ctx, datasetID, uuid.Nil, nil)
-}
-
-// IngestWithReceivedAt is the recovery-aware form of Ingest. Paimon's list
-// response already carries the dataset collection timestamp; using it as the
-// metadata-failure fallback preserves checkpoint ordering when the individual
-// metadata endpoint is temporarily unavailable.
-func (s *Service) IngestWithReceivedAt(ctx context.Context, datasetID uuid.UUID, receivedAt time.Time) (Record, error) {
-	return s.IngestWithSource(ctx, datasetID, uuid.Nil, receivedAt)
-}
-
-// IngestWithSource is the recovery-aware form of Ingest that accepts both the
-// source identity and collection timestamp already present in Paimon's list
-// response. Metadata remains authoritative when available; these hints exist
-// only for the metadata-failure recovery path.
-func (s *Service) IngestWithSource(ctx context.Context, datasetID uuid.UUID, sourceID uuid.UUID, receivedAt time.Time) (Record, error) {
-	return s.ingest(ctx, datasetID, sourceID, &receivedAt)
-}
-
-func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, sourceHint uuid.UUID, receivedAtHint *time.Time) (Record, error) {
-	raw, err := s.fetcher.DatasetRaw(ctx, datasetID)
-	if err != nil {
-		return Record{}, fmt.Errorf("fetch dataset %s: %w", datasetID, err)
+// nothing -- a partial resolution is not something that can be truthfully
+// recorded as any of the three outcomes above.
+func (s *Service) Ingest(ctx context.Context, run Run) (Record, error) {
+	if run.ID == uuid.Nil {
+		return Record{}, errors.New("sweep run ID must not be nil")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	record := Record{
 		ID:         s.newID(),
-		DatasetID:  datasetID,
+		RunID:      run.ID,
 		ReceivedAt: s.now().UTC(),
 	}
-
-	// The dataset's own collection time is fetched alongside its bytes so
-	// /healthz can report staleness from when the fleet was actually swept,
-	// not from whenever this delivery happened to reach LocalIRS -- see
-	// Record.CollectedAt. A metadata fetch failure does not fail the whole
-	// ingestion: the payload itself was fetched successfully and is real
-	// data, so falling back to the best available collected_at value and
-	// logging the fallback with a stable error_class is what keeps the
-	// failure visible without discarding a sweep that is otherwise perfectly
-	// good.
-	metadata, metaErr := s.fetcher.DatasetMetadata(ctx, datasetID)
-	if metaErr != nil {
-		record.SourceID = sourceHint
-		if record.SourceID == uuid.Nil {
-			record.SourceID = s.configuredSourceID()
-		}
-		fallback := record.ReceivedAt
-		fallbackSource := "ingest time"
-		if receivedAtHint != nil && !receivedAtHint.IsZero() {
-			fallback = receivedAtHint.UTC()
-			fallbackSource = "supplied listing timestamp"
-		}
-		s.logger.Error("dataset metadata fetch failed; falling back to alternate collected_at source",
-			"error_class", "dataset_metadata_fetch_failed", "dataset_id", datasetID, "fallback_source", fallbackSource, "error", metaErr)
-		record.CollectedAt = &fallback
-	} else {
-		record.SourceID = metadata.SourceID
-		collectedAt := metadata.ReceivedAt.UTC()
-		record.CollectedAt = &collectedAt
+	collectedAt := record.ReceivedAt
+	if !run.CollectedAt.IsZero() {
+		collectedAt = run.CollectedAt.UTC()
 	}
+	record.CollectedAt = &collectedAt
 
-	payload, parseErr := Parse(raw)
+	payload, parseErr := Parse(run.Raw)
+	if parseErr == nil && run.ExpectSweep != "" && payload.Sweep != run.ExpectSweep {
+		parseErr = fmt.Errorf("%w: the %s sweep command produced a %q document", ErrInvalidPayload, run.ExpectSweep, payload.Sweep)
+	}
 	if parseErr != nil {
 		record.Sweep = "unknown"
 		record.Outcome = OutcomeInvalid
@@ -298,7 +231,7 @@ func (s *Service) ingest(ctx context.Context, datasetID uuid.UUID, sourceHint uu
 	record.Error = strings.Join(reasons, "; ")
 
 	if s.evaluator != nil {
-		input := finding.Input{Sweep: payload.Sweep, DatasetID: datasetID, CollectedAt: record.ReceivedAt, Hosts: make([]finding.HostInput, 0, len(registryHosts))}
+		input := finding.Input{Sweep: payload.Sweep, RunID: run.ID, CollectedAt: record.ReceivedAt, Hosts: make([]finding.HostInput, 0, len(registryHosts))}
 		if record.CollectedAt != nil {
 			input.CollectedAt = *record.CollectedAt
 		}

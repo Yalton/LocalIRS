@@ -188,10 +188,9 @@
         hostvars[item.0]['localirs_check_' + item.1] is defined
         and (localirs_hosts[item.0].reachable | default(false) | bool)
 
-    # No timestamp anywhere in this document. Paimon's ingestion time is
-    # authoritative, and a timestamp here would change on every sweep and
-    # defeat the content comparison LocalIRS depends on to detect a quiet
-    # fleet.
+    # No timestamp anywhere in this document. LocalIRS stamps each sweep
+    # with the time its command finished, which is authoritative; a
+    # timestamp here would only make two sweeps of an unchanged fleet differ.
     - name: Build the payload
       ansible.builtin.set_fact:
         localirs_payload:

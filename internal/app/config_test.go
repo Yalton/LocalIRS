@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func env(pairs map[string]string) func(string) string {
@@ -11,11 +12,8 @@ func env(pairs map[string]string) func(string) string {
 
 func minimalEnv() map[string]string {
 	return map[string]string{
-		"LOCALIRS_DATABASE_URL":       "postgres://localirs:localirs@127.0.0.1:55433/localirs?sslmode=disable",
-		"LOCALIRS_AUTH_TOKEN":         "local-token",
-		"LOCALIRS_PAIMON_BASE_URL":    "http://127.0.0.1:8080",
-		"LOCALIRS_PAIMON_TOKEN":       "paimon-token",
-		"LOCALIRS_PAIMON_WEBHOOK_URL": "http://127.0.0.1:8090/webhooks/paimon",
+		"LOCALIRS_DATABASE_URL": "postgres://localirs:localirs@127.0.0.1:55433/localirs?sslmode=disable",
+		"LOCALIRS_AUTH_TOKEN":   "local-token",
 	}
 }
 
@@ -55,9 +53,6 @@ func TestLoadConfigRequiresEveryMandatoryVariable(t *testing.T) {
 	for _, missing := range []string{
 		"LOCALIRS_DATABASE_URL",
 		"LOCALIRS_AUTH_TOKEN",
-		"LOCALIRS_PAIMON_BASE_URL",
-		"LOCALIRS_PAIMON_TOKEN",
-		"LOCALIRS_PAIMON_WEBHOOK_URL",
 	} {
 		pairs := minimalEnv()
 		delete(pairs, missing)
@@ -71,39 +66,6 @@ func TestLoadConfigRequiresEveryMandatoryVariable(t *testing.T) {
 	}
 }
 
-func TestLoadConfigRejectsAHalfConfiguredWebhookSecret(t *testing.T) {
-	// The value and the variable name are two halves of one setting: the
-	// value is what LocalIRS checks on an inbound webhook, the name is what
-	// Paimon is told to resolve on its side. Either alone means deliveries
-	// are rejected or unauthenticated without anyone noticing.
-	for name, extra := range map[string]map[string]string{
-		"value without name": {"LOCALIRS_PAIMON_WEBHOOK_SECRET": "s3cret"},
-		"name without value": {"LOCALIRS_PAIMON_WEBHOOK_SECRET_ENV": "LOCALIRS_WEBHOOK_SECRET"},
-	} {
-		pairs := minimalEnv()
-		for key, value := range extra {
-			pairs[key] = value
-		}
-		if _, err := LoadConfigFrom(env(pairs)); err == nil {
-			t.Fatalf("%s: expected an error", name)
-		}
-	}
-}
-
-func TestLoadConfigAcceptsBothHalvesOfTheWebhookSecret(t *testing.T) {
-	pairs := minimalEnv()
-	pairs["LOCALIRS_PAIMON_WEBHOOK_SECRET"] = "s3cret"
-	pairs["LOCALIRS_PAIMON_WEBHOOK_SECRET_ENV"] = "LOCALIRS_WEBHOOK_SECRET"
-
-	cfg, err := LoadConfigFrom(env(pairs))
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if cfg.PaimonWebhookSecret != "s3cret" || cfg.PaimonWebhookSecretEnv != "LOCALIRS_WEBHOOK_SECRET" {
-		t.Fatalf("webhook secret pair did not round-trip: %#v", cfg)
-	}
-}
-
 func TestLoadConfigRejectsANonPositiveStaleFactor(t *testing.T) {
 	pairs := minimalEnv()
 	pairs["LOCALIRS_SWEEP_STALE_FACTOR"] = "0"
@@ -112,39 +74,93 @@ func TestLoadConfigRejectsANonPositiveStaleFactor(t *testing.T) {
 	}
 }
 
-func TestLoadConfigRejectsASchemelessWebhookURL(t *testing.T) {
-	// "localhost:8090" is the realistic typo -- Go's own url.Parse accepts
-	// it without error, treating "localhost" as the scheme and "8090" as an
-	// opaque part, so an operator writing what looks like a host:port would
-	// otherwise sail through and register a subscription Paimon can never
-	// deliver to.
-	for name, value := range map[string]string{
-		"no scheme at all":     "127.0.0.1:8090/webhooks/paimon",
-		"looks like host:port": "localhost:8090",
-		"scheme but no host":   "http:///webhooks/paimon",
-		"unsupported scheme":   "ftp://127.0.0.1:8090/webhooks/paimon",
-	} {
-		pairs := minimalEnv()
-		pairs["LOCALIRS_PAIMON_WEBHOOK_URL"] = value
-		_, err := LoadConfigFrom(env(pairs))
-		if err == nil {
-			t.Fatalf("%s (%q): expected an error", name, value)
-		}
-		if !strings.Contains(err.Error(), "LOCALIRS_PAIMON_WEBHOOK_URL") {
-			t.Fatalf("%s (%q): error must name the variable, got %q", name, value, err)
-		}
+// TestLoadConfigDefaultsToTheScheduleLocalIRSHasAlwaysRun pins the values
+// the sweeps were collected with before LocalIRS ran them itself, so an
+// environment that sets none of the sweep variables keeps the same commands,
+// intervals and limits.
+func TestLoadConfigDefaultsToTheScheduleLocalIRSHasAlwaysRun(t *testing.T) {
+	cfg, err := LoadConfigFrom(env(minimalEnv()))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	wantFast := SweepConfig{Command: "/opt/localirs/playbooks/bin/run-sweep.sh fast", Interval: 300 * time.Second, Timeout: 240 * time.Second}
+	wantSlow := SweepConfig{Command: "/opt/localirs/playbooks/bin/run-sweep.sh slow", Interval: 24 * time.Hour, Timeout: 1800 * time.Second}
+	if cfg.FastSweep != wantFast {
+		t.Fatalf("FastSweep = %#v, want %#v", cfg.FastSweep, wantFast)
+	}
+	if cfg.SlowSweep != wantSlow {
+		t.Fatalf("SlowSweep = %#v, want %#v", cfg.SlowSweep, wantSlow)
+	}
+	if cfg.SweepMaxOutputBytes != 64<<20 {
+		t.Fatalf("SweepMaxOutputBytes = %d, want %d", cfg.SweepMaxOutputBytes, 64<<20)
+	}
+	intervals := cfg.SweepIntervals()
+	if len(intervals) != 2 || intervals["fast"] != 5*time.Minute || intervals["slow"] != 24*time.Hour {
+		t.Fatalf("SweepIntervals = %v", intervals)
 	}
 }
 
-func TestLoadConfigAcceptsAValidWebhookURL(t *testing.T) {
+func TestLoadConfigReadsTheSweepSettings(t *testing.T) {
 	pairs := minimalEnv()
-	pairs["LOCALIRS_PAIMON_WEBHOOK_URL"] = "https://ansiblebox.lan:8090/webhooks/paimon"
+	pairs["LOCALIRS_SWEEP_FAST_COMMAND"] = "sudo -n -u ansible_admin /opt/localirs/playbooks/bin/run-sweep.sh fast"
+	pairs["LOCALIRS_SWEEP_FAST_INTERVAL"] = "10m"
+	pairs["LOCALIRS_SWEEP_FAST_TIMEOUT"] = "90s"
+	pairs["LOCALIRS_SWEEP_SLOW_COMMAND"] = "/srv/sweeps/slow.sh"
+	pairs["LOCALIRS_SWEEP_SLOW_INTERVAL"] = "12h"
+	pairs["LOCALIRS_SWEEP_SLOW_TIMEOUT"] = "45m"
+	pairs["LOCALIRS_SWEEP_MAX_OUTPUT_BYTES"] = "1048576"
 
 	cfg, err := LoadConfigFrom(env(pairs))
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.PaimonWebhookURL != "https://ansiblebox.lan:8090/webhooks/paimon" {
-		t.Fatalf("PaimonWebhookURL = %q, did not round-trip", cfg.PaimonWebhookURL)
+	wantFast := SweepConfig{Command: "sudo -n -u ansible_admin /opt/localirs/playbooks/bin/run-sweep.sh fast", Interval: 10 * time.Minute, Timeout: 90 * time.Second}
+	wantSlow := SweepConfig{Command: "/srv/sweeps/slow.sh", Interval: 12 * time.Hour, Timeout: 45 * time.Minute}
+	if cfg.FastSweep != wantFast || cfg.SlowSweep != wantSlow || cfg.SweepMaxOutputBytes != 1048576 {
+		t.Fatalf("cfg = %#v", cfg)
+	}
+	specs := SweepSpecs(cfg)
+	if len(specs) != 2 || specs[0].Sweep != "fast" || specs[0].Command != wantFast.Command || specs[0].Interval != wantFast.Interval || specs[0].Timeout != wantFast.Timeout ||
+		specs[1].Sweep != "slow" || specs[1].Command != wantSlow.Command || specs[1].Interval != wantSlow.Interval || specs[1].Timeout != wantSlow.Timeout {
+		t.Fatalf("SweepSpecs = %#v", specs)
+	}
+}
+
+func TestLoadConfigRejectsUnusableSweepSettings(t *testing.T) {
+	for name, extra := range map[string]map[string]string{
+		"interval is not a duration":      {"LOCALIRS_SWEEP_FAST_INTERVAL": "300"},
+		"interval under a second":         {"LOCALIRS_SWEEP_FAST_INTERVAL": "10ms"},
+		"timeout is not a duration":       {"LOCALIRS_SWEEP_SLOW_TIMEOUT": "half an hour"},
+		"timeout equal to the interval":   {"LOCALIRS_SWEEP_FAST_TIMEOUT": "5m"},
+		"timeout longer than an interval": {"LOCALIRS_SWEEP_SLOW_INTERVAL": "10m"},
+		"output limit of zero":            {"LOCALIRS_SWEEP_MAX_OUTPUT_BYTES": "0"},
+		"output limit is not a number":    {"LOCALIRS_SWEEP_MAX_OUTPUT_BYTES": "64MiB"},
+	} {
+		pairs := minimalEnv()
+		var variable string
+		for key, value := range extra {
+			pairs[key] = value
+			variable = key
+		}
+		_, err := LoadConfigFrom(env(pairs))
+		if err == nil {
+			t.Fatalf("%s: expected an error", name)
+		}
+		if !strings.Contains(err.Error(), variable) {
+			t.Fatalf("%s: error must name %s, got %q", name, variable, err)
+		}
+	}
+}
+
+// TestLoadConfigIgnoresTheRetiredCollectorSettings covers an environment
+// file that still carries the settings this build no longer reads: they
+// must not be required and must not be an error, so the same file works
+// before and after the upgrade.
+func TestLoadConfigIgnoresTheRetiredCollectorSettings(t *testing.T) {
+	pairs := minimalEnv()
+	pairs["LOCALIRS_PAIMON_BASE_URL"] = "http://127.0.0.1:8080"
+	pairs["LOCALIRS_PAIMON_WEBHOOK_SECRET"] = "only-half-of-the-old-pair"
+	if _, err := LoadConfigFrom(env(pairs)); err != nil {
+		t.Fatalf("load: %v", err)
 	}
 }

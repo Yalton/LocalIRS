@@ -21,6 +21,17 @@ const defaultTestDatabase = "postgres://localirs:localirs@127.0.0.1:55433/locali
 // rows.
 func newTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 	t.Helper()
+	ctx, pool := newBareTestPool(t)
+	if err := storage.ApplyMigrations(ctx, pool); err != nil {
+		t.Fatalf("apply migrations: %v", err)
+	}
+	return ctx, pool
+}
+
+// newBareTestPool opens a pool against a new, empty schema with no
+// migration applied, for tests that need to build an older schema first.
+func newBareTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
+	t.Helper()
 	databaseURL := os.Getenv("LOCALIRS_TEST_DATABASE_URL")
 	if databaseURL == "" {
 		databaseURL = defaultTestDatabase
@@ -55,10 +66,6 @@ func newTestPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 		t.Fatalf("open pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
-
-	if err := storage.ApplyMigrations(ctx, pool); err != nil {
-		t.Fatalf("apply migrations: %v", err)
-	}
 	return ctx, pool
 }
 
@@ -74,12 +81,12 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	var tables int
 	if err := pool.QueryRow(ctx, `
 		SELECT count(*) FROM information_schema.tables
-		WHERE table_schema = current_schema() AND table_name IN ('hosts', 'sweeps', 'sweep_hosts', 'dataset_processing')
+		WHERE table_schema = current_schema() AND table_name IN ('hosts', 'sweeps', 'sweep_hosts', 'dataset_processing', 'sweep_runs')
 	`).Scan(&tables); err != nil {
 		t.Fatalf("count tables: %v", err)
 	}
-	if tables != 4 {
-		t.Fatalf("expected 4 tables, got %d", tables)
+	if tables != 5 {
+		t.Fatalf("expected 5 tables, got %d", tables)
 	}
 }
 

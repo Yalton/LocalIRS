@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	stdsync "sync"
 	"testing"
 	"time"
 
@@ -19,10 +18,14 @@ import (
 	"localirs/internal/sweep"
 )
 
-func findingRecord(seeded host.Host, sourceID, datasetID uuid.UUID, at time.Time, batch finding.Batch) sweep.Record {
+// findingRecord builds one sweep's record. The second argument is unused: it
+// was the external source id before LocalIRS ran its own sweeps, and is kept
+// so the many call sites below read as they always have. runID is the sweep
+// run the record belongs to.
+func findingRecord(seeded host.Host, _ uuid.UUID, runID uuid.UUID, at time.Time, batch finding.Batch) sweep.Record {
 	collectedAt := at
 	return sweep.Record{
-		ID: uuid.New(), SourceID: sourceID, Sweep: "fast", DatasetID: datasetID,
+		ID: uuid.New(), Sweep: "fast", RunID: runID,
 		ReceivedAt: at, CollectedAt: &collectedAt, HostCount: 1, Outcome: sweep.OutcomeOK,
 		Hosts:      []sweep.HostRecord{{HostID: seeded.ID, Name: seeded.Name, Reachable: true}},
 		Evaluation: batch,
@@ -372,64 +375,6 @@ func TestFindingPersistenceFailureRollsBackTheWholeSweep(t *testing.T) {
 		if count != 0 {
 			t.Fatalf("table %s has %d rows after rollback", table, count)
 		}
-	}
-}
-
-func TestConcurrentLegacyBackfillsClaimTheDatasetOnce(t *testing.T) {
-	ctx, pool := newTestPool(t)
-	store := storage.NewPostgres(pool)
-	seeded := seedHost(t, ctx, store, "serviceStore")
-	sourceID := uuid.New()
-	datasetID := uuid.New()
-	at := time.Date(2026, 8, 30, 9, 30, 0, 0, time.UTC)
-	legacySweepID := uuid.New()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO sweeps (id, sweep, dataset_id, received_at, collected_at, host_count, outcome)
-		VALUES ($1, 'fast', $2, $3, $3, 1, 'ok')
-	`, legacySweepID, datasetID, at); err != nil {
-		t.Fatalf("seed legacy sweep: %v", err)
-	}
-
-	record := findingRecord(seeded, sourceID, datasetID, at.Add(time.Minute), finding.Batch{
-		Observations: []finding.Observation{diskObservation(seeded.ID, "/")},
-		Coverage:     fullCoverage(seeded.ID),
-	})
-	errorsCh := make(chan error, 2)
-	var wg stdsync.WaitGroup
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errorsCh <- store.Record(ctx, record)
-		}()
-	}
-	wg.Wait()
-	close(errorsCh)
-	for err := range errorsCh {
-		if err != nil {
-			t.Fatalf("concurrent legacy backfill: %v", err)
-		}
-	}
-
-	items, err := store.ListFindings(ctx, finding.Query{}, at.Add(2*time.Minute))
-	if err != nil || len(items) != 1 {
-		t.Fatalf("findings after concurrent backfill = %#v err=%v", items, err)
-	}
-	if items[0].LifecycleStatus != finding.LifecycleNew {
-		t.Fatalf("legacy backfill lifecycle = %q, want new", items[0].LifecycleStatus)
-	}
-	var newEvents, ongoingEvents, markers int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM finding_events WHERE event_type = 'new'`).Scan(&newEvents); err != nil {
-		t.Fatalf("count new events: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM finding_events WHERE event_type = 'ongoing'`).Scan(&ongoingEvents); err != nil {
-		t.Fatalf("count ongoing events: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM dataset_processing WHERE dataset_id = $1`, datasetID).Scan(&markers); err != nil {
-		t.Fatalf("count processing markers: %v", err)
-	}
-	if newEvents != 1 || ongoingEvents != 0 || markers != 1 {
-		t.Fatalf("new events=%d ongoing events=%d markers=%d, want 1/0/1", newEvents, ongoingEvents, markers)
 	}
 }
 

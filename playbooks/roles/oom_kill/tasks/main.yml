@@ -9,8 +9,8 @@
 # The 24h window alone does NOT keep `-o json` output small -- a Proxmox node
 # with ZFS or bridge churn can log tens of megabytes of kernel messages in a
 # day, and shipping all of it to the controller for Jinja to filter risks
-# overrunning Paimon's 240-second sweep timeout across 20 hosts, which would
-# store no dataset at all and read as a permanently degraded /healthz caused
+# overrunning the 240-second sweep timeout across 20 hosts, which would
+# store no sweep at all and read as a permanently degraded /healthz caused
 # by log volume rather than fleet health. `-p warning` makes journalctl
 # itself narrow by severity server-side, on the host, before anything
 # crosses the network: on a spot check of this development host it cut a

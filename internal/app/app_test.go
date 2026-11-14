@@ -2,145 +2,191 @@ package app
 
 import (
 	"context"
-	"errors"
-	"slices"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"localirs/internal/collect"
+	"localirs/internal/finding"
+	"localirs/internal/host"
+	"localirs/internal/rules"
+	"localirs/internal/sweep"
 )
 
-func TestNewHandlerAndServicesIncludesTheSynchronizer(t *testing.T) {
-	_, services, err := NewHandlerAndServices(Config{
-		AuthToken:     "operator-token",
-		PaimonBaseURL: "http://paimon.test",
-		PaimonToken:   "paimon-token",
-	}, nil, nil)
+func TestNewHandlerAndServicesIncludesTheScheduler(t *testing.T) {
+	cfg, err := LoadConfigFrom(env(minimalEnv()))
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	handler, services, err := NewHandlerAndServices(cfg, nil, nil)
 	if err != nil {
 		t.Fatalf("assemble services: %v", err)
 	}
-	if services.Sync == nil {
-		t.Fatalf("production dependency graph must include the synchronizer")
+	if handler == nil || services.Scheduler == nil || services.Sweeps == nil || services.Hosts == nil {
+		t.Fatalf("production dependency graph is incomplete: %#v", services)
 	}
 }
 
-func TestPrepareStartupCatchUpBindsAllSourcesBeforeStartingTheListener(t *testing.T) {
-	fastSourceID := uuid.MustParse("00000000-0000-0000-0000-0000000000f1")
-	slowSourceID := uuid.MustParse("00000000-0000-0000-0000-0000000000f2")
-	sync := &fakeSyncService{}
+// memoryStore is the storage a sweep touches, held in memory: the host
+// registry, the sweeps with their finding batches, and the run records.
+type memoryStore struct {
+	mu     sync.Mutex
+	hosts  map[string]host.Host
+	sweeps []sweep.Record
+	runs   []sweep.RunRecord
+}
 
-	var calls []string
-	err := PrepareStartupCatchUp(context.Background(), sync, map[string]uuid.UUID{
-		"slow": slowSourceID,
-		"fast": fastSourceID,
-	}, func() error {
-		calls = append(calls, "start-listener")
-		if !sync.catchUpCalled {
-			t.Fatal("listener started before CatchUp finished")
+func (m *memoryStore) Reconcile(context.Context, []host.Host, time.Time) (host.ReconcileResult, error) {
+	return host.ReconcileResult{}, nil
+}
+
+func (m *memoryStore) List(context.Context) ([]host.Host, error) {
+	items := make([]host.Host, 0, len(m.hosts))
+	for _, item := range m.hosts {
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func (m *memoryStore) ByName(_ context.Context, name string) (host.Host, error) {
+	item, ok := m.hosts[name]
+	if !ok {
+		return host.Host{}, host.ErrNotFound
+	}
+	return item, nil
+}
+
+func (m *memoryStore) ContainerRestartCounts(context.Context, []uuid.UUID) (map[uuid.UUID]map[string]int, error) {
+	return nil, nil
+}
+
+func (m *memoryStore) Record(_ context.Context, record sweep.Record) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweeps = append(m.sweeps, record)
+	return nil
+}
+
+func (m *memoryStore) LastReceivedAt(_ context.Context, name string) (time.Time, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.sweeps) - 1; i >= 0; i-- {
+		if m.sweeps[i].Sweep == name {
+			return m.sweeps[i].ReceivedAt, true, nil
 		}
-		return nil
-	})
+	}
+	return time.Time{}, false, nil
+}
+
+func (m *memoryStore) RecordRun(_ context.Context, run sweep.RunRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs = append(m.runs, run)
+	return nil
+}
+
+func (m *memoryStore) LastRun(_ context.Context, name string) (sweep.RunRecord, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.runs) - 1; i >= 0; i-- {
+		if m.runs[i].Sweep == name {
+			return m.runs[i], true, nil
+		}
+	}
+	return sweep.RunRecord{}, false, nil
+}
+
+func (m *memoryStore) snapshot() ([]sweep.Record, []sweep.RunRecord) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]sweep.Record(nil), m.sweeps...), append([]sweep.RunRecord(nil), m.runs...)
+}
+
+// TestAScheduledSweepStoresFindingsWithNoPaimonConfigured is the whole
+// collection path with nothing but LocalIRS in it. The configuration names
+// no Paimon URL, token or webhook. The scheduler runs a fake fast-sweep
+// command (it prints the committed fixture) as a real child process, the
+// sweep service parses the output, the rule pack evaluates it, and the
+// findings reach storage under the local run's ID.
+func TestAScheduledSweepStoresFindingsWithNoPaimonConfigured(t *testing.T) {
+	fixture, err := filepath.Abs("../../testdata/sweep-fast-fixture.json")
 	if err != nil {
-		t.Fatalf("PrepareStartupCatchUp: %v", err)
+		t.Fatalf("resolve fixture: %v", err)
+	}
+	cfg, err := LoadConfigFrom(env(map[string]string{
+		"LOCALIRS_DATABASE_URL":       "postgres://unused.invalid/localirs",
+		"LOCALIRS_AUTH_TOKEN":         "operator-token",
+		"LOCALIRS_SWEEP_FAST_COMMAND": "cat '" + fixture + "'",
+		// The slow sweep's fake fails, which must not disturb the fast one.
+		"LOCALIRS_SWEEP_SLOW_COMMAND": "echo 'slow.env is missing' >&2; exit 1",
+	}))
+	if err != nil {
+		t.Fatalf("load config with no Paimon settings: %v", err)
 	}
 
-	wantSources := map[string]uuid.UUID{"fast": fastSourceID, "slow": slowSourceID}
-	if sync.setSourceIDs == nil {
-		t.Fatal("SetSourceIDs was not called")
+	store := &memoryStore{hosts: map[string]host.Host{}}
+	for _, name := range []string{"serviceStore", "mediabox", "botbox"} {
+		store.hosts[name] = host.Host{ID: uuid.New(), Name: name, Kind: "guest", Enabled: true}
 	}
-	if !sameSourceIDs(sync.setSourceIDs, wantSources) {
-		t.Fatalf("SetSourceIDs got %v, want %v", sync.setSourceIDs, wantSources)
+	sweeps := sweep.NewService(store, store, nil, nil, nil).WithEvaluator(rules.NewService(store))
+	scheduler, err := collect.NewScheduler(SweepSpecs(cfg), collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes}, sweeps, store, collect.Options{})
+	if err != nil {
+		t.Fatalf("new scheduler: %v", err)
 	}
-	if !sync.catchUpCalled {
-		t.Fatal("CatchUp was not called")
-	}
-	wantCalls := []string{"set-source-ids", "catch-up", "start-listener"}
-	if !slices.Equal(callsWithSync(sync, calls), wantCalls) {
-		t.Fatalf("call order = %v, want %v", callsWithSync(sync, calls), wantCalls)
-	}
-}
 
-func TestPrepareStartupCatchUpDoesNotStartTheListenerWhenCatchUpFails(t *testing.T) {
-	wantErr := errors.New("catch up failed")
-	sync := &fakeSyncService{catchUpErr: wantErr}
-	started := false
-
-	err := PrepareStartupCatchUp(context.Background(), sync, map[string]uuid.UUID{"fast": uuid.New()}, func() error {
-		started = true
-		return nil
-	})
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("PrepareStartupCatchUp error = %v, want %v", err, wantErr)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); scheduler.Run(ctx) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, runs := store.snapshot(); len(runs) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the scheduler did not finish both first runs in time")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if started {
-		t.Fatal("listener started after CatchUp failed")
-	}
-}
+	cancel()
+	<-done
 
-func TestPrepareStartupCatchUpStopsBeforeListenerWhenRecoveryIsCanceled(t *testing.T) {
-	stop, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sync := &fakeSyncService{
-		catchUpFunc: func(ctx context.Context) error {
-			if ctx != stop {
-				t.Fatalf("CatchUp context = %v, want startup stop context", ctx)
-			}
-			cancel()
-			return nil
-		},
+	stored, runs := store.snapshot()
+	byName := map[string]sweep.RunRecord{}
+	for _, run := range runs {
+		byName[run.Sweep] = run
 	}
-	started := false
-
-	err := PrepareStartupCatchUp(stop, sync, map[string]uuid.UUID{"fast": uuid.New()}, func() error {
-		started = true
-		return nil
-	})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("PrepareStartupCatchUp error = %v, want context.Canceled", err)
+	if byName["fast"].Status != sweep.RunOK {
+		t.Fatalf("fast run = %#v, want ok", byName["fast"])
 	}
-	if started {
-		t.Fatal("listener started after recovery context was canceled")
+	if slow := byName["slow"]; slow.Status != sweep.RunFailed || slow.ExitCode == nil || *slow.ExitCode != 1 || slow.Error == "" {
+		t.Fatalf("slow run = %#v, want a recorded failure with exit code 1", slow)
 	}
-}
 
-type fakeSyncService struct {
-	setSourceIDs  map[string]uuid.UUID
-	catchUpCalled bool
-	catchUpErr    error
-	catchUpFunc   func(context.Context) error
-	order         []string
-}
-
-func (f *fakeSyncService) SetSourceIDs(sourceIDs map[string]uuid.UUID) {
-	f.order = append(f.order, "set-source-ids")
-	f.setSourceIDs = make(map[string]uuid.UUID, len(sourceIDs))
-	for name, sourceID := range sourceIDs {
-		f.setSourceIDs[name] = sourceID
+	if len(stored) != 1 {
+		t.Fatalf("stored %d sweeps, want the one fast sweep", len(stored))
 	}
-}
-
-func (f *fakeSyncService) CatchUp(ctx context.Context) error {
-	f.order = append(f.order, "catch-up")
-	f.catchUpCalled = true
-	if f.catchUpFunc != nil {
-		return f.catchUpFunc(ctx)
+	record := stored[0]
+	if record.Sweep != "fast" || record.RunID != byName["fast"].ID || record.RunID == uuid.Nil {
+		t.Fatalf("sweep = %q run %v, want the fast sweep under run %v", record.Sweep, record.RunID, byName["fast"].ID)
 	}
-	return f.catchUpErr
-}
-
-func callsWithSync(sync *fakeSyncService, calls []string) []string {
-	out := append([]string(nil), sync.order...)
-	out = append(out, calls...)
-	return out
-}
-
-func sameSourceIDs(got, want map[string]uuid.UUID) bool {
-	if len(got) != len(want) {
-		return false
+	if record.Outcome != sweep.OutcomeOK || len(record.Hosts) != 3 {
+		t.Fatalf("outcome = %q (%s) with %d hosts, want ok with 3", record.Outcome, record.Error, len(record.Hosts))
 	}
-	for name, sourceID := range want {
-		if got[name] != sourceID {
-			return false
+	// The fixture has mediabox's /mnt/media at 91% (a disk_pressure warning)
+	// and botbox unreachable (a critical host_unreachable).
+	var diskWarning, unreachable bool
+	for _, observation := range record.Evaluation.Observations {
+		switch {
+		case observation.HostID == store.hosts["mediabox"].ID && observation.Check == finding.CheckDiskPressure && observation.Severity == "warning":
+			diskWarning = true
+		case observation.HostID == store.hosts["botbox"].ID && observation.Severity == "critical":
+			unreachable = true
 		}
 	}
-	return true
+	if !diskWarning || !unreachable {
+		t.Fatalf("findings = %#v, want mediabox's disk warning and botbox unreachable", record.Evaluation.Observations)
+	}
 }

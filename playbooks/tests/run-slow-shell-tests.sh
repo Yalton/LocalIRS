@@ -450,7 +450,7 @@ run_timeout_tests() {
         [ "$attempts" -le 50 ] || fail "the hung sweep never started its playbook"
         sleep 0.1
     done
-    # What sudo relays when Paimon's own timeout fires.
+    # What the caller sends when its own timeout fires.
     kill -TERM "$sweep_pid"
     if wait "$sweep_pid"; then
         fail "a terminated sweep unexpectedly succeeded"

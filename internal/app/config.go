@@ -2,39 +2,34 @@ package app
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// SweepConfig is one sweep's command and schedule.
+type SweepConfig struct {
+	// Command is run with `sh -c`; its stdout is the sweep document.
+	Command  string
+	Interval time.Duration
+	Timeout  time.Duration
+}
 
 // Config is everything LocalIRS reads from its environment. Tokens live here
 // in memory and are never written to the database, an API response, or a log
-// line -- the same rule Paimon applies to a connector's resolved credential.
+// line.
 type Config struct {
 	HTTPAddr      string
 	DatabaseURL   string
 	AuthToken     string
 	ReadToken     string
-	PaimonBaseURL string
-	PaimonToken   string
-	// PaimonWebhookURL is where Paimon should POST dataset.discovered
-	// deliveries -- LocalIRS's own /webhooks/paimon endpoint, from Paimon's
-	// own network vantage point. It is deliberately not derived from
-	// HTTPAddr: the address LocalIRS binds to locally and the address
-	// Paimon can reach it at are not guaranteed to be the same host, or
-	// even the same network path.
-	PaimonWebhookURL string
-	// PaimonWebhookSecret is the value LocalIRS requires on an inbound
-	// subscription delivery. PaimonWebhookSecretEnv is the NAME LocalIRS
-	// registers with Paimon, which Paimon resolves from its OWN environment
-	// at delivery time. They are two halves of one setting because the
-	// secret has to exist in two processes and Paimon deliberately stores
-	// only the name; both empty means unauthenticated delivery, which Paimon
-	// supports on a trusted network.
-	PaimonWebhookSecret    string
-	PaimonWebhookSecretEnv string
-	InventoryPath          string
+	InventoryPath string
+	// FastSweep and SlowSweep are the two sweeps LocalIRS runs itself.
+	FastSweep SweepConfig
+	SlowSweep SweepConfig
+	// SweepMaxOutputBytes is the largest document a sweep command may print.
+	SweepMaxOutputBytes int64
 	// SweepStaleFactor multiplies a sweep's own interval to decide when its
 	// absence is worth reporting. Two intervals means one missed sweep is
 	// tolerated as a transient and two is not.
@@ -44,6 +39,31 @@ type Config struct {
 const DefaultHTTPAddr = "127.0.0.1:8090"
 const DefaultInventoryPath = "playbooks/inventory.yml"
 const DefaultSweepStaleFactor = 2
+
+// The sweep defaults are the values LocalIRS has always collected with:
+// the wrapper at its deployed path, the fast sweep every five minutes with a
+// 240-second limit, the slow sweep every 24 hours with an 1800-second limit.
+const (
+	DefaultFastSweepCommand  = "/opt/localirs/playbooks/bin/run-sweep.sh fast"
+	DefaultSlowSweepCommand  = "/opt/localirs/playbooks/bin/run-sweep.sh slow"
+	DefaultFastSweepInterval = 5 * time.Minute
+	DefaultSlowSweepInterval = 24 * time.Hour
+	DefaultFastSweepTimeout  = 240 * time.Second
+	DefaultSlowSweepTimeout  = 1800 * time.Second
+	// DefaultSweepMaxOutputBytes is far above a real document (the slow
+	// sweep's is a few megabytes) and far below what would hurt the host.
+	DefaultSweepMaxOutputBytes int64 = 64 << 20
+)
+
+// SweepIntervals maps each sweep name to its configured interval. It is what
+// /healthz measures staleness against, so the schedule LocalIRS runs and the
+// schedule it expects to see are the same values.
+func (c Config) SweepIntervals() map[string]time.Duration {
+	return map[string]time.Duration{
+		"fast": c.FastSweep.Interval,
+		"slow": c.SlowSweep.Interval,
+	}
+}
 
 func LoadConfig() (Config, error) { return LoadConfigFrom(os.Getenv) }
 
@@ -72,28 +92,6 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 	if readToken != "" && readToken == authToken {
 		return Config{}, fmt.Errorf("LOCALIRS_READ_TOKEN must differ from LOCALIRS_AUTH_TOKEN")
 	}
-	paimonBaseURL, err := required("LOCALIRS_PAIMON_BASE_URL")
-	if err != nil {
-		return Config{}, err
-	}
-	paimonToken, err := required("LOCALIRS_PAIMON_TOKEN")
-	if err != nil {
-		return Config{}, err
-	}
-	paimonWebhookURL, err := required("LOCALIRS_PAIMON_WEBHOOK_URL")
-	if err != nil {
-		return Config{}, err
-	}
-	// A bare host:port or a typo'd scheme is the realistic mistake here --
-	// bootstrap.Ensure would still register a subscription with it, and
-	// Paimon would then have nowhere reachable to deliver to. Rejecting a
-	// value with no scheme or no host at startup is what keeps that failure
-	// from being silent: LocalIRS would otherwise start, look healthy, and
-	// never receive a single sweep.
-	parsedWebhookURL, urlErr := url.Parse(paimonWebhookURL)
-	if urlErr != nil || (parsedWebhookURL.Scheme != "http" && parsedWebhookURL.Scheme != "https") || parsedWebhookURL.Host == "" {
-		return Config{}, fmt.Errorf("LOCALIRS_PAIMON_WEBHOOK_URL must be an absolute http or https URL with a host, got %q", paimonWebhookURL)
-	}
 
 	httpAddr := strings.TrimSpace(getenv("LOCALIRS_HTTP_ADDR"))
 	if httpAddr == "" {
@@ -105,14 +103,26 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		inventoryPath = DefaultInventoryPath
 	}
 
-	webhookSecret := strings.TrimSpace(getenv("LOCALIRS_PAIMON_WEBHOOK_SECRET"))
-	webhookSecretEnv := strings.TrimSpace(getenv("LOCALIRS_PAIMON_WEBHOOK_SECRET_ENV"))
-	// Half-configured is worse than unconfigured: with only the value, every
-	// delivery Paimon sends is rejected; with only the name, deliveries
-	// arrive unauthenticated while the operator believes otherwise. Both
-	// failures are quiet, so the shape is refused at startup instead.
-	if (webhookSecret == "") != (webhookSecretEnv == "") {
-		return Config{}, fmt.Errorf("LOCALIRS_PAIMON_WEBHOOK_SECRET and LOCALIRS_PAIMON_WEBHOOK_SECRET_ENV must be set together or both left empty")
+	fastSweep, err := loadSweepConfig(getenv, "FAST", SweepConfig{
+		Command: DefaultFastSweepCommand, Interval: DefaultFastSweepInterval, Timeout: DefaultFastSweepTimeout,
+	})
+	if err != nil {
+		return Config{}, err
+	}
+	slowSweep, err := loadSweepConfig(getenv, "SLOW", SweepConfig{
+		Command: DefaultSlowSweepCommand, Interval: DefaultSlowSweepInterval, Timeout: DefaultSlowSweepTimeout,
+	})
+	if err != nil {
+		return Config{}, err
+	}
+
+	maxOutputBytes := DefaultSweepMaxOutputBytes
+	if raw := strings.TrimSpace(getenv("LOCALIRS_SWEEP_MAX_OUTPUT_BYTES")); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed < 1 {
+			return Config{}, fmt.Errorf("LOCALIRS_SWEEP_MAX_OUTPUT_BYTES must be an integer of at least 1")
+		}
+		maxOutputBytes = parsed
 	}
 
 	staleFactor := DefaultSweepStaleFactor
@@ -125,16 +135,49 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 	}
 
 	return Config{
-		HTTPAddr:               httpAddr,
-		DatabaseURL:            databaseURL,
-		AuthToken:              authToken,
-		ReadToken:              readToken,
-		PaimonBaseURL:          strings.TrimRight(paimonBaseURL, "/"),
-		PaimonToken:            paimonToken,
-		PaimonWebhookURL:       paimonWebhookURL,
-		PaimonWebhookSecret:    webhookSecret,
-		PaimonWebhookSecretEnv: webhookSecretEnv,
-		InventoryPath:          inventoryPath,
-		SweepStaleFactor:       staleFactor,
+		HTTPAddr:            httpAddr,
+		DatabaseURL:         databaseURL,
+		AuthToken:           authToken,
+		ReadToken:           readToken,
+		InventoryPath:       inventoryPath,
+		FastSweep:           fastSweep,
+		SlowSweep:           slowSweep,
+		SweepMaxOutputBytes: maxOutputBytes,
+		SweepStaleFactor:    staleFactor,
 	}, nil
+}
+
+// loadSweepConfig reads LOCALIRS_SWEEP_<NAME>_COMMAND, _INTERVAL and
+// _TIMEOUT, each falling back to its default when unset. Interval and
+// timeout are Go durations ("5m", "240s", "24h").
+func loadSweepConfig(getenv func(string) string, name string, defaults SweepConfig) (SweepConfig, error) {
+	prefix := "LOCALIRS_SWEEP_" + name + "_"
+	cfg := defaults
+	if raw := strings.TrimSpace(getenv(prefix + "COMMAND")); raw != "" {
+		cfg.Command = raw
+	}
+	duration := func(suffix string, fallback time.Duration) (time.Duration, error) {
+		raw := strings.TrimSpace(getenv(prefix + suffix))
+		if raw == "" {
+			return fallback, nil
+		}
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed < time.Second {
+			return 0, fmt.Errorf("%s%s must be a duration of at least 1s, such as 5m or 240s, got %q", prefix, suffix, raw)
+		}
+		return parsed, nil
+	}
+	var err error
+	if cfg.Interval, err = duration("INTERVAL", defaults.Interval); err != nil {
+		return SweepConfig{}, err
+	}
+	if cfg.Timeout, err = duration("TIMEOUT", defaults.Timeout); err != nil {
+		return SweepConfig{}, err
+	}
+	// A run that may outlast its interval would still be going when the
+	// sweep next comes due, and every start after it would slip.
+	if cfg.Timeout >= cfg.Interval {
+		return SweepConfig{}, fmt.Errorf("%sTIMEOUT (%s) must be less than %sINTERVAL (%s)", prefix, cfg.Timeout, prefix, cfg.Interval)
+	}
+	return cfg, nil
 }

@@ -1,6 +1,7 @@
-// Command localirs runs the fleet audit service: it serves the Paimon
-// webhook and a health endpoint, keeping the host registry in step with the
-// Ansible inventory it is deployed alongside.
+// Command localirs runs the fleet audit service: it runs the Ansible sweeps
+// on their schedules, stores what they report, and serves the findings API
+// and a health endpoint, keeping the host registry in step with the Ansible
+// inventory it is deployed alongside.
 package main
 
 import (
@@ -17,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"localirs/internal/app"
-	"localirs/internal/bootstrap"
 	"localirs/internal/inventory"
 	"localirs/internal/storage"
 )
@@ -81,73 +81,64 @@ func run(logger *slog.Logger) error {
 	}
 	logger.Info("host registry reconciled", "added", result.Added, "seen", result.Seen, "removed", result.Removed)
 
-	// A bootstrap failure is fatal, not logged-and-continued: a service that
-	// started having failed to register its own collection would sit there
-	// looking healthy while receiving nothing, forever. Run before the
-	// listener starts so that failure mode can never happen.
-	bootstrapResult, err := bootstrap.Ensure(ctx, services.Paimon, bootstrap.Options{
-		WebhookURL: cfg.PaimonWebhookURL,
-		SecretEnv:  cfg.PaimonWebhookSecretEnv,
-	})
-	if err != nil {
-		return fmt.Errorf("bootstrap paimon: %w", err)
-	}
-	logger.Info("paimon bootstrap complete",
-		"sources", bootstrapResult.Sources,
-		"subscriptions", bootstrapResult.Subscriptions,
-	)
-
 	// Armed before the listener starts, not after: a signal delivered in the
 	// gap between starting the server and registering the handler would
 	// otherwise be missed entirely, turning a requested shutdown into a hang.
 	stop, cancelStop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancelStop()
 
-	// LOCALIRS_PAIMON_WEBHOOK_URL exists precisely because Paimon reaches
-	// this server across the network, so "it's loopback only" is not a
-	// reason to skip these -- that framing does not survive deployment.
-	// /webhooks/paimon accepts unauthenticated POSTs when no webhook secret
-	// is configured, and with no timeouts at all an idle or slow-writing
-	// connection to it holds a goroutine and a listener slot open
-	// indefinitely: ReadHeaderTimeout bounds how long a client gets to
-	// finish sending headers, ReadTimeout bounds the whole request
-	// (headers plus the webhook body), and WriteTimeout bounds how long
-	// writing the response may take.
+	// With no timeouts at all an idle or slow-writing connection holds a
+	// goroutine and a listener slot open indefinitely: ReadHeaderTimeout
+	// bounds how long a client gets to finish sending headers, ReadTimeout
+	// bounds the whole request, and WriteTimeout bounds how long writing the
+	// response may take.
 	const (
 		readHeaderTimeout = 5 * time.Second
 		readTimeout       = 10 * time.Second
 		writeTimeout      = 10 * time.Second
 	)
-	var server *http.Server
+	server := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+	}
 	serveErrors := make(chan error, 1)
-	if err := app.PrepareStartupCatchUp(stop, services.Sync, bootstrapResult.Sources, func() error {
-		logger.Info("paimon dataset catch-up complete", "sources", bootstrapResult.Sources)
-		server = &http.Server{
-			Addr:              cfg.HTTPAddr,
-			Handler:           handler,
-			ReadHeaderTimeout: readHeaderTimeout,
-			ReadTimeout:       readTimeout,
-			WriteTimeout:      writeTimeout,
+	go func() {
+		logger.Info("localirs listening", "addr", cfg.HTTPAddr)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrors <- err
+			return
 		}
-		go func() {
-			logger.Info("localirs listening", "addr", cfg.HTTPAddr)
-			if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				serveErrors <- err
-				return
-			}
-			serveErrors <- nil
-		}()
-		return nil
-	}); err != nil {
-		if errors.Is(err, context.Canceled) {
-			logger.Info("localirs shutting down during startup")
-			return nil
-		}
-		return fmt.Errorf("catch up missed paimon datasets: %w", err)
+		serveErrors <- nil
+	}()
+
+	// The sweeps run beside the listener, not before it: a slow sweep takes
+	// up to half an hour, and the findings already stored are readable the
+	// whole time. A sweep that fails is recorded and retried at its next
+	// interval; it never stops the service.
+	for _, spec := range app.SweepSpecs(cfg) {
+		logger.Info("sweep configured", "sweep", spec.Sweep, "interval", spec.Interval, "timeout", spec.Timeout)
+	}
+	schedulerCtx, cancelScheduler := context.WithCancel(stop)
+	defer cancelScheduler()
+	schedulerDone := make(chan struct{})
+	go func() {
+		defer close(schedulerDone)
+		services.Scheduler.Run(schedulerCtx)
+	}()
+	// stopScheduler stops a running sweep command (SIGTERM, then SIGKILL
+	// after the grace period) and waits for it, so no ansible-playbook
+	// outlives the service. The pool is still open while it waits.
+	stopScheduler := func() {
+		cancelScheduler()
+		<-schedulerDone
 	}
 
 	select {
 	case err := <-serveErrors:
+		stopScheduler()
 		if err != nil {
 			return fmt.Errorf("serve: %w", err)
 		}
@@ -155,6 +146,7 @@ func run(logger *slog.Logger) error {
 	case <-stop.Done():
 		logger.Info("localirs shutting down")
 	}
+	stopScheduler()
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()

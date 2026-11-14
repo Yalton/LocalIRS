@@ -34,7 +34,7 @@ func TestRecordPersistsASweepAndItsHosts(t *testing.T) {
 	record := sweep.Record{
 		ID:         uuid.New(),
 		Sweep:      "fast",
-		DatasetID:  uuid.New(),
+		RunID:      uuid.New(),
 		ReceivedAt: time.Now().UTC().Truncate(time.Second),
 		HostCount:  1,
 		Outcome:    sweep.OutcomeOK,
@@ -61,17 +61,17 @@ func TestRecordPersistsASweepAndItsHosts(t *testing.T) {
 	}
 }
 
-func TestRecordingTheSameDatasetTwiceIsANoOp(t *testing.T) {
+func TestRecordingTheSameRunTwiceIsANoOp(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)
 	seeded := seedHost(t, ctx, store, "serviceStore")
 
-	datasetID := uuid.New()
+	runID := uuid.New()
 	build := func() sweep.Record {
 		return sweep.Record{
-			ID:         uuid.New(), // a redelivery is a fresh Record with a new id
+			ID:         uuid.New(), // a second ingest of the run is a fresh Record with a new id
 			Sweep:      "fast",
-			DatasetID:  datasetID,
+			RunID:      runID,
 			ReceivedAt: time.Now().UTC(),
 			HostCount:  1,
 			Outcome:    sweep.OutcomeOK,
@@ -88,7 +88,7 @@ func TestRecordingTheSameDatasetTwiceIsANoOp(t *testing.T) {
 		t.Fatalf("first record: %v", err)
 	}
 	if err := store.Record(ctx, build()); err != nil {
-		t.Fatalf("redelivery must not error: %v", err)
+		t.Fatalf("recording the run again must not error: %v", err)
 	}
 
 	var sweeps, hosts int
@@ -99,57 +99,7 @@ func TestRecordingTheSameDatasetTwiceIsANoOp(t *testing.T) {
 		t.Fatalf("count sweep_hosts: %v", err)
 	}
 	if sweeps != 1 || hosts != 1 {
-		t.Fatalf("at-least-once delivery must yield exactly one sweep, got %d sweeps and %d host rows", sweeps, hosts)
-	}
-}
-
-func TestRecordPersistsAndReadsTheDatasetProcessingCheckpoint(t *testing.T) {
-	ctx, pool := newTestPool(t)
-	store := storage.NewPostgres(pool)
-	seeded := seedHost(t, ctx, store, "serviceStore")
-	sourceID := uuid.New()
-	datasetID := uuid.New()
-	receivedAt := time.Date(2026, 8, 30, 8, 0, 0, 0, time.UTC)
-
-	if err := store.Record(ctx, sweep.Record{
-		ID:         uuid.New(),
-		SourceID:   sourceID,
-		Sweep:      "fast",
-		DatasetID:  datasetID,
-		ReceivedAt: receivedAt,
-		CollectedAt: func() *time.Time {
-			value := receivedAt
-			return &value
-		}(),
-		HostCount: 1,
-		Outcome:   sweep.OutcomeOK,
-		Hosts: []sweep.HostRecord{{
-			HostID:       seeded.ID,
-			Name:         seeded.Name,
-			Reachable:    true,
-			ChecksSHA256: "5555555555555555555555555555555555555555555555555555555555555555",
-		}},
-	}); err != nil {
-		t.Fatalf("record: %v", err)
-	}
-
-	processed, err := store.IsDatasetProcessed(ctx, datasetID)
-	if err != nil {
-		t.Fatalf("is processed: %v", err)
-	}
-	if !processed {
-		t.Fatalf("recorded dataset must have a processing marker")
-	}
-
-	checkpoint, ok, err := store.LastProcessed(ctx, sourceID)
-	if err != nil {
-		t.Fatalf("last processed: %v", err)
-	}
-	if !ok {
-		t.Fatalf("expected a processing checkpoint")
-	}
-	if checkpoint.SourceID != sourceID || checkpoint.DatasetID != datasetID || !checkpoint.ReceivedAt.Equal(receivedAt) {
-		t.Fatalf("checkpoint = %#v, want source=%v dataset=%v at=%v", checkpoint, sourceID, datasetID, receivedAt)
+		t.Fatalf("one run must yield exactly one sweep, got %d sweeps and %d host rows", sweeps, hosts)
 	}
 }
 
@@ -164,7 +114,7 @@ func TestLastReceivedAtDistinguishesNeverRunFromOld(t *testing.T) {
 	seeded := seedHost(t, ctx, store, "serviceStore")
 	at := time.Now().UTC().Truncate(time.Second)
 	if err := store.Record(ctx, sweep.Record{
-		ID: uuid.New(), Sweep: "fast", DatasetID: uuid.New(), ReceivedAt: at,
+		ID: uuid.New(), Sweep: "fast", RunID: uuid.New(), ReceivedAt: at,
 		HostCount: 1, Outcome: sweep.OutcomeOK,
 		Hosts: []sweep.HostRecord{{HostID: seeded.ID, Name: seeded.Name, Reachable: true, ChecksSHA256: "2222222222222222222222222222222222222222222222222222222222222222"}},
 	}); err != nil {
@@ -181,13 +131,10 @@ func TestLastReceivedAtDistinguishesNeverRunFromOld(t *testing.T) {
 }
 
 // TestLastReceivedAtReportsCollectedAtOverReceivedAt proves /healthz's
-// staleness is computed from collection time, not ingest time. Paimon
-// retries a failed delivery with backoff, so after a restart or a brief
-// database outage a dataset collected a long time ago can be stamped
-// received_at = now() -- collected_at is what survives that, and this is
-// the case where the two genuinely disagree: a sweep whose collected_at is
-// old but whose received_at is recent must report the OLD time (and, via
-// the interval math in internal/httpapi, be treated as stale).
+// staleness is computed from collection time, not ingest time: a sweep whose
+// collected_at is old but whose received_at is recent must report the OLD
+// time (and, via the interval math in internal/httpapi, be treated as
+// stale).
 func TestLastReceivedAtReportsCollectedAtOverReceivedAt(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)
@@ -196,7 +143,7 @@ func TestLastReceivedAtReportsCollectedAtOverReceivedAt(t *testing.T) {
 	receivedAt := time.Now().UTC().Truncate(time.Second)
 	collectedAt := receivedAt.Add(-30 * time.Minute)
 	if err := store.Record(ctx, sweep.Record{
-		ID: uuid.New(), Sweep: "fast", DatasetID: uuid.New(),
+		ID: uuid.New(), Sweep: "fast", RunID: uuid.New(),
 		ReceivedAt: receivedAt, CollectedAt: &collectedAt,
 		HostCount: 1, Outcome: sweep.OutcomeOK,
 		Hosts: []sweep.HostRecord{{HostID: seeded.ID, Name: seeded.Name, Reachable: true, ChecksSHA256: "3333333333333333333333333333333333333333333333333333333333333333"}},
@@ -214,9 +161,8 @@ func TestLastReceivedAtReportsCollectedAtOverReceivedAt(t *testing.T) {
 }
 
 // TestLastReceivedAtFallsBackToReceivedAtWhenCollectedAtIsNull covers a row
-// with no collected_at at all -- a pre-migration-002 row, or one where the
-// metadata fetch fell back at ingest time and left CollectedAt nil in the Go
-// struct, which the INSERT stores as SQL NULL.
+// with no collected_at at all -- a pre-migration-002 row, or a Record whose
+// CollectedAt is nil, which the INSERT stores as SQL NULL.
 func TestLastReceivedAtFallsBackToReceivedAtWhenCollectedAtIsNull(t *testing.T) {
 	ctx, pool := newTestPool(t)
 	store := storage.NewPostgres(pool)
@@ -224,7 +170,7 @@ func TestLastReceivedAtFallsBackToReceivedAtWhenCollectedAtIsNull(t *testing.T) 
 
 	receivedAt := time.Now().UTC().Truncate(time.Second)
 	if err := store.Record(ctx, sweep.Record{
-		ID: uuid.New(), Sweep: "fast", DatasetID: uuid.New(),
+		ID: uuid.New(), Sweep: "fast", RunID: uuid.New(),
 		ReceivedAt: receivedAt, CollectedAt: nil,
 		HostCount: 1, Outcome: sweep.OutcomeOK,
 		Hosts: []sweep.HostRecord{{HostID: seeded.ID, Name: seeded.Name, Reachable: true, ChecksSHA256: "4444444444444444444444444444444444444444444444444444444444444444"}},

@@ -22,10 +22,9 @@ const migrationLockKey int64 = 0x10ca1125
 // ApplyMigrations runs every embedded migration that has not run yet, in one
 // transaction under an advisory lock.
 //
-// This is deliberately a sibling of Paimon's runner rather than a shared
-// library: they are two small services, and a shared migration package would
-// couple their release cycles to save perhaps eighty lines. If a third
-// service appears, extract it then.
+// This is deliberately its own small runner rather than a library shared
+// with other services: a shared migration package would couple their release
+// cycles to save perhaps eighty lines.
 func ApplyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 	entries, err := migrationFiles.ReadDir("migrations")
 	if err != nil {
@@ -68,13 +67,12 @@ func ApplyMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 
-	// Named localirs_schema_migrations, not schema_migrations: this
-	// database instance is shared with Paimon (see README), and Paimon's
-	// own migration runner (internal/storage/migrations.go in that
-	// repository) uses a bookkeeping table of exactly that name, with a
-	// different column (version, not name). With no search_path configured
-	// at all -- which is what .env.example shipped before this fix --
-	// both services' migrations land in "public", and whichever one starts
+	// Named localirs_schema_migrations, not schema_migrations: the
+	// database instance may be shared with another service whose own
+	// migration runner uses a bookkeeping table of exactly that name, with
+	// a different column (version, not name). With no search_path
+	// configured at all -- which is what .env.example shipped before this
+	// fix -- both services' migrations land in "public", and whichever one starts
 	// second finds the other's table via this same CREATE TABLE IF NOT
 	// EXISTS (a silent no-op, since the table already exists) and then
 	// fails the very next statement on a column that isn't there. Prefixing

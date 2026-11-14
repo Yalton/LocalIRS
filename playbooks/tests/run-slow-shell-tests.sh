@@ -468,6 +468,27 @@ run_timeout_tests() {
     assert_contains "$stderr_file" "LOCALIRS_SWEEP_TIMEOUT_SECONDS must be a positive integer" "a bad sweep timeout was not explained"
 }
 
+# The trap that passes SIGTERM on to the playbook has to be in place before
+# the playbook starts; set after it, a signal between the two lines ends the
+# wrapper and leaves the playbook running. That window is a few instructions
+# wide and cannot be hit on purpose, so the order is checked in the source.
+run_trap_order_test() {
+    trap_line="$(grep -n "^trap '.*' TERM INT HUP\$" "$run_sweep" | head -n 1 | cut -d: -f1)"
+    start_line="$(grep -n '^timeout --kill-after=.* ansible-playbook .*&$' "$run_sweep" | head -n 1 | cut -d: -f1)"
+    [ -n "$trap_line" ] || fail "run-sweep.sh has no TERM/INT/HUP trap"
+    [ -n "$start_line" ] || fail "run-sweep.sh does not start the playbook as a background job under timeout"
+    [ "$trap_line" -lt "$start_line" ] || fail "run-sweep.sh sets its signal trap after starting the playbook"
+    trap_text="$(sed -n "${trap_line}p" "$run_sweep")"
+    case "$trap_text" in
+        *'[ -n "$playbook_pid" ]'*) ;;
+        *) fail "run-sweep.sh's signal trap does not guard an unset playbook pid" ;;
+    esac
+    case "$trap_text" in
+        *'stop_requested=1'*) ;;
+        *) fail "run-sweep.sh's signal trap does not remember a signal that arrives before the playbook's pid is known" ;;
+    esac
+}
+
 run_wrapper_tests() {
     wrapper_dir="$workdir/wrapper"
     bin_dir="$wrapper_dir/bin"
@@ -617,6 +638,7 @@ run_helper_path_traversal_test
 run_helper_rejection_tests
 run_wrapper_tests
 run_timeout_tests
+run_trap_order_test
 
 sh -n "$update_eol_cache"
 sh -n "$run_sweep"

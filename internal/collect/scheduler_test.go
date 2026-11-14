@@ -79,7 +79,9 @@ func (f *fakeIngestor) ingested() []sweep.Run {
 // runnerFunc adapts a function to Runner.
 type runnerFunc func(ctx context.Context, command string) (Output, error)
 
-func (f runnerFunc) Run(ctx context.Context, command string) (Output, error) { return f(ctx, command) }
+func (f runnerFunc) Run(ctx context.Context, command string, _ []string) (Output, error) {
+	return f(ctx, command)
+}
 
 func okRunner(document string) Runner {
 	return runnerFunc(func(context.Context, string) (Output, error) {
@@ -378,9 +380,17 @@ func TestFirstRunAfterAStart(t *testing.T) {
 			store: &fakeStore{lastRun: map[string]sweep.RunRecord{"fast": {StartedAt: now.Add(-2 * time.Minute), Status: sweep.RunOK}}},
 			want:  now.Add(3 * time.Minute),
 		},
-		"last run failed two minutes ago: still waits, so a restart loop cannot hammer the fleet": {
-			store: &fakeStore{lastRun: map[string]sweep.RunRecord{"fast": {StartedAt: now.Add(-2 * time.Minute), Status: sweep.RunFailed}}},
+		"last run failed two minutes ago, interval shorter than the retry delay: waits out the interval, so a restart loop cannot hammer the fleet": {
+			store: &fakeStore{lastRun: map[string]sweep.RunRecord{"fast": {StartedAt: now.Add(-2 * time.Minute), FinishedAt: now.Add(-time.Minute), Status: sweep.RunFailed}}},
 			want:  now.Add(3 * time.Minute),
+		},
+		"last run is in the future (the clock was set back): runs at once": {
+			store: &fakeStore{lastRun: map[string]sweep.RunRecord{"fast": {StartedAt: now.Add(time.Hour), FinishedAt: now.Add(time.Hour), Status: sweep.RunOK}}},
+			want:  now,
+		},
+		"last stored document is in the future: runs at once": {
+			store: &fakeStore{lastReceived: map[string]time.Time{"fast": now.Add(2 * time.Minute)}},
+			want:  now,
 		},
 		"overdue: runs at once": {
 			store: &fakeStore{lastRun: map[string]sweep.RunRecord{"fast": {StartedAt: now.Add(-time.Hour), Status: sweep.RunOK}}},
@@ -438,5 +448,337 @@ func TestWithStderrKeepsTheErrorStorable(t *testing.T) {
 	}
 	if strings.ToValidUTF8(message, "") != message {
 		t.Fatalf("message is not valid UTF-8 after the cut")
+	}
+}
+
+// blockingStore never answers a read until the caller's context ends, like
+// a database connection that has stopped responding.
+type blockingStore struct{ *fakeStore }
+
+func (b blockingStore) LastRun(ctx context.Context, _ string) (sweep.RunRecord, bool, error) {
+	<-ctx.Done()
+	return sweep.RunRecord{}, false, ctx.Err()
+}
+
+func (b blockingStore) LastReceivedAt(ctx context.Context, _ string) (time.Time, bool, error) {
+	<-ctx.Done()
+	return time.Time{}, false, ctx.Err()
+}
+
+// blockingIngestor is an ingest whose database call never returns.
+type blockingIngestor struct{}
+
+func (blockingIngestor) Ingest(ctx context.Context, _ sweep.Run) (sweep.Record, error) {
+	<-ctx.Done()
+	return sweep.Record{}, ctx.Err()
+}
+
+// within fails the test if do has not returned after limit, instead of
+// hanging the whole test binary.
+func within(t *testing.T, limit time.Duration, what string, do func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); do() }()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		t.Fatalf("%s did not return within %s", what, limit)
+	}
+}
+
+func TestRunOnceBoundsAnIngestThatNeverReturns(t *testing.T) {
+	store := &fakeStore{}
+	scheduler := newTestScheduler(t, []Spec{fastSpec()}, okRunner("{}"), blockingIngestor{}, store, Options{IngestTimeout: 30 * time.Millisecond})
+
+	var run sweep.RunRecord
+	within(t, 3*time.Second, "a run whose ingest hangs", func() {
+		run = scheduler.RunOnce(context.Background(), fastSpec())
+	})
+
+	if run.Status != sweep.RunFailed || !strings.Contains(run.Error, "ingest") || !strings.Contains(run.Error, "deadline") {
+		t.Fatalf("run = %#v, want failed with the ingest deadline as the reason", run)
+	}
+	if recorded := store.recorded(); len(recorded) != 1 || recorded[0].Status != sweep.RunFailed {
+		t.Fatalf("recorded = %#v, want the failed run", recorded)
+	}
+}
+
+func TestTheIngestTimeoutDefaultsToTenMinutes(t *testing.T) {
+	scheduler := newTestScheduler(t, []Spec{fastSpec()}, okRunner("{}"), &fakeIngestor{}, &fakeStore{}, Options{})
+	if scheduler.ingestTimeout != 10*time.Minute || scheduler.storeTimeout != 10*time.Second {
+		t.Fatalf("ingest timeout = %s, store timeout = %s, want 10m and 10s", scheduler.ingestTimeout, scheduler.storeTimeout)
+	}
+}
+
+func TestFirstRunBoundsStoreReadsThatNeverReturn(t *testing.T) {
+	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	scheduler := newTestScheduler(t, []Spec{fastSpec()}, okRunner("{}"), &fakeIngestor{}, blockingStore{&fakeStore{}},
+		Options{Now: func() time.Time { return now }, StoreTimeout: 30 * time.Millisecond})
+
+	var got time.Time
+	within(t, 3*time.Second, "the first-run decision against a hung store", func() {
+		got = scheduler.firstRun(context.Background(), fastSpec())
+	})
+	if !got.Equal(now) {
+		t.Fatalf("first run at %v, want now: a sweep whose history cannot be read runs at once", got)
+	}
+}
+
+// TestFirstRunAfterAFailedRunOfALongSweep covers the 24-hour sweep, whose
+// interval is longer than the retry delay.
+func TestFirstRunAfterAFailedRunOfALongSweep(t *testing.T) {
+	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	spec := Spec{Sweep: "slow", Command: "x", Interval: 24 * time.Hour, Timeout: 30 * time.Minute}
+	ranAt := func(started, finished time.Duration, status string) map[string]sweep.RunRecord {
+		return map[string]sweep.RunRecord{"slow": {StartedAt: now.Add(started), FinishedAt: now.Add(finished), Status: status}}
+	}
+
+	for name, tc := range map[string]struct {
+		store *fakeStore
+		want  time.Time
+	}{
+		"failed, ended two minutes ago: retried 15 minutes after it ended": {
+			store: &fakeStore{lastRun: ranAt(-3*time.Minute, -2*time.Minute, sweep.RunFailed)},
+			want:  now.Add(13 * time.Minute),
+		},
+		"timed out, ended two minutes ago: the same": {
+			store: &fakeStore{lastRun: ranAt(-32*time.Minute, -2*time.Minute, sweep.RunTimeout)},
+			want:  now.Add(13 * time.Minute),
+		},
+		"invalid document, ended two minutes ago: the same": {
+			store: &fakeStore{lastRun: ranAt(-3*time.Minute, -2*time.Minute, sweep.RunInvalid)},
+			want:  now.Add(13 * time.Minute),
+		},
+		"failed an hour ago: the retry is overdue, runs at once": {
+			store: &fakeStore{lastRun: ranAt(-61*time.Minute, -time.Hour, sweep.RunFailed)},
+			want:  now,
+		},
+		"ok two minutes ago: waits out the interval": {
+			store: &fakeStore{lastRun: ranAt(-3*time.Minute, -2*time.Minute, sweep.RunOK)},
+			want:  now.Add(24*time.Hour - 3*time.Minute),
+		},
+		"failed, but a document was stored after that run started: the document decides": {
+			store: &fakeStore{
+				lastRun:      ranAt(-3*time.Hour, -3*time.Hour+time.Minute, sweep.RunFailed),
+				lastReceived: map[string]time.Time{"slow": now.Add(-time.Hour)},
+			},
+			want: now.Add(23 * time.Hour),
+		},
+		"failed, with an older document stored: the failed run decides": {
+			store: &fakeStore{
+				lastRun:      ranAt(-3*time.Minute, -2*time.Minute, sweep.RunFailed),
+				lastReceived: map[string]time.Time{"slow": now.Add(-10 * time.Hour)},
+			},
+			want: now.Add(13 * time.Minute),
+		},
+		"failed, ending in the future: runs at once": {
+			store: &fakeStore{lastRun: ranAt(time.Hour, time.Hour+time.Minute, sweep.RunFailed)},
+			want:  now,
+		},
+	} {
+		scheduler := newTestScheduler(t, []Spec{spec}, okRunner("{}"), &fakeIngestor{}, tc.store, Options{Now: func() time.Time { return now }})
+		if got := scheduler.firstRun(context.Background(), spec); !got.Equal(tc.want) {
+			t.Fatalf("%s: first run at %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestNextRunRetriesALongSweepSoonAfterAFailure(t *testing.T) {
+	started := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	slow := Spec{Sweep: "slow", Interval: 24 * time.Hour, Timeout: 30 * time.Minute}
+	fast := Spec{Sweep: "fast", Interval: 5 * time.Minute, Timeout: 4 * time.Minute}
+
+	for name, tc := range map[string]struct {
+		spec     Spec
+		finished time.Time
+		status   string
+		want     time.Time
+	}{
+		"slow ok: a full interval from the start":             {slow, started.Add(10 * time.Minute), sweep.RunOK, started.Add(24 * time.Hour)},
+		"slow failed: 15 minutes after it ended":              {slow, started.Add(time.Minute), sweep.RunFailed, started.Add(16 * time.Minute)},
+		"slow timed out: 15 minutes after it ended":           {slow, started.Add(30 * time.Minute), sweep.RunTimeout, started.Add(45 * time.Minute)},
+		"slow invalid: 15 minutes after it ended":             {slow, started.Add(time.Minute), sweep.RunInvalid, started.Add(16 * time.Minute)},
+		"fast failed: its interval is the shorter, unchanged": {fast, started.Add(time.Minute), sweep.RunFailed, started.Add(5 * time.Minute)},
+		"fast ok": {fast, started.Add(time.Minute), sweep.RunOK, started.Add(5 * time.Minute)},
+		"fast overran its interval: the missed start is skipped": {fast, started.Add(7 * time.Minute), sweep.RunOK, started.Add(10 * time.Minute)},
+		"interrupted by shutdown counts as not ok":               {slow, started.Add(time.Minute), RunInterrupted, started.Add(16 * time.Minute)},
+	} {
+		if got := nextRun(tc.spec, started, tc.finished, tc.status); !got.Equal(tc.want) {
+			t.Fatalf("%s: next run at %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// TestTheLoopRetriesAFailedLongSweepBeforeItsInterval runs the real loop on
+// a clock the test moves: after a failed slow run nothing happens for 14
+// minutes, the retry runs once 15 have passed, and after that success the
+// sweep is back on its 24-hour interval.
+func TestTheLoopRetriesAFailedLongSweepBeforeItsInterval(t *testing.T) {
+	var clock atomic.Int64
+	start := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	clock.Store(start.UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+
+	var calls atomic.Int32
+	runner := runnerFunc(func(context.Context, string) (Output, error) {
+		if calls.Add(1) == 1 {
+			return Output{}, errors.New("sweep command failed: exit status 1")
+		}
+		return Output{Stdout: []byte("{}")}, nil
+	})
+	store := &fakeStore{}
+	spec := Spec{Sweep: "slow", Command: "slow", Interval: 24 * time.Hour, Timeout: 30 * time.Minute}
+	scheduler := newTestScheduler(t, []Spec{spec}, runner, &fakeIngestor{}, store, Options{Now: now})
+
+	// The loop sleeps on a real timer for the time left on the test's
+	// clock, so each step below starts a fresh loop, as a restart would;
+	// firstRun then applies the same rule to the recorded run.
+	runUntil := func(what string, want int) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); scheduler.loop(ctx, spec) }()
+		if want > len(store.recorded()) {
+			waitFor(t, 5*time.Second, what, func() bool { return len(store.recorded()) >= want })
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+		cancel()
+		<-done
+		if got := len(store.recorded()); got != want {
+			t.Fatalf("%s: %d runs recorded, want %d", what, got, want)
+		}
+		store.mu.Lock()
+		store.lastRun = map[string]sweep.RunRecord{"slow": store.runs[len(store.runs)-1]}
+		store.mu.Unlock()
+	}
+
+	runUntil("the first run, which fails", 1)
+	clock.Store(start.Add(14 * time.Minute).UnixNano())
+	runUntil("14 minutes after the failure: no retry yet", 1)
+	clock.Store(start.Add(15 * time.Minute).UnixNano())
+	runUntil("15 minutes after the failure: the retry", 2)
+	if recorded := store.recorded(); recorded[0].Status != sweep.RunFailed || recorded[1].Status != sweep.RunOK {
+		t.Fatalf("recorded = %#v, want a failed run then an ok one", recorded)
+	}
+	clock.Store(start.Add(15*time.Minute + 23*time.Hour).UnixNano())
+	runUntil("23 hours after the successful retry: nothing, the sweep is back on its interval", 2)
+	clock.Store(start.Add(15*time.Minute + 24*time.Hour).UnixNano())
+	runUntil("24 hours after the successful retry: the next regular run", 3)
+}
+
+func TestAPanicInARunIsRecordedAsFailed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		runner   Runner
+		ingestor Ingestor
+	}{
+		"in the command runner": {runnerFunc(func(context.Context, string) (Output, error) { panic("runner bug") }), &fakeIngestor{}},
+		"in the ingest":         {okRunner("{}"), panickingIngestor{}},
+	} {
+		store := &fakeStore{}
+		scheduler := newTestScheduler(t, []Spec{fastSpec()}, tc.runner, tc.ingestor, store, Options{})
+
+		run := scheduler.RunOnce(context.Background(), fastSpec())
+
+		if run.Status != sweep.RunFailed || !strings.Contains(run.Error, "panic: ") || !strings.Contains(run.Error, "bug") || run.FinishedAt.IsZero() {
+			t.Fatalf("%s: run = %#v, want failed, finished, with the panic as the reason", name, run)
+		}
+		if recorded := store.recorded(); len(recorded) != 1 || recorded[0].ID != run.ID || recorded[0].Status != sweep.RunFailed {
+			t.Fatalf("%s: recorded = %#v, want the failed run", name, recorded)
+		}
+	}
+}
+
+type panickingIngestor struct{}
+
+func (panickingIngestor) Ingest(context.Context, sweep.Run) (sweep.Record, error) {
+	panic("ingest bug")
+}
+
+// TestAPanicInOneSweepStopsNeitherItNorTheOther runs both loops: the fast
+// sweep's first run panics, and afterwards the fast sweep runs again and the
+// slow sweep runs as if nothing had happened.
+func TestAPanicInOneSweepStopsNeitherItNorTheOther(t *testing.T) {
+	var fastCalls atomic.Int32
+	runner := runnerFunc(func(_ context.Context, command string) (Output, error) {
+		if command == "fast" && fastCalls.Add(1) == 1 {
+			panic("nil map in the fast path")
+		}
+		return Output{Stdout: []byte("{}")}, nil
+	})
+	store := &fakeStore{}
+	specs := []Spec{
+		{Sweep: "fast", Command: "fast", Interval: 20 * time.Millisecond, Timeout: time.Minute},
+		{Sweep: "slow", Command: "slow", Interval: time.Hour, Timeout: time.Minute},
+	}
+	scheduler := newTestScheduler(t, specs, runner, &fakeIngestor{}, store, Options{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); scheduler.Run(ctx) }()
+	waitFor(t, 5*time.Second, "the panicked fast run on record, a later fast run, and the slow run", func() bool {
+		var panicked, fastOK, slowOK bool
+		for _, run := range store.recorded() {
+			switch {
+			case run.Sweep == "fast" && run.Status == sweep.RunFailed && strings.Contains(run.Error, "panic"):
+				panicked = true
+			case run.Sweep == "fast" && run.Status == sweep.RunOK:
+				fastOK = true
+			case run.Sweep == "slow" && run.Status == sweep.RunOK:
+				slowOK = true
+			}
+		}
+		return panicked && fastOK && slowOK
+	})
+	cancel()
+	<-done
+}
+
+// envRunner records the per-run settings the scheduler passes.
+type envRunner struct {
+	mu   sync.Mutex
+	envs map[string][]string
+}
+
+func (r *envRunner) Run(_ context.Context, command string, env []string) (Output, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.envs == nil {
+		r.envs = map[string][]string{}
+	}
+	r.envs[command] = env
+	return Output{Stdout: []byte("{}")}, nil
+}
+
+func TestEachRunGivesTheWrapperALimitUnderTheSweepsOwnTimeout(t *testing.T) {
+	runner := &envRunner{}
+	fast := Spec{Sweep: "fast", Command: "fast", Interval: 5 * time.Minute, Timeout: 240 * time.Second}
+	slow := Spec{Sweep: "slow", Command: "slow", Interval: 24 * time.Hour, Timeout: 1800 * time.Second}
+	scheduler := newTestScheduler(t, []Spec{fast, slow}, runner, &fakeIngestor{}, &fakeStore{}, Options{})
+
+	scheduler.RunOnce(context.Background(), fast)
+	scheduler.RunOnce(context.Background(), slow)
+
+	for command, want := range map[string]string{"fast": "LOCALIRS_SWEEP_TIMEOUT_SECONDS=220", "slow": "LOCALIRS_SWEEP_TIMEOUT_SECONDS=1740"} {
+		if got := runner.envs[command]; len(got) != 1 || got[0] != want {
+			t.Fatalf("%s run was given %v, want [%s]", command, got, want)
+		}
+	}
+}
+
+func TestWrapperTimeoutSeconds(t *testing.T) {
+	for timeout, want := range map[time.Duration]int{
+		240 * time.Second:        220,  // the fast default
+		1800 * time.Second:       1740, // the slow default
+		600 * time.Second:        580,  // margin is 20 s up to a 10-minute timeout
+		2 * time.Hour:            6960, // then a thirtieth of the timeout
+		30 * time.Second:         10,
+		20 * time.Second:         1, // never zero: the wrapper refuses 0
+		time.Second:              1,
+		90500 * time.Millisecond: 70, // whole seconds, rounded down
+	} {
+		if got := WrapperTimeoutSeconds(timeout); got != want {
+			t.Fatalf("wrapper limit for a %s timeout = %d, want %d", timeout, got, want)
+		}
 	}
 }

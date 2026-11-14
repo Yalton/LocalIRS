@@ -15,8 +15,8 @@ import (
 
 // DefaultStopGrace is how long a command gets between SIGTERM and SIGKILL.
 // run-sweep.sh passes the SIGTERM on to timeout(1), which gives
-// ansible-playbook 10 seconds before it kills it, so the grace has to be
-// longer than that.
+// ansible-playbook 10 seconds before it kills it, and the wrapper exits only
+// after that, so the grace has to be longer than 10 seconds.
 const DefaultStopGrace = 15 * time.Second
 
 // stderrTailBytes is how much of the end of a command's stderr is kept for
@@ -35,7 +35,7 @@ type ExecRunner struct {
 	StopGrace time.Duration
 }
 
-func (r ExecRunner) Run(ctx context.Context, command string) (Output, error) {
+func (r ExecRunner) Run(ctx context.Context, command string, env []string) (Output, error) {
 	if r.MaxOutputBytes <= 0 {
 		return Output{}, errors.New("sweep command output limit must be positive")
 	}
@@ -53,9 +53,15 @@ func (r ExecRunner) Run(ctx context.Context, command string) (Output, error) {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	// The command gets its own process group so that stopping it reaches
-	// everything it started (run-sweep.sh, ansible-playbook, ssh), not only
-	// the shell.
+	// The command gets its own process group, and stopping it signals that
+	// group: the shell and whatever it started that stayed in the group.
+	// That does not include ansible-playbook under run-sweep.sh: the wrapper
+	// starts it through timeout(1), which moves itself and the playbook into
+	// a group of their own. Stopping those is the wrapper's job. It traps
+	// SIGTERM and passes it to timeout(1), which signals the playbook's
+	// group and kills it 10 seconds later if it is still there; the wrapper
+	// exits once that is done. StopGrace is longer than those 10 seconds so
+	// the wrapper is not killed while it still has that to do.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -63,7 +69,7 @@ func (r ExecRunner) Run(ctx context.Context, command string) (Output, error) {
 		}
 		return nil
 	}
-	cmd.Env = commandEnviron(os.Environ())
+	cmd.Env = commandEnviron(os.Environ(), env)
 	cmd.WaitDelay = grace
 
 	if err := cmd.Start(); err != nil {
@@ -72,8 +78,7 @@ func (r ExecRunner) Run(ctx context.Context, command string) (Output, error) {
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		// The command was stopped. Whatever in its process group ignored
-		// SIGTERM for the whole grace period is killed, so nothing is left
-		// holding the fleet's SSH connections.
+		// SIGTERM for the whole grace period is killed.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 
@@ -171,13 +176,29 @@ func (b *tailBuffer) String() string {
 // withheldEnv are the service's own credentials. A sweep command has no use
 // for them, and it starts ansible-playbook and ssh, so they are not passed
 // on. Everything else is: the command needs HOME, PATH, the SSH agent and
-// the LOCALIRS_SLOW_* and LOCALIRS_SWEEP_TIMEOUT_SECONDS settings.
+// the LOCALIRS_SLOW_* settings.
 var withheldEnv = []string{"LOCALIRS_DATABASE_URL", "LOCALIRS_AUTH_TOKEN", "LOCALIRS_READ_TOKEN"}
 
-func commandEnviron(environ []string) []string {
-	kept := make([]string, 0, len(environ))
+// withheldEnvPrefix covers the settings of the retired external collector.
+// An environment file from before may still carry them, a token and a
+// webhook secret among them.
+const withheldEnvPrefix = "LOCALIRS_PAIMON_"
+
+// commandEnviron is the environment a sweep command gets: the service's,
+// without the withheld names and without any name overrides sets, followed
+// by overrides.
+func commandEnviron(environ, overrides []string) []string {
+	overridden := make(map[string]bool, len(overrides))
+	for _, entry := range overrides {
+		name, _, _ := strings.Cut(entry, "=")
+		overridden[name] = true
+	}
+	kept := make([]string, 0, len(environ)+len(overrides))
 	for _, entry := range environ {
 		name, _, _ := strings.Cut(entry, "=")
+		if overridden[name] || strings.HasPrefix(name, withheldEnvPrefix) {
+			continue
+		}
 		withheld := false
 		for _, secret := range withheldEnv {
 			if name == secret {
@@ -189,5 +210,5 @@ func commandEnviron(environ []string) []string {
 			kept = append(kept, entry)
 		}
 	}
-	return kept
+	return append(kept, overrides...)
 }

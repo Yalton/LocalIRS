@@ -136,11 +136,22 @@ esac
 
 # The playbook runs as a background job so that a SIGTERM from the caller
 # (its timeout firing first, or the service stopping) interrupts wait and is
-# passed on to
-# timeout(1), which signals the playbook's process group.
+# passed on to timeout(1), which signals the playbook's process group. The
+# caller cannot do that itself: timeout(1) puts the playbook in a group of
+# its own, which a signal sent to this script's group does not reach.
+#
+# The trap is set before the job starts. Set after it, a SIGTERM arriving
+# between the two lines would end this script and leave the playbook
+# running. A signal that arrives before the job's pid is known is remembered
+# and passed on as soon as it is.
+playbook_pid=
+stop_requested=
+trap 'stop_requested=1; if [ -n "$playbook_pid" ]; then kill -TERM "$playbook_pid" 2>/dev/null || true; fi' TERM INT HUP
 timeout --kill-after=10 "$sweep_timeout" ansible-playbook "$@" >&2 &
 playbook_pid=$!
-trap 'kill -TERM "$playbook_pid" 2>/dev/null || true' TERM INT HUP
+if [ -n "$stop_requested" ]; then
+    kill -TERM "$playbook_pid" 2>/dev/null || true
+fi
 playbook_status=0
 wait "$playbook_pid" || playbook_status=$?
 if [ "$playbook_status" -gt 128 ] && kill -0 "$playbook_pid" 2>/dev/null; then

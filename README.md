@@ -146,29 +146,53 @@ LocalIRS runs the two sweep commands itself (`internal/collect`).
 - **On start.** A sweep's first run is due one interval after its last run
   started or its last stored sweep was collected, whichever is later (the
   second covers sweeps stored before `sweep_runs` existed). If that time has
-  passed, or the sweep has never run, it runs at once. So a quick restart does not repeat the
+  passed, the sweep has never run, or the last time on record is in the
+  future (the clock was set back), it runs at once. So a quick restart does not repeat the
   24-hour slow sweep, and a start after a long stop looks at the fleet
   immediately. The HTTP listener does not wait for either.
 - **Timeout.** A run that passes its timeout gets `SIGTERM`, sent to the
-  command's whole process group, and `SIGKILL` 15 seconds later if anything
-  is still running. `run-sweep.sh` also bounds the playbook itself (220
-  seconds fast, 1740 slow), below the default timeouts, so in practice the
-  wrapper stops first and exits non-zero.
+  command's process group, and that group gets `SIGKILL` 15 seconds later
+  if the command has not exited. The signal reaches `run-sweep.sh` but not
+  `ansible-playbook`: the wrapper starts the playbook through `timeout(1)`,
+  which puts it in a process group of its own. Stopping the playbook is the
+  wrapper's job. It traps `SIGTERM` and passes it to `timeout(1)`, which
+  signals the playbook's group and kills it 10 seconds later if it is still
+  there; the wrapper exits after that, inside the 15 seconds. A sweep
+  command that is not `run-sweep.sh` must likewise stop what it started when
+  it gets `SIGTERM`, or keep it in its own process group.
+- **The wrapper's own limit.** `run-sweep.sh` bounds the playbook with
+  `LOCALIRS_SWEEP_TIMEOUT_SECONDS`. LocalIRS sets that variable for every
+  run from the sweep's own timeout: the timeout less 20 seconds or one
+  thirtieth of it, whichever is larger (220 for the fast default of 240,
+  1740 for the slow default of 1800). So in practice the wrapper stops the
+  playbook first, says why on stderr and exits non-zero, and the timeout
+  above is the backstop. A `LOCALIRS_SWEEP_TIMEOUT_SECONDS` in the service's
+  environment is overridden; change `LOCALIRS_SWEEP_FAST_TIMEOUT` or
+  `LOCALIRS_SWEEP_SLOW_TIMEOUT` instead.
 - **Output.** Stdout is read up to `LOCALIRS_SWEEP_MAX_OUTPUT_BYTES`; past
   that the command is stopped. Only the last 2 KB of stderr are kept, for
   the failure record.
 - **Failures.** A command that exits non-zero, times out, prints too much,
   or prints something that is not a sweep document is recorded and logged
-  (`error_class=sweep_failed`, `sweep_timeout` or `sweep_invalid`), and the
-  sweep runs again at its next interval. Nothing a sweep does stops the
-  service.
+  (`error_class=sweep_failed`, `sweep_timeout` or `sweep_invalid`). Storing
+  a document has a 10-minute limit; passing it is a `failed` run too. A
+  panic during a run is caught, logged with its stack
+  (`error_class=sweep_panic`) and recorded as `failed`. Nothing a sweep does
+  stops the service or the other sweep.
+- **Retry.** After a run that was not `ok`, the sweep is tried again at its
+  next interval or 15 minutes after the run ended, whichever is sooner. For
+  the fast sweep that is its normal schedule; for the slow sweep it means a
+  failure does not stand for 24 hours. The rule survives a restart. After
+  an `ok` run the sweep is back on its interval.
 - **Shutdown.** On `SIGTERM` or `SIGINT`, LocalIRS stops a running sweep the
   same way as on a timeout, waits for it to be gone, then closes the
   listener. A run interrupted this way is not recorded, so the sweep counts
   as due on the next start.
 - **Environment.** The command inherits LocalIRS's environment except
-  `LOCALIRS_DATABASE_URL`, `LOCALIRS_AUTH_TOKEN` and `LOCALIRS_READ_TOKEN`,
-  which the sweep has no use for.
+  `LOCALIRS_DATABASE_URL`, `LOCALIRS_AUTH_TOKEN`, `LOCALIRS_READ_TOKEN` and
+  every `LOCALIRS_PAIMON_*` name (an old environment file may still carry a
+  token and a webhook secret there), which the sweep has no use for, and
+  with `LOCALIRS_SWEEP_TIMEOUT_SECONDS` set as described above.
 
 Every finished run has a row in `sweep_runs`: its id, sweep, start and finish
 time, `status` (`ok`, `invalid`, `failed` or `timeout`), exit code, output
@@ -220,7 +244,14 @@ ExecStart=/opt/localirs/localirs
 # Leave room for a running sweep to be stopped: 15 s grace plus the listener.
 TimeoutStopSec=45
 Restart=on-failure
+RestartSec=5
 ```
+
+`ansible-playbook` (and `timeout`, `sh`, `ssh`) must be on the unit's `PATH`
+for that user. A unit does not read the user's shell profile, so if Ansible
+is installed somewhere like `~/.local/bin` or a virtualenv, add an
+`Environment=PATH=...` line that includes it. A missing `ansible-playbook`
+shows up as every run `failed` with `not found` in `sweep_runs.error`.
 
 Keep the default `KillMode=control-group`. `After=docker.service` applies
 only when the database runs in a container on the same host.

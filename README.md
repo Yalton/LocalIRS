@@ -128,6 +128,12 @@ same list with working defaults):
   and a second is not. Every run that produces a document stores a sweep,
   whether or not the fleet changed, so a sweep is stale exactly when no run
   has produced a document for that long.
+- `LOCALIRS_SWEEP_RETENTION` -- how long sweep history (`sweeps`,
+  `sweep_hosts` and `sweep_runs` rows) is kept. Defaults to `30d`. The value
+  is a whole number of days (`30d`, `7d`) or a Go duration of at least one
+  hour (`720h`, `36h`). `0` or `off` switches pruning off and keeps every
+  row. Any other value, such as `30` with no unit, stops LocalIRS at startup
+  with an error that names the setting. See "Sweep history retention" below.
 
 A setting from an earlier build that this one does not read (the
 `LOCALIRS_PAIMON_*` group) is ignored, so an old environment file still
@@ -205,6 +211,47 @@ psql "$LOCALIRS_DATABASE_URL" -c \
   "SELECT sweep, started_at, finished_at, status, exit_code, output_bytes, left(error, 200)
    FROM sweep_runs ORDER BY started_at DESC LIMIT 10"
 ```
+
+### Sweep history retention
+
+Every run that produces a document stores one `sweeps` row and one
+`sweep_hosts` row per host, and every run stores a `sweep_runs` row: about
+288 fast runs a day. LocalIRS deletes the old ones itself. Once at startup
+and then every 24 hours it deletes:
+
+- `sweeps` rows whose `received_at` is older than `LOCALIRS_SWEEP_RETENTION`,
+  together with their `sweep_hosts` rows;
+- `sweep_runs` rows whose `started_at` is older than it.
+
+The newest `sweeps` row and the newest `sweep_runs` row of each sweep (`fast`,
+`slow`) are always kept, however old. `/healthz` and the decision when a
+sweep first runs after a restart read exactly those rows, so a sweep that
+has not produced a document for longer than the retention still reports its
+real last time instead of "never".
+
+Nothing else is deleted. `findings`, `finding_events` and
+`container_inventory` are not touched. They hold a run id as a plain value
+with no foreign key, so a finding or event keeps reporting the id of the run
+that wrote it after that run's `sweeps` and `sweep_runs` rows are gone; the
+id then matches no row, as an old `dataset_id` never did.
+
+The rows go in batches, oldest first (500 sweeps with their host rows, or
+5,000 runs, per transaction), so the first prune of tables that have grown
+for a long time holds no long lock. Each prune logs one line:
+
+```
+level=INFO msg="sweep history pruned" older_than=... retention=720h0m0s sweeps=288 sweep_hosts=5760 sweep_runs=290 duration=41ms
+```
+
+A prune that fails is logged at `ERROR` (`sweep history prune failed`), with
+the counts of what it did delete, and is tried again 24 hours later or at
+the next start. It runs beside the sweeps and never stops or delays them. A
+prune is given 10 minutes; what it did not reach waits for the next one.
+PostgreSQL's autovacuum reuses the freed space; the files on disk do not
+shrink by themselves.
+
+To keep everything, set `LOCALIRS_SWEEP_RETENTION=0` (or `off`) and restart.
+Rows already deleted cannot be brought back except from a database backup.
 
 ### Run ids and `dataset_id`
 

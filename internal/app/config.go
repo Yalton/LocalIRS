@@ -34,11 +34,22 @@ type Config struct {
 	// absence is worth reporting. Two intervals means one missed sweep is
 	// tolerated as a transient and two is not.
 	SweepStaleFactor int
+	// SweepRetention is how long sweeps, sweep_hosts and sweep_runs rows are
+	// kept before the daily prune deletes them. Zero means pruning is off.
+	SweepRetention time.Duration
 }
 
 const DefaultHTTPAddr = "127.0.0.1:8090"
 const DefaultInventoryPath = "playbooks/inventory.yml"
 const DefaultSweepStaleFactor = 2
+
+// DefaultSweepRetention keeps 30 days of sweep history: about 8,640 fast
+// sweeps and 30 slow ones.
+const DefaultSweepRetention = 30 * 24 * time.Hour
+
+// MinSweepRetention is the shortest retention accepted. Anything shorter is
+// far more likely a typing mistake than a wish to keep under an hour.
+const MinSweepRetention = time.Hour
 
 // The sweep defaults are the values LocalIRS has always collected with:
 // the wrapper at its deployed path, the fast sweep every five minutes with a
@@ -134,6 +145,11 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		staleFactor = parsed
 	}
 
+	retention, err := parseSweepRetention(getenv("LOCALIRS_SWEEP_RETENTION"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		HTTPAddr:            httpAddr,
 		DatabaseURL:         databaseURL,
@@ -144,7 +160,40 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		SlowSweep:           slowSweep,
 		SweepMaxOutputBytes: maxOutputBytes,
 		SweepStaleFactor:    staleFactor,
+		SweepRetention:      retention,
 	}, nil
+}
+
+// parseSweepRetention reads LOCALIRS_SWEEP_RETENTION. Unset or empty is the
+// default. "0" or "off" switches pruning off and is returned as zero.
+// Otherwise the value is a whole number of days ("30d") or a Go duration
+// ("720h", "36h30m") of at least MinSweepRetention. Anything else is an
+// error: a retention that cannot be read must not be guessed, in either
+// direction.
+func parseSweepRetention(raw string) (time.Duration, error) {
+	const name = "LOCALIRS_SWEEP_RETENTION"
+	// maxDays keeps the multiplication below inside a time.Duration.
+	const maxDays = 36500
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "":
+		return DefaultSweepRetention, nil
+	case "0", "off":
+		return 0, nil
+	}
+	invalid := fmt.Errorf("%s must be a number of days such as 30d, a duration of at least %s such as 720h, or 0 or off to keep everything, got %q", name, MinSweepRetention, raw)
+	if digits, ok := strings.CutSuffix(value, "d"); ok {
+		days, err := strconv.Atoi(digits)
+		if err != nil || days < 1 || days > maxDays || strings.TrimLeft(digits, "0123456789") != "" {
+			return 0, invalid
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil || parsed < MinSweepRetention {
+		return 0, invalid
+	}
+	return parsed, nil
 }
 
 // loadSweepConfig reads LOCALIRS_SWEEP_<NAME>_COMMAND, _INTERVAL and

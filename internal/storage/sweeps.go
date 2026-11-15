@@ -114,4 +114,130 @@ func (p *Postgres) LastReceivedAt(ctx context.Context, sweepName string) (time.T
 	return receivedAt, true, nil
 }
 
+// Batch sizes of PruneSweepHistory. Each batch is its own short transaction,
+// so the first prune of a table that has grown for months never holds a
+// lock, or one transaction's worth of dead rows, for the whole backlog. A
+// sweeps batch also deletes its sweep_hosts rows, one per host per sweep.
+const (
+	PruneSweepBatch = 500
+	PruneRunBatch   = 5000
+)
+
+// PruneSweepHistory deletes the sweeps rows received before `before`, with
+// their sweep_hosts rows, and the sweep_runs rows started before it. For
+// each sweep name it always keeps the newest sweeps row and the newest
+// sweep_runs row, however old they are: LastReceivedAt and LastRun read
+// exactly those rows, and /healthz and the scheduler's first-run decision
+// depend on them.
+//
+// Nothing else is touched. findings, finding_events and container_inventory
+// carry a run_id (or an older dataset_id) as a plain value with no foreign
+// key, and no query looks a sweeps or sweep_runs row up by it, so those rows
+// are unaffected by the deletes here.
+//
+// The deletes run in batches, oldest first, each committed on its own. On an
+// error the result still counts what the batches before it deleted.
+func (p *Postgres) PruneSweepHistory(ctx context.Context, before time.Time) (sweep.PruneResult, error) {
+	var result sweep.PruneResult
+
+	names, err := p.sweepNames(ctx, "sweeps")
+	if err != nil {
+		return result, err
+	}
+	for _, name := range names {
+		for {
+			sweeps, hosts, err := p.pruneSweepBatch(ctx, name, before)
+			result.Sweeps += sweeps
+			result.SweepHosts += hosts
+			if err != nil {
+				return result, err
+			}
+			if sweeps < PruneSweepBatch {
+				break
+			}
+		}
+	}
+
+	names, err = p.sweepNames(ctx, "sweep_runs")
+	if err != nil {
+		return result, err
+	}
+	for _, name := range names {
+		for {
+			// started_at < max(started_at) spares the row LastRun reads.
+			tag, err := p.pool.Exec(ctx, `
+				DELETE FROM sweep_runs WHERE id IN (
+					SELECT id FROM sweep_runs
+					WHERE sweep = $1 AND started_at < $2
+					  AND started_at < (SELECT max(started_at) FROM sweep_runs WHERE sweep = $1)
+					ORDER BY started_at ASC
+					LIMIT $3
+				)
+			`, name, before, PruneRunBatch)
+			if err != nil {
+				return result, err
+			}
+			result.SweepRuns += tag.RowsAffected()
+			if tag.RowsAffected() < PruneRunBatch {
+				break
+			}
+		}
+	}
+	return result, nil
+}
+
+// sweepNames lists the distinct sweep names in sweeps or sweep_runs. The
+// prune works one name at a time so each batch is a range scan of the
+// table's (sweep, time) index.
+func (p *Postgres) sweepNames(ctx context.Context, table string) ([]string, error) {
+	rows, err := p.pool.Query(ctx, `SELECT DISTINCT sweep FROM `+pgx.Identifier{table}.Sanitize()+` ORDER BY sweep`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// pruneSweepBatch deletes up to PruneSweepBatch of one sweep's oldest rows
+// received before `before`, and their sweep_hosts rows, in one transaction.
+// sweep_hosts would go by its ON DELETE CASCADE anyway; deleting it first
+// is what lets the rows be counted.
+func (p *Postgres) pruneSweepBatch(ctx context.Context, name string, before time.Time) (sweeps, hosts int64, err error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	// received_at < max(received_at) spares the row LastReceivedAt reads.
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM sweeps
+		WHERE sweep = $1 AND received_at < $2
+		  AND received_at < (SELECT max(received_at) FROM sweeps WHERE sweep = $1)
+		ORDER BY received_at ASC
+		LIMIT $3
+	`, name, before, PruneSweepBatch)
+	if err != nil {
+		return 0, 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(ids) == 0 {
+		return 0, 0, nil
+	}
+	hostTag, err := tx.Exec(ctx, `DELETE FROM sweep_hosts WHERE sweep_id = ANY($1)`, ids)
+	if err != nil {
+		return 0, 0, err
+	}
+	sweepTag, err := tx.Exec(ctx, `DELETE FROM sweeps WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, 0, err
+	}
+	return sweepTag.RowsAffected(), hostTag.RowsAffected(), nil
+}
+
 var _ sweep.Repository = (*Postgres)(nil)

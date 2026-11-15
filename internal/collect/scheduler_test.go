@@ -1,8 +1,10 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +21,27 @@ type fakeStore struct {
 	lastReceived map[string]time.Time
 	recordErr    error
 	readErr      error
+
+	pruneBefore []time.Time
+	pruneResult sweep.PruneResult
+	pruneErr    error
+	prunePanic  bool
+}
+
+func (f *fakeStore) PruneSweepHistory(_ context.Context, before time.Time) (sweep.PruneResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pruneBefore = append(f.pruneBefore, before)
+	if f.prunePanic {
+		panic("prune blew up")
+	}
+	return f.pruneResult, f.pruneErr
+}
+
+func (f *fakeStore) prunes() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]time.Time(nil), f.pruneBefore...)
 }
 
 func (f *fakeStore) RecordRun(_ context.Context, run sweep.RunRecord) error {
@@ -781,4 +804,123 @@ func TestWrapperTimeoutSeconds(t *testing.T) {
 			t.Fatalf("wrapper limit for a %s timeout = %d, want %d", timeout, got, want)
 		}
 	}
+}
+
+// syncBuffer is a log sink that the scheduler's goroutines and the test can
+// use at once.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestPruneOnceDeletesHistoryOlderThanTheRetentionAndLogsTheCounts(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	store := &fakeStore{pruneResult: sweep.PruneResult{Sweeps: 288, SweepHosts: 5760, SweepRuns: 290}}
+	logs := &syncBuffer{}
+	scheduler := newTestScheduler(t, []Spec{fastSpec()}, okRunner("{}"), &fakeIngestor{}, store, Options{
+		Now: func() time.Time { return now }, Retention: 30 * 24 * time.Hour, Logger: slog.New(slog.NewTextHandler(logs, nil)),
+	})
+
+	scheduler.PruneOnce(context.Background())
+
+	prunes := store.prunes()
+	if want := now.Add(-30 * 24 * time.Hour); len(prunes) != 1 || !prunes[0].Equal(want) {
+		t.Fatalf("pruned before %v, want once before %v", prunes, want)
+	}
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("a prune must log one line, got %d: %q", len(lines), logs.String())
+	}
+	for _, want := range []string{`msg="sweep history pruned"`, "sweeps=288", "sweep_hosts=5760", "sweep_runs=290", "level=INFO"} {
+		if !strings.Contains(lines[0], want) {
+			t.Fatalf("the prune line must have %s, got %q", want, lines[0])
+		}
+	}
+}
+
+func TestPruningIsOffWithoutARetention(t *testing.T) {
+	store := &fakeStore{}
+	spec := Spec{Sweep: "fast", Command: "fast", Interval: 10 * time.Millisecond, Timeout: time.Minute}
+	scheduler := newTestScheduler(t, []Spec{spec}, okRunner("{}"), &fakeIngestor{}, store, Options{PruneInterval: time.Millisecond})
+
+	scheduler.PruneOnce(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); scheduler.Run(ctx) }()
+	waitFor(t, 5*time.Second, "three sweep runs", func() bool { return len(store.recorded()) >= 3 })
+	cancel()
+	<-done
+
+	if prunes := store.prunes(); len(prunes) != 0 {
+		t.Fatalf("with no retention nothing may be pruned, got %d prunes", len(prunes))
+	}
+}
+
+// TestAFailedPruneStopsNeitherTheSweepsNorLaterPrunes: a prune that returns
+// an error, or panics, is logged and tried again at the next interval, and
+// the sweeps go on running beside it.
+func TestAFailedPruneStopsNeitherTheSweepsNorLaterPrunes(t *testing.T) {
+	for name, store := range map[string]*fakeStore{
+		"error": {pruneErr: errors.New("connection refused"), pruneResult: sweep.PruneResult{Sweeps: 500, SweepHosts: 10000}},
+		"panic": {prunePanic: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := &syncBuffer{}
+			spec := Spec{Sweep: "fast", Command: "fast", Interval: 10 * time.Millisecond, Timeout: time.Minute}
+			scheduler := newTestScheduler(t, []Spec{spec}, okRunner("{}"), &fakeIngestor{}, store, Options{
+				Retention: time.Hour, PruneInterval: 10 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(logs, nil)),
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); scheduler.Run(ctx) }()
+			waitFor(t, 5*time.Second, "three prunes and three ok sweep runs", func() bool {
+				ok := 0
+				for _, run := range store.recorded() {
+					if run.Status == sweep.RunOK {
+						ok++
+					}
+				}
+				return len(store.prunes()) >= 3 && ok >= 3
+			})
+			cancel()
+			within(t, 5*time.Second, "the scheduler to stop", func() { <-done })
+
+			if !strings.Contains(logs.String(), "level=ERROR") || !strings.Contains(logs.String(), "sweep history prune") {
+				t.Fatalf("the failed prune must be logged as an error, got %q", logs.String())
+			}
+			if name == "error" && !strings.Contains(logs.String(), "sweeps=500 sweep_hosts=10000") {
+				t.Fatalf("a prune that failed part-way must log what it did delete, got %q", logs.String())
+			}
+		})
+	}
+}
+
+// TestPruneOnceBoundsAPruneThatNeverReturns: the prune has its own time
+// limit, so a database that stops answering cannot hold it for good.
+func TestPruneOnceBoundsAPruneThatNeverReturns(t *testing.T) {
+	store := blockingPruneStore{&fakeStore{}}
+	scheduler := newTestScheduler(t, []Spec{fastSpec()}, okRunner("{}"), &fakeIngestor{}, store, Options{
+		Retention: time.Hour, PruneTimeout: 20 * time.Millisecond,
+	})
+	within(t, 5*time.Second, "the prune to give up", func() { scheduler.PruneOnce(context.Background()) })
+}
+
+type blockingPruneStore struct{ *fakeStore }
+
+func (b blockingPruneStore) PruneSweepHistory(ctx context.Context, _ time.Time) (sweep.PruneResult, error) {
+	<-ctx.Done()
+	return sweep.PruneResult{}, ctx.Err()
 }

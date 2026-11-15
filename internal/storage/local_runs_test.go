@@ -69,6 +69,181 @@ func TestRecordRefusesASweepWithNoRunID(t *testing.T) {
 	}
 }
 
+// TestPruneSweepHistoryKeepsTheLatestOfEachSweepAndTouchesNothingElse seeds
+// more old rows than one batch holds, so it also covers the batching.
+func TestPruneSweepHistoryKeepsTheLatestOfEachSweepAndTouchesNothingElse(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+
+	// Nothing stored yet: a prune is a no-op, not an error.
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	cutoff := now.Add(-30 * 24 * time.Hour)
+	if got, err := store.PruneSweepHistory(ctx, cutoff); err != nil || got != (sweep.PruneResult{}) {
+		t.Fatalf("prune of empty tables = %+v, %v", got, err)
+	}
+
+	hostA := seedHost(t, ctx, store, "mediabox")
+	hostB := seedHost(t, ctx, store, "gamebox")
+	exec := func(what, query string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	count := func(query string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatalf("count %q: %v", query, err)
+		}
+		return n
+	}
+
+	// Fast sweeps: oldFast rows past the cutoff (more than two batches), one
+	// second apart ending one second before it; 10 rows inside the
+	// retention, the first exactly at the cutoff.
+	const oldFast, recentFast = 2*storage.PruneSweepBatch + 200, 10
+	exec("seed old fast sweeps", `
+		INSERT INTO sweeps (id, sweep, run_id, received_at, collected_at, host_count, outcome)
+		SELECT gen_random_uuid(), 'fast', gen_random_uuid(), $1::timestamptz - make_interval(secs => n), $1::timestamptz - make_interval(secs => n), 2, 'ok'
+		FROM generate_series(1, $2::int) AS n`, cutoff, oldFast)
+	exec("seed recent fast sweeps", `
+		INSERT INTO sweeps (id, sweep, run_id, received_at, collected_at, host_count, outcome)
+		SELECT gen_random_uuid(), 'fast', gen_random_uuid(), $1::timestamptz + make_interval(mins => 5 * n), $1::timestamptz + make_interval(mins => 5 * n), 2, 'ok'
+		FROM generate_series(0, $2::int - 1) AS n`, cutoff, recentFast)
+	// A row an external store wrote before migration 006: dataset_id, no
+	// run_id. It is as old as any and goes the same way.
+	exec("seed a pre-006 fast sweep", `
+		INSERT INTO sweeps (id, sweep, dataset_id, received_at, host_count, outcome) VALUES (gen_random_uuid(), 'fast', gen_random_uuid(), $1, 2, 'ok')`,
+		cutoff.Add(-90*24*time.Hour))
+	// Slow sweeps: two, both far past the cutoff. The newer one is the last
+	// slow sweep on record and must survive.
+	slowKept, slowGone := uuid.New(), uuid.New()
+	slowKeptAt := cutoff.Add(-60 * 24 * time.Hour)
+	exec("seed slow sweeps", `
+		INSERT INTO sweeps (id, sweep, run_id, received_at, collected_at, host_count, outcome) VALUES
+		($1, 'slow', $2, $3, $3, 2, 'ok'), ($4, 'slow', $5, $6, $6, 2, 'ok')`,
+		uuid.New(), slowKept, slowKeptAt, uuid.New(), slowGone, slowKeptAt.Add(-24*time.Hour))
+	exec("seed sweep hosts", `
+		INSERT INTO sweep_hosts (sweep_id, host_id, reachable, checks_sha256)
+		SELECT s.id, h.id, TRUE, repeat('a', 64) FROM sweeps s CROSS JOIN hosts h`)
+
+	// Runs: oldRuns fast runs past the cutoff (more than one batch), 10
+	// inside it, and two old slow runs of which the newer, a failure, is the
+	// last slow run on record.
+	const oldRuns, recentRuns = storage.PruneRunBatch + 300, 10
+	exec("seed old fast runs", `
+		INSERT INTO sweep_runs (id, sweep, started_at, finished_at, status)
+		SELECT gen_random_uuid(), 'fast', $1::timestamptz - make_interval(secs => n), $1::timestamptz - make_interval(secs => n), 'ok'
+		FROM generate_series(1, $2::int) AS n`, cutoff, oldRuns)
+	exec("seed recent fast runs", `
+		INSERT INTO sweep_runs (id, sweep, started_at, finished_at, status)
+		SELECT gen_random_uuid(), 'fast', $1::timestamptz + make_interval(mins => 5 * n), $1::timestamptz + make_interval(mins => 5 * n), 'ok'
+		FROM generate_series(0, $2::int - 1) AS n`, cutoff, recentRuns)
+	slowRunKept := uuid.New()
+	exec("seed slow runs", `
+		INSERT INTO sweep_runs (id, sweep, started_at, finished_at, status, error) VALUES
+		($1, 'slow', $2, $2, 'failed', 'exit status 1'), ($3, 'slow', $4, $4, 'ok', NULL)`,
+		slowRunKept, slowKeptAt.Add(time.Hour), slowGone, slowKeptAt.Add(-24*time.Hour))
+
+	// Rows that carry the id of a sweep about to be pruned. They hold it as
+	// a value, not a foreign key, and must be left exactly as they are.
+	findingID := finding.IDFor(hostA.ID, finding.CheckDiskPressure, "/var")
+	exec("seed a finding", `
+		INSERT INTO findings (finding_id, host_id, check_name, subject, severity, lifecycle_status, first_seen, last_seen, evidence, run_id)
+		VALUES ($1, $2, $3, '/var', 'warning', 'ongoing', $4, $4, '{}', $5)`,
+		findingID, hostA.ID, finding.CheckDiskPressure, slowKeptAt, slowGone)
+	exec("seed a finding event", `
+		INSERT INTO finding_events (finding_id, event_type, to_status, occurred_at, run_id) VALUES ($1, 'opened', 'new', $2, $3)`,
+		findingID, slowKeptAt, slowGone)
+	exec("seed a container", `
+		INSERT INTO container_inventory (host_id, name, run_id, updated_at) VALUES ($1, 'nginx', $2, $3)`, hostB.ID, slowGone, slowKeptAt)
+
+	lastFastRun, _, err := store.LastRun(ctx, "fast")
+	if err != nil {
+		t.Fatalf("last fast run: %v", err)
+	}
+	lastFastAt, _, err := store.LastReceivedAt(ctx, "fast")
+	if err != nil {
+		t.Fatalf("last fast sweep: %v", err)
+	}
+
+	got, err := store.PruneSweepHistory(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	want := sweep.PruneResult{Sweeps: oldFast + 1 + 1, SweepHosts: 2 * (oldFast + 1 + 1), SweepRuns: oldRuns + 1}
+	if got != want {
+		t.Fatalf("prune deleted %+v, want %+v", got, want)
+	}
+
+	if n := count(`SELECT count(*) FROM sweeps WHERE sweep = 'fast'`); n != recentFast {
+		t.Fatalf("%d fast sweeps left, want the %d inside the retention", n, recentFast)
+	}
+	if n := count(`SELECT count(*) FROM sweeps WHERE received_at < $1 AND run_id IS DISTINCT FROM $2`, cutoff, slowKept); n != 0 {
+		t.Fatalf("%d sweeps older than the retention are left besides the last slow one", n)
+	}
+	if n := count(`SELECT count(*) FROM sweep_hosts`); n != 2*(recentFast+1) {
+		t.Fatalf("%d sweep_hosts rows left, want %d", n, 2*(recentFast+1))
+	}
+	if n := count(`SELECT count(*) FROM sweep_hosts sh WHERE NOT EXISTS (SELECT 1 FROM sweeps s WHERE s.id = sh.sweep_id)`); n != 0 {
+		t.Fatalf("%d sweep_hosts rows have no sweep", n)
+	}
+	if n := count(`SELECT count(*) FROM sweep_runs WHERE sweep = 'fast'`); n != recentRuns {
+		t.Fatalf("%d fast runs left, want the %d inside the retention", n, recentRuns)
+	}
+
+	// The newest of each sweep is still what the readers see, including the
+	// slow sweep and slow run that are both older than the retention.
+	if at, ok, err := store.LastReceivedAt(ctx, "slow"); err != nil || !ok || !at.Equal(slowKeptAt) {
+		t.Fatalf("last slow sweep = %v ok=%v err=%v, want %v", at, ok, err, slowKeptAt)
+	}
+	if run, ok, err := store.LastRun(ctx, "slow"); err != nil || !ok || run.ID != slowRunKept || run.Status != sweep.RunFailed {
+		t.Fatalf("last slow run = %+v ok=%v err=%v, want the failed run %s", run, ok, err, slowRunKept)
+	}
+	if run, ok, err := store.LastRun(ctx, "fast"); err != nil || !ok || run.ID != lastFastRun.ID {
+		t.Fatalf("last fast run = %+v ok=%v err=%v, want %s", run, ok, err, lastFastRun.ID)
+	}
+	if at, ok, err := store.LastReceivedAt(ctx, "fast"); err != nil || !ok || !at.Equal(lastFastAt) {
+		t.Fatalf("last fast sweep = %v ok=%v err=%v, want %v", at, ok, err, lastFastAt)
+	}
+
+	// Findings, their events and the container inventory are as they were,
+	// still reporting the id of the pruned run.
+	if n := count(`SELECT (SELECT count(*) FROM findings WHERE run_id = $1) + (SELECT count(*) FROM finding_events WHERE run_id = $1)
+		+ (SELECT count(*) FROM container_inventory WHERE run_id = $1)`, slowGone); n != 3 {
+		t.Fatalf("%d rows still carry the pruned run id, want 3", n)
+	}
+	items, err := store.ListFindings(ctx, finding.Query{}, now)
+	if err != nil || len(items) != 1 || items[0].DatasetID != slowGone {
+		t.Fatalf("findings after the prune = %+v err=%v, want the one finding with id %s", items, err, slowGone)
+	}
+	containers, err := store.ListContainers(ctx)
+	if err != nil || len(containers) != 1 || containers[0].DatasetID != slowGone {
+		t.Fatalf("containers after the prune = %+v err=%v, want the one container with id %s", containers, err, slowGone)
+	}
+	if n := count(`SELECT count(*) FROM hosts`); n != 2 {
+		t.Fatalf("%d hosts left, want 2", n)
+	}
+
+	// A second prune finds nothing more to delete.
+	if got, err := store.PruneSweepHistory(ctx, cutoff); err != nil || got != (sweep.PruneResult{}) {
+		t.Fatalf("second prune = %+v, %v, want nothing deleted", got, err)
+	}
+
+	// A cutoff in the future (a retention shorter than the newest row's age
+	// would do the same) still leaves the newest of each sweep.
+	if _, err := store.PruneSweepHistory(ctx, now.Add(24*time.Hour)); err != nil {
+		t.Fatalf("prune everything: %v", err)
+	}
+	if sweeps, runs := count(`SELECT count(*) FROM sweeps`), count(`SELECT count(*) FROM sweep_runs`); sweeps != 2 || runs != 2 {
+		t.Fatalf("after pruning everything %d sweeps and %d runs are left, want the newest of fast and slow: 2 and 2", sweeps, runs)
+	}
+	if at, ok, err := store.LastReceivedAt(ctx, "fast"); err != nil || !ok || !at.Equal(lastFastAt) {
+		t.Fatalf("last fast sweep after pruning everything = %v ok=%v err=%v, want %v", at, ok, err, lastFastAt)
+	}
+}
+
 // applyMigrationsBefore006 builds the schema as the last build that
 // collected through an external dataset store left it: migrations 001 to
 // 005 applied and recorded, 006 not.

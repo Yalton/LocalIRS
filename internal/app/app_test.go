@@ -88,6 +88,10 @@ func (m *memoryStore) RecordRun(_ context.Context, run sweep.RunRecord) error {
 	return nil
 }
 
+func (m *memoryStore) PruneSweepHistory(context.Context, time.Time) (sweep.PruneResult, error) {
+	return sweep.PruneResult{}, nil
+}
+
 func (m *memoryStore) LastRun(_ context.Context, name string) (sweep.RunRecord, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

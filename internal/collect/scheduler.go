@@ -37,6 +37,11 @@ const (
 	// the end of the failed run. The 24-hour sweep would otherwise leave a
 	// single failure standing for a day.
 	RetryAfterFailure = 15 * time.Minute
+	// DefaultPruneInterval is how often old sweep history is deleted.
+	DefaultPruneInterval = 24 * time.Hour
+	// DefaultPruneTimeout bounds one prune. Batches already committed stay
+	// deleted; the rest waits for the next prune.
+	DefaultPruneTimeout = 10 * time.Minute
 	// WrapperTimeoutEnv is the setting run-sweep.sh reads for its own limit
 	// on ansible-playbook. The scheduler sets it for every run.
 	WrapperTimeoutEnv = "LOCALIRS_SWEEP_TIMEOUT_SECONDS"
@@ -111,6 +116,10 @@ type Store interface {
 	// LastReceivedAt is when a document of this sweep was last stored. It
 	// covers sweeps stored before sweep_runs existed.
 	LastReceivedAt(ctx context.Context, sweepName string) (time.Time, bool, error)
+	// PruneSweepHistory deletes sweeps (with their host rows) and sweep runs
+	// older than before, always keeping the newest of each per sweep, which
+	// is what LastRun and LastReceivedAt read.
+	PruneSweepHistory(ctx context.Context, before time.Time) (sweep.PruneResult, error)
 }
 
 // Options are the scheduler's optional dependencies; the zero value works.
@@ -122,6 +131,13 @@ type Options struct {
 	// DefaultStoreTimeout.
 	IngestTimeout time.Duration
 	StoreTimeout  time.Duration
+	// Retention is how long sweeps, sweep_hosts and sweep_runs rows are
+	// kept. Zero or less switches pruning off.
+	Retention time.Duration
+	// PruneInterval and PruneTimeout default to DefaultPruneInterval and
+	// DefaultPruneTimeout.
+	PruneInterval time.Duration
+	PruneTimeout  time.Duration
 }
 
 // Scheduler runs each Spec in its own loop. One loop per sweep is what
@@ -140,6 +156,10 @@ type Scheduler struct {
 
 	ingestTimeout time.Duration
 	storeTimeout  time.Duration
+
+	retention     time.Duration
+	pruneInterval time.Duration
+	pruneTimeout  time.Duration
 }
 
 func NewScheduler(specs []Spec, runner Runner, ingestor Ingestor, store Store, opts Options) (*Scheduler, error) {
@@ -174,10 +194,17 @@ func NewScheduler(specs []Spec, runner Runner, ingestor Ingestor, store Store, o
 	if opts.StoreTimeout <= 0 {
 		opts.StoreTimeout = DefaultStoreTimeout
 	}
+	if opts.PruneInterval <= 0 {
+		opts.PruneInterval = DefaultPruneInterval
+	}
+	if opts.PruneTimeout <= 0 {
+		opts.PruneTimeout = DefaultPruneTimeout
+	}
 	return &Scheduler{
 		specs: append([]Spec(nil), specs...), runner: runner, ingestor: ingestor, store: store,
 		now: opts.Now, newID: opts.NewID, logger: opts.Logger,
 		ingestTimeout: opts.IngestTimeout, storeTimeout: opts.StoreTimeout,
+		retention: opts.Retention, pruneInterval: opts.PruneInterval, pruneTimeout: opts.PruneTimeout,
 	}, nil
 }
 
@@ -185,9 +212,17 @@ func NewScheduler(specs []Spec, runner Runner, ingestor Ingestor, store Store, o
 // stopped and any command still running has been stopped with it. Nothing a
 // sweep does makes Run return early: a failed run is recorded and logged, and
 // the sweep is tried again at its next interval, or after RetryAfterFailure
-// if that is sooner.
+// if that is sooner. Old sweep history is pruned in a loop of its own, so a
+// prune that fails or runs long never delays or stops a sweep.
 func (s *Scheduler) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	if s.retention > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.pruneLoop(ctx)
+		}()
+	}
 	for _, spec := range s.specs {
 		wg.Add(1)
 		go func() {
@@ -216,6 +251,55 @@ func (s *Scheduler) loop(ctx context.Context, spec Spec) {
 		started := s.now()
 		run := s.RunOnce(ctx, spec)
 		next = nextRun(spec, started, s.now(), run.Status)
+	}
+}
+
+// pruneLoop prunes once at the start and then every prune interval until ctx
+// ends.
+func (s *Scheduler) pruneLoop(ctx context.Context) {
+	for {
+		s.PruneOnce(ctx)
+		timer := time.NewTimer(s.pruneInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// PruneOnce deletes the sweep history older than the retention and logs one
+// line with the row counts. It never returns an error and never panics: a
+// failed prune is logged and tried again at the next interval, and the rows
+// it did not reach are simply still there. With no retention it does
+// nothing.
+func (s *Scheduler) PruneOnce(ctx context.Context) {
+	if s.retention <= 0 {
+		return
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.logger.Error("sweep history prune panicked", "error_class", "prune_panic", "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+		}
+	}()
+	started := s.now()
+	before := started.Add(-s.retention).UTC()
+	pruneCtx, cancel := context.WithTimeout(ctx, s.pruneTimeout)
+	defer cancel()
+	result, err := s.store.PruneSweepHistory(pruneCtx, before)
+	counts := []any{
+		"older_than", before, "retention", s.retention,
+		"sweeps", result.Sweeps, "sweep_hosts", result.SweepHosts, "sweep_runs", result.SweepRuns,
+		"duration", s.now().Sub(started).Round(time.Millisecond),
+	}
+	switch {
+	case err == nil:
+		s.logger.Info("sweep history pruned", counts...)
+	case ctx.Err() != nil:
+		s.logger.Info("sweep history prune interrupted by shutdown", counts...)
+	default:
+		s.logger.Error("sweep history prune failed; it is tried again at the next interval", append(counts, "error_class", "persistence", "error", err)...)
 	}
 }
 

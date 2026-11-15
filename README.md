@@ -816,8 +816,9 @@ Run the same commands locally before opening a pull request. The shell tests
 need no Ansible, network or root (they put a fake `ansible-playbook` and
 `curl` on `PATH`), only `/usr/bin/python3` and GNU coreutils. In a container
 whose PID 1 does not reap orphaned processes they fail with "a timed-out
-sweep left its playbook's children running"; CI runs them under a small
-subreaper for that reason. CI does not run the Ansible playbook tests listed
+sweep left its playbook's children running", and so do four process-kill
+tests in `internal/collect`; CI runs the test steps under
+`.gitea/reap.py` for that reason. CI does not run the Ansible playbook tests listed
 earlier in this README.
 
 Run the unit suite, static analysis, and a local build:

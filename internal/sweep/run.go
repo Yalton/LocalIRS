@@ -32,3 +32,10 @@ type RunRecord struct {
 	OutputBytes int64
 	Error       string
 }
+
+// PruneResult counts the rows one prune of the sweep history deleted.
+type PruneResult struct {
+	Sweeps     int64
+	SweepHosts int64
+	SweepRuns  int64
+}

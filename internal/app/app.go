@@ -44,7 +44,7 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	rulesSvc := rules.NewService(store)
 	sweepsSvc := sweep.NewService(store, store, nil, nil, logger).WithEvaluator(rulesSvc)
 	runner := collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes}
-	scheduler, err := collect.NewScheduler(SweepSpecs(cfg), runner, sweepsSvc, store, collect.Options{Logger: logger})
+	scheduler, err := collect.NewScheduler(SweepSpecs(cfg), runner, sweepsSvc, store, collect.Options{Logger: logger, Retention: cfg.SweepRetention})
 	if err != nil {
 		return nil, Services{}, err
 	}

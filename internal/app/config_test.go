@@ -164,3 +164,58 @@ func TestLoadConfigIgnoresTheRetiredCollectorSettings(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 }
+
+func TestLoadConfigReadsTheSweepRetention(t *testing.T) {
+	for raw, want := range map[string]time.Duration{
+		"":        30 * 24 * time.Hour,
+		"  ":      30 * 24 * time.Hour,
+		"30d":     30 * 24 * time.Hour,
+		"1d":      24 * time.Hour,
+		" 7D ":    7 * 24 * time.Hour,
+		"720h":    720 * time.Hour,
+		"36h30m":  36*time.Hour + 30*time.Minute,
+		"1h":      time.Hour,
+		"0":       0,
+		"off":     0,
+		"OFF":     0,
+		"36500d":  36500 * 24 * time.Hour,
+		"90m":     90 * time.Minute,
+		"3600s":   time.Hour,
+		"0001d":   24 * time.Hour,
+		"168h0m":  168 * time.Hour,
+		"1h0m0s":  time.Hour,
+		"8760h":   8760 * time.Hour,
+		"2d":      48 * time.Hour,
+		"\t14d\n": 14 * 24 * time.Hour,
+	} {
+		pairs := minimalEnv()
+		pairs["LOCALIRS_SWEEP_RETENTION"] = raw
+		cfg, err := LoadConfigFrom(env(pairs))
+		if err != nil {
+			t.Fatalf("%q: %v", raw, err)
+		}
+		if cfg.SweepRetention != want {
+			t.Fatalf("%q: SweepRetention = %s, want %s", raw, cfg.SweepRetention, want)
+		}
+	}
+}
+
+// TestLoadConfigRejectsAnUnreadableSweepRetention: a retention that cannot
+// be read stops the start. Guessing would either delete history the
+// operator meant to keep or keep it for good without saying so.
+func TestLoadConfigRejectsAnUnreadableSweepRetention(t *testing.T) {
+	for _, raw := range []string{
+		"30", "30 days", "1w", "-30d", "-720h", "0d", "0s", "0h", "59m", "1.5d", "+30d", "d", "36501d",
+		"99999999999999999999d", "false", "no", "none", "never", "30d12h", "thirty days",
+	} {
+		pairs := minimalEnv()
+		pairs["LOCALIRS_SWEEP_RETENTION"] = raw
+		_, err := LoadConfigFrom(env(pairs))
+		if err == nil {
+			t.Fatalf("%q: expected an error", raw)
+		}
+		if !strings.Contains(err.Error(), "LOCALIRS_SWEEP_RETENTION") || !strings.Contains(err.Error(), raw) {
+			t.Fatalf("%q: the error must name the setting and the value, got %q", raw, err)
+		}
+	}
+}

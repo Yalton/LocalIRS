@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"localirs/internal/app"
+	"localirs/internal/collect"
 	"localirs/internal/inventory"
 	"localirs/internal/storage"
 )
@@ -120,6 +121,11 @@ func run(logger *slog.Logger) error {
 	// interval; it never stops the service.
 	for _, spec := range app.SweepSpecs(cfg) {
 		logger.Info("sweep configured", "sweep", spec.Sweep, "interval", spec.Interval, "timeout", spec.Timeout)
+	}
+	if cfg.SweepRetention > 0 {
+		logger.Info("sweep history retention configured", "retention", cfg.SweepRetention, "prune_interval", collect.DefaultPruneInterval)
+	} else {
+		logger.Info("sweep history pruning is off; sweeps, sweep_hosts and sweep_runs rows are kept for good")
 	}
 	schedulerCtx, cancelScheduler := context.WithCancel(stop)
 	defer cancelScheduler()

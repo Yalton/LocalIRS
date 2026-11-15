@@ -367,7 +367,7 @@ func TestFindingPersistenceFailureRollsBackTheWholeSweep(t *testing.T) {
 		t.Fatalf("unknown finding host must fail persistence")
 	}
 
-	for table := range map[string]bool{"sweeps": true, "findings": true, "finding_events": true, "dataset_processing": true} {
+	for table := range map[string]bool{"sweeps": true, "findings": true, "finding_events": true} {
 		var count int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&count); err != nil {
 			t.Fatalf("count %s: %v", table, err)

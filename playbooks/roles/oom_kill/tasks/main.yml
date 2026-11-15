@@ -38,9 +38,24 @@
 # level either side of wherever the fleet's various kernels happen to put
 # it, while still cutting the bulk of chatty info/notice/debug-level kernel
 # noise that is the actual volume driver.
-- name: Collect kernel journal entries at warning severity or higher from the last 24 hours
-  ansible.builtin.command:
-    argv: [journalctl, -k, --since, "24 hours ago", --no-pager, -o, json, -p, warning]
+#
+# `-p warning` alone turned out not to be enough. On 2026-11-14 one host
+# logged 171,562 `usb ...: over-current condition` warnings in a day, 117 MB
+# of `-o json`, and several others logged 3-4 MB of `[UFW BLOCK]` lines.
+# Shipping that to the controller pushed most fast sweeps past their limit.
+# So the host now also keeps only the lines containing `Killed process`,
+# with plain `grep -F`, before anything crosses the network. The hazard
+# described above is avoided by keeping the two exit codes apart: the
+# script exits with journalctl's own code when journalctl fails, and
+# grep's "nothing matched" exit 1 is discarded. An rc of 0 with empty
+# stdout therefore still means "ran fine, no kills". The match is on the
+# JSON text, which is safe because the fixed ASCII phrase is never escaped;
+# the `selectattr` pass below still checks the decoded MESSAGE.
+- name: Collect kernel journal entries from the last 24 hours that record a killed process
+  ansible.builtin.shell:
+    cmd: |
+      out=$(journalctl -k --since "24 hours ago" --no-pager -o json -p warning) || exit $?
+      printf '%s\n' "$out" | grep -F 'Killed process' || true
   register: localirs_oom_journal
   changed_when: false
   failed_when: false

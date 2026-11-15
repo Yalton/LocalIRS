@@ -309,6 +309,13 @@ Migration 006 is additive, and the previous binary runs against the migrated
 schema: every row it writes has a `dataset_id`, which the new constraints
 accept, and its migration runner ignores a migration it does not know.
 
+Migration 007 drops `dataset_processing`, the table that binary used as its
+catch-up checkpoint, because Paimon is being retired (operator, 2026-11-15).
+The previous binary does not run without it. To roll back anyway, recreate
+the table first by running the statements in
+`internal/storage/migrations/003_dataset_processing.sql`; its rows were only
+a checkpoint, so an empty table is enough.
+
 One thing differs. For a finding or container that a local run wrote, the
 previous binary reads the empty `dataset_id` as the all-zero UUID
 (`00000000-0000-0000-0000-000000000000`) until its own next sweep rewrites

@@ -1,0 +1,74 @@
+name: ci
+# Pull requests only. A push to master is not run: the pull request run already
+# tested the same tree, and the runners share one host.
+on:
+  pull_request:
+
+jobs:
+  # One job on purpose: the runners share one host with limited capacity.
+  test:
+    runs-on: ubuntu-latest
+    # Reached from the job container by service name ("postgres"), not
+    # localhost, as in Beelze's workflow. Credentials are made up and exist
+    # only for this run.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: localirs
+          POSTGRES_USER: localirs
+          POSTGRES_PASSWORD: localirs
+        options: >-
+          --health-cmd "pg_isready -U localirs -d localirs"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # Installed explicitly, as hermes-ancilla's CI does: the runner image
+      # does not carry Go 1.26, and pinning the tarball keeps CI on the version
+      # go.mod declares instead of whatever setup-go resolves. Keep the version
+      # here in step with the `go` line in go.mod.
+      - name: Install Go
+        run: |
+          set -euo pipefail
+          curl -fsSL https://go.dev/dl/go1.26.5.linux-amd64.tar.gz -o /tmp/go.tar.gz
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf /tmp/go.tar.gz
+          echo /usr/local/go/bin >> "$GITHUB_PATH"
+
+      # gofmt -l lists files that are not formatted; any output fails the job.
+      - name: gofmt
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Not gofmt-clean (run gofmt -w):"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      # The test steps run under .gitea/reap.py: tests that kill a process
+      # tree check that an orphaned grandchild is gone, and the job
+      # container's PID 1 never reaps orphans (see the file's comment).
+      - name: go test
+        run: python3 .gitea/reap.py go test ./...
+
+      # The integration tests read LOCALIRS_TEST_DATABASE_URL (a pgx URL) and
+      # give each test its own schema in that database.
+      # TestIngestTimingOnARealPayload skips: it needs a captured sweep
+      # document (LOCALIRS_INGEST_TIMING_PAYLOAD), which CI does not have.
+      - name: go test (integration, PostgreSQL 17)
+        env:
+          LOCALIRS_TEST_DATABASE_URL: postgres://localirs:localirs@postgres:5432/localirs?sslmode=disable
+        run: python3 .gitea/reap.py go test -tags=integration ./...
+
+      # Needs no Ansible, network or root: the script puts a fake
+      # ansible-playbook and curl on PATH. It does need /usr/bin/python3 and
+      # GNU coreutils (timeout, stat -c, touch -d).
+      - name: slow sweep shell tests
+        run: python3 .gitea/reap.py sh playbooks/tests/run-slow-shell-tests.sh

@@ -801,6 +801,25 @@ print(json.dumps(body, indent=2, sort_keys=True))
 
 ## Verify
 
+CI (`.gitea/workflows/ci.yml`) runs these five commands on every pull
+request, the fourth against a PostgreSQL 17 service container:
+
+```sh
+gofmt -l .                                # must print nothing
+go vet ./...
+go test ./...
+LOCALIRS_TEST_DATABASE_URL=... go test -tags=integration ./...
+sh playbooks/tests/run-slow-shell-tests.sh
+```
+
+Run the same commands locally before opening a pull request. The shell tests
+need no Ansible, network or root (they put a fake `ansible-playbook` and
+`curl` on `PATH`), only `/usr/bin/python3` and GNU coreutils. In a container
+whose PID 1 does not reap orphaned processes they fail with "a timed-out
+sweep left its playbook's children running"; CI runs them under a small
+subreaper for that reason. CI does not run the Ansible playbook tests listed
+earlier in this README.
+
 Run the unit suite, static analysis, and a local build:
 
 ```sh

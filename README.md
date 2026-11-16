@@ -303,6 +303,12 @@ shows up as every run `failed` with `not found` in `sweep_runs.error`.
 Keep the default `KillMode=control-group`. `After=docker.service` applies
 only when the database runs in a container on the same host.
 
+To deploy an update to `/opt/localirs` on `ansibleBox`:
+
+1. Build the binary (`go build -o localirs ./cmd/localirs`) and install it to `/opt/localirs/localirs`.
+2. Sync `playbooks/` from the repo over `/opt/localirs/playbooks/` (preserving `inventory.yml` if the host has local overrides) so playbook changes ship with the binary.
+3. Restart `localirs` (`sudo systemctl restart localirs`) and check `curl -fsS http://127.0.0.1:8090/healthz`.
+
 ### Rolling back to a build that collected through Paimon
 
 Migration 006 is additive, and the previous binary runs against the migrated

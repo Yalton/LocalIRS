@@ -4,7 +4,7 @@
 #
 # debian-template (300) is deliberately absent: it is a template, not a running
 # guest, so nothing sweeps it and its absence must never look like a failure.
-# pi-one, pi-two, devbox, kasm, and proxbox are offline, while proxlink,
+# pi-one, pi-two, kasm, and proxbox are offline, while proxlink,
 # godmachine, and nexus are Proxmox hosts outside the SSH sweep scope. All of
 # them are intentionally absent from this production inventory. truenas is
 # TrueNAS CORE (FreeBSD) and runs the unprivileged FreeBSD collectors.
@@ -50,6 +50,24 @@ all:
           localirs_vmid: 230
         LLCBox:
           localirs_vmid: 275
+        # devBox runs Vapula. Back online since 2026-10-07 (homelab-kcj6);
+        # added to the sweep 2026-11-20 (localirs-ys7).
+        devBox:
+          localirs_vmid: 250
+          ansible_host: devbox.lan
+        # ancillabox runs Ancilla/Hermes and the operations map. No .lan DNS
+        # name, so it is reached by address; Proxmox calls it ancilla-box.
+        # Added 2026-11-20 (localirs-bxh).
+        ancillabox:
+          localirs_vmid: 285
+          ansible_host: 192.168.50.212
+        # seedBox and ci-box (Weltbon CI runners) added 2026-11-20.
+        seedBox:
+          localirs_vmid: 225
+          ansible_host: seedbox.lan
+        ci-box:
+          localirs_vmid: 280
+          ansible_host: ci-box.lan
     standalone:
       hosts:
         # Physical inference box (homelab-y28): no Proxmox VMID, so no

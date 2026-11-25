@@ -45,34 +45,26 @@ model {
       description 'PostgreSQL database storing LocalIRS state; compose supplies a PostgreSQL 17 instance.'
       metadata { source 'compose.yaml:1-14' }
     }
+    api.http -> api.storage 'Reads and updates findings and inventory'
+    api.scheduler -> api.runner 'Starts configured commands'
+    api.scheduler -> api.ingest 'Ingests command output'
+    api.scheduler -> api.storage 'Records runs and prunes history'
+    api.runner -> sweeps 'Runs configured sweep wrapper'
+    api.ingest -> api.rules 'Evaluates checks'
+    api.ingest -> api.storage 'Stores sweeps and findings'
+    api.rules -> api.storage 'Reads prior state'
+    api.hosts -> api.storage 'Reconciles hosts'
+    api.storage -> db 'Reads and writes state'
+    sweeps -> audited_hosts 'Collects evidence over Ansible' {
+      metadata { source 'playbooks/inventory.yml:1-59' }
+    }
+    sweeps -> proxmox 'Optionally queries backup and storage evidence' {
+      metadata { source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52' }
+    }
+    sweeps -> registries 'Inspects remote image digests' {
+      metadata { source 'playbooks/roles/image_stale/files/localirs-image-stale.py:65-75' }
+    }
   }
-
-  audited_hosts = system 'Inventory hosts' {
-    description 'Hosts targeted by the Ansible sweep inventory.'
-    metadata { source 'playbooks/inventory.yml:1-59' }
-  }
-  proxmox = system 'Proxmox API' {
-    description 'Optional API supplying backup and storage evidence for slow sweeps.'
-    metadata { source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52' }
-  }
-  registries = system 'Container registries' {
-    description 'Remote image registries inspected for stale images during slow collection.'
-    metadata { source 'playbooks/roles/image_stale/files/localirs-image-stale.py:65-75' }
-  }
-
-  ansiblebox.localirs.api.http -> ansiblebox.localirs.api.storage 'Reads and updates findings and inventory'
-  ansiblebox.localirs.api.scheduler -> ansiblebox.localirs.api.runner 'Starts configured commands'
-  ansiblebox.localirs.api.scheduler -> ansiblebox.localirs.api.ingest 'Ingests command output'
-  ansiblebox.localirs.api.scheduler -> ansiblebox.localirs.api.storage 'Records runs and prunes history'
-  ansiblebox.localirs.api.runner -> ansiblebox.localirs.sweeps 'Runs configured sweep wrapper'
-  ansiblebox.localirs.api.ingest -> ansiblebox.localirs.api.rules 'Evaluates checks'
-  ansiblebox.localirs.api.ingest -> ansiblebox.localirs.api.storage 'Stores sweeps and findings'
-  ansiblebox.localirs.api.rules -> ansiblebox.localirs.api.storage 'Reads prior state'
-  ansiblebox.localirs.api.hosts -> ansiblebox.localirs.api.storage 'Reconciles hosts'
-  ansiblebox.localirs.api.storage -> ansiblebox.localirs.db 'Reads and writes state'
-  ansiblebox.localirs.sweeps -> audited_hosts 'Collects evidence over Ansible'
-  ansiblebox.localirs.sweeps -> proxmox 'Optionally queries backup and storage evidence'
-  ansiblebox.localirs.sweeps -> registries 'Inspects remote image digests'
 }
 
 deployment {
@@ -88,13 +80,13 @@ deployment {
 }
 
 views {
-  view localirs_architecture {
+  view localirs_architecture of ansiblebox.localirs {
     title 'LocalIRS architecture'
     include *
     include ansiblebox.localirs.*
   }
   deployment view localirs_deployment {
     title 'LocalIRS compose deployment'
-    include localirs_compose.*
+    include localirs_compose.**
   }
 }

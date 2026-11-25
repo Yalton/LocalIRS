@@ -1,0 +1,92 @@
+model {
+  extend ansiblebox.localirs {
+    api = container 'LocalIRS service' {
+      description 'Go HTTP service with an in-process scheduler and shared PostgreSQL-backed services.'
+      metadata { source 'internal/app/app.go:35-80' }
+
+      http = component 'HTTP API' {
+        description 'Serves health, findings, suppression and container endpoints with token-based access where required.'
+        metadata { source 'internal/httpapi/server.go:17-61' }
+      }
+      scheduler = component 'Sweep scheduler' {
+        description 'Runs fast and slow collection loops in the service process and records their results.'
+        metadata { source 'cmd/localirs/main.go:101-136' }
+      }
+      runner = component 'Command runner' {
+        description 'Executes configured sweep commands and captures bounded output.'
+        metadata { source 'internal/collect/exec.go:27-100' }
+      }
+      ingest = component 'Sweep ingestion' {
+        description 'Validates sweep documents, reconciles reported hosts and records rule evaluations.'
+        metadata { source 'internal/sweep/service.go:135-262' }
+      }
+      rules = component 'Rules evaluator' {
+        description 'Evaluates fast and slow checks into observations and coverage.'
+        metadata { source 'internal/rules/fast.go:48-76' }
+      }
+      storage = component 'PostgreSQL storage' {
+        description 'Persists hosts, sweep runs, findings and container inventory.'
+        metadata { source 'internal/storage/sweeps.go:15-89' }
+      }
+      hosts = component 'Host registry' {
+        description 'Reconciles the configured inventory with the host registry at startup.'
+        metadata { source 'cmd/localirs/main.go:64-83' }
+      }
+    }
+    sweeps = container 'Ansible sweeps' {
+      description 'Fast and slow playbooks collect host evidence and emit sweep JSON through the command wrapper.'
+      metadata { source 'playbooks/bin/run-sweep.sh:88-116' }
+    }
+    validator = container 'Slow compatibility validator' {
+      description 'Standalone command validates a slow compatibility payload from a JSON file.'
+      metadata { source 'cmd/slow-compat-validate/main.go:10-24' }
+    }
+    db = database 'LocalIRS PostgreSQL' {
+      description 'PostgreSQL database storing LocalIRS state; compose supplies a PostgreSQL 17 instance.'
+      metadata { source 'compose.yaml:1-14' }
+    }
+    api.http -> api.storage 'Reads and updates findings and inventory'
+    api.scheduler -> api.runner 'Starts configured commands'
+    api.scheduler -> api.ingest 'Ingests command output'
+    api.scheduler -> api.storage 'Records runs and prunes history'
+    api.runner -> sweeps 'Runs configured sweep wrapper'
+    api.ingest -> api.rules 'Evaluates checks'
+    api.ingest -> api.storage 'Stores sweeps and findings'
+    api.rules -> api.storage 'Reads prior state'
+    api.hosts -> api.storage 'Reconciles hosts'
+    api.storage -> db 'Reads and writes state'
+    sweeps -> audited_hosts 'Collects evidence over Ansible' {
+      metadata { source 'playbooks/inventory.yml:1-59' }
+    }
+    sweeps -> proxmox 'Optionally queries backup and storage evidence' {
+      metadata { source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52' }
+    }
+    sweeps -> registries 'Inspects remote image digests' {
+      metadata { source 'playbooks/roles/image_stale/files/localirs-image-stale.py:65-75' }
+    }
+  }
+}
+
+deployment {
+  environment localirs_compose 'Local compose' {
+    description 'The repository compose configuration supplies PostgreSQL only; it does not deploy the Go service.'
+    metadata { source 'compose.yaml:1-14' }
+    node postgres_container 'PostgreSQL container' {
+      description 'PostgreSQL 17 Alpine with a loopback port mapping and persistent named volume.'
+      metadata { source 'compose.yaml:2-11' }
+      instanceOf ansiblebox.localirs.db
+    }
+  }
+}
+
+views {
+  view localirs_architecture of ansiblebox.localirs {
+    title 'LocalIRS architecture'
+    include *
+    include ansiblebox.localirs.*
+  }
+  deployment view localirs_deployment {
+    title 'LocalIRS compose deployment'
+    include localirs_compose.**
+  }
+}

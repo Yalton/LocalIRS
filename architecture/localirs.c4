@@ -1,68 +1,288 @@
 model {
+  postgres = database 'LocalIRS PostgreSQL' {
+    #outside_repo
+    description 'PostgreSQL 17 instance supplied by compose.yaml for LocalIRS state.'
+    metadata { source 'compose.yaml:1-14' }
+  }
+  audited_hosts = external 'Audited homelab hosts' {
+    #outside_repo
+    description 'Target hosts in the Ansible inventory audited by fast and slow sweeps.'
+    metadata { source 'playbooks/inventory.yml:1-59' }
+  }
+  proxmox = external 'Proxmox VE API' {
+    #outside_repo
+    description 'Proxmox nodes queried for backup and storage status during slow sweeps.'
+    metadata { source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52' }
+  }
+  registries = external 'Container registries' {
+    #outside_repo
+    description 'Remote OCI container registries inspected for image digests and CVEs.'
+    metadata { source 'playbooks/roles/image_stale/files/localirs-image-stale.py:65-75' }
+  }
+
   extend ansiblebox.localirs {
     api = container 'LocalIRS service' {
       description 'Go HTTP service with an in-process scheduler and shared PostgreSQL-backed services.'
-      metadata { source 'internal/app/app.go:35-80' }
+      metadata {
+        source 'internal/app/app.go:35-80'
+        entry 'cmd/localirs/main.go:main'
+      }
 
+      entrypoint = component 'Service entrypoint' {
+        description 'Initializes config, database pool, migrations, host reconciliation, HTTP server, and sweep scheduler.'
+        metadata {
+          source 'cmd/localirs/main.go'
+          entry 'cmd/localirs/main.go:run'
+        }
+      }
+      app = component 'Application wiring' {
+        description 'Loads environment configuration and wires storage, domain services, scheduler, and HTTP handler.'
+        metadata {
+          source 'internal/app'
+          entry 'internal/app/app.go:NewHandlerAndServices'
+        }
+      }
+      auth = component 'Bearer auth' {
+        description 'Validates constant-time Bearer authorization headers for operator and reader tokens.'
+        metadata {
+          source 'internal/auth'
+          entry 'internal/auth/bearer.go:Validator.ValidAuthorizationHeader'
+        }
+      }
       http = component 'HTTP API' {
-        description 'Serves health, findings, suppression and container endpoints with token-based access where required.'
-        metadata { source 'internal/httpapi/server.go:17-61' }
+        description 'Serves health, findings, suppression, and container inventory endpoints with token-based access.'
+        metadata {
+          source 'internal/httpapi'
+          entry 'internal/httpapi/server.go:NewHandler'
+        }
       }
-      scheduler = component 'Sweep scheduler' {
-        description 'Runs fast and slow collection loops in the service process and records their results.'
-        metadata { source 'cmd/localirs/main.go:101-136' }
+      collect = component 'Sweep collector' {
+        description 'Runs fast and slow sweep commands on schedule, enforces output/timeout bounds, and prunes history.'
+        metadata {
+          source 'internal/collect'
+          entry 'internal/collect/scheduler.go:Scheduler.Run'
+        }
       }
-      runner = component 'Command runner' {
-        description 'Executes configured sweep commands and captures bounded output.'
-        metadata { source 'internal/collect/exec.go:27-100' }
-      }
-      ingest = component 'Sweep ingestion' {
-        description 'Validates sweep documents, reconciles reported hosts and records rule evaluations.'
-        metadata { source 'internal/sweep/service.go:135-262' }
+      sweep = component 'Sweep ingestion' {
+        description 'Parses and validates sweep documents, reconciles host reports, and drives rule evaluation.'
+        metadata {
+          source 'internal/sweep'
+          entry 'internal/sweep/service.go:Service.Ingest'
+        }
       }
       rules = component 'Rules evaluator' {
-        description 'Evaluates fast and slow checks into observations and coverage.'
-        metadata { source 'internal/rules/fast.go:48-76' }
+        description 'Evaluates fast and slow sweep checks into observations and authoritative coverage.'
+        metadata {
+          source 'internal/rules'
+          entry 'internal/rules/fast.go:Service.Evaluate'
+        }
+      }
+      finding = component 'Findings domain' {
+        description 'Defines finding, observation, lifecycle, disposition, and stable cursor-ordering types.'
+        metadata {
+          source 'internal/finding'
+          entry 'internal/finding/model.go:Batch'
+        }
+      }
+      host = component 'Host registry' {
+        description 'Reconciles parsed inventory entries with the durable host registry.'
+        metadata {
+          source 'internal/host'
+          entry 'internal/host/service.go:Service.Reconcile'
+        }
+      }
+      inventory = component 'Inventory parser' {
+        description 'Parses the shared Ansible YAML inventory into sorted host entries and kinds.'
+        metadata {
+          source 'internal/inventory'
+          entry 'internal/inventory/inventory.go:Parse'
+        }
       }
       storage = component 'PostgreSQL storage' {
-        description 'Persists hosts, sweep runs, findings and container inventory.'
-        metadata { source 'internal/storage/sweeps.go:15-89' }
-      }
-      hosts = component 'Host registry' {
-        description 'Reconciles the configured inventory with the host registry at startup.'
-        metadata { source 'cmd/localirs/main.go:64-83' }
+        description 'Applies embedded SQL migrations and persists hosts, sweep runs, findings, and containers.'
+        metadata {
+          source 'internal/storage'
+          entry 'internal/storage/postgres.go:NewPostgres'
+        }
       }
     }
+
     sweeps = container 'Ansible sweeps' {
       description 'Fast and slow playbooks collect host evidence and emit sweep JSON through the command wrapper.'
-      metadata { source 'playbooks/bin/run-sweep.sh:88-116' }
+      metadata {
+        source 'playbooks/bin/run-sweep.sh:88-116'
+        entry 'playbooks/bin/run-sweep.sh'
+      }
+
+      image_cve = component 'Image CVE collector' {
+        description 'Scans container images and locally exported SBOMs with trivy for critical and high CVEs.'
+        metadata {
+          source 'playbooks/roles/image_cve/files/localirs-image-cve.py'
+          entry 'playbooks/roles/image_cve/files/localirs-image-cve.py:main'
+          accepted_duplication 'Standalone Ansible role scripts duplicate run_command and inventory/CLI boilerplate (image_cve <-> image_stale).'
+        }
+      }
+      image_stale = component 'Image staleness collector' {
+        description 'Inspects remote OCI registries via skopeo to detect stale running container images.'
+        metadata {
+          source 'playbooks/roles/image_stale/files/localirs-image-stale.py'
+          entry 'playbooks/roles/image_stale/files/localirs-image-stale.py:main'
+          accepted_duplication 'Standalone Ansible role scripts duplicate run_command and inventory/CLI boilerplate (image_cve <-> image_stale).'
+        }
+      }
+      proxmox_slow = component 'Proxmox slow collector' {
+        description 'Queries Proxmox VE API for backup schedule history and storage pool capacity.'
+        metadata {
+          source 'playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py'
+          entry 'playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:main'
+        }
+      }
     }
+
     validator = container 'Slow compatibility validator' {
-      description 'Standalone command validates a slow compatibility payload from a JSON file.'
-      metadata { source 'cmd/slow-compat-validate/main.go:10-24' }
+      description 'Standalone CLI command validating a slow compatibility payload from a JSON file.'
+      metadata {
+        source 'cmd/slow-compat-validate/main.go:10-24'
+        entry 'cmd/slow-compat-validate/main.go:main'
+      }
+
+      cli = component 'Slow compat validator CLI' {
+        description 'Reads a slow sweep JSON fixture and runs compatibility validation.'
+        metadata {
+          source 'cmd/slow-compat-validate/main.go'
+          entry 'cmd/slow-compat-validate/main.go:main'
+        }
+      }
     }
-    db = database 'LocalIRS PostgreSQL' {
-      description 'PostgreSQL database storing LocalIRS state; compose supplies a PostgreSQL 17 instance.'
-      metadata { source 'compose.yaml:1-14' }
+
+    // Cross-component import relations
+    api.entrypoint -> api.app 'Loads config and assembles services' {
+      metadata { source 'cmd/localirs/main.go:20' }
     }
-    api.http -> api.storage 'Reads and updates findings and inventory'
-    api.scheduler -> api.runner 'Starts configured commands'
-    api.scheduler -> api.ingest 'Ingests command output'
-    api.scheduler -> api.storage 'Records runs and prunes history'
-    api.runner -> sweeps 'Runs configured sweep wrapper'
-    api.ingest -> api.rules 'Evaluates checks'
-    api.ingest -> api.storage 'Stores sweeps and findings'
-    api.rules -> api.storage 'Reads prior state'
-    api.hosts -> api.storage 'Reconciles hosts'
-    api.storage -> db 'Reads and writes state'
+    api.entrypoint -> api.collect 'Starts sweep scheduler and reads prune interval' {
+      metadata { source 'cmd/localirs/main.go:21' }
+    }
+    api.entrypoint -> api.inventory 'Parses Ansible inventory at startup' {
+      metadata { source 'cmd/localirs/main.go:22' }
+    }
+    api.entrypoint -> api.storage 'Applies embedded database migrations' {
+      metadata { source 'cmd/localirs/main.go:23' }
+    }
+
+    api.app -> api.auth 'Constructs bearer token validators' {
+      metadata { source 'internal/app/app.go:9' }
+    }
+    api.app -> api.collect 'Wires ExecRunner and Scheduler' {
+      metadata { source 'internal/app/app.go:10' }
+    }
+    api.app -> api.host 'Wires host registry service' {
+      metadata { source 'internal/app/app.go:11' }
+    }
+    api.app -> api.http 'Wires HTTP API handler' {
+      metadata { source 'internal/app/app.go:12' }
+    }
+    api.app -> api.rules 'Wires rules evaluator service' {
+      metadata { source 'internal/app/app.go:13' }
+    }
+    api.app -> api.storage 'Wires Postgres storage repository' {
+      metadata { source 'internal/app/app.go:14' }
+    }
+    api.app -> api.sweep 'Wires sweep ingestion service' {
+      metadata { source 'internal/app/app.go:15' }
+    }
+
+    api.http -> api.auth 'Validates operator and reader Bearer tokens' {
+      metadata { source 'internal/httpapi/server.go:12' }
+    }
+    api.http -> api.finding 'Queries findings and container inventory' {
+      metadata { source 'internal/httpapi/server.go:13' }
+    }
+    api.http -> api.sweep 'Ingests sweep payloads and reads last run status' {
+      metadata { source 'internal/httpapi/server.go:14' }
+    }
+
+    api.collect -> api.sweep 'Submits sweep command output for ingestion' {
+      metadata { source 'internal/collect/scheduler.go:19' }
+    }
+
+    api.sweep -> api.finding 'Builds observations and finding batches' {
+      metadata { source 'internal/sweep/service.go:16' }
+    }
+    api.sweep -> api.host 'Looks up and reconciles reported hosts' {
+      metadata { source 'internal/sweep/service.go:17' }
+    }
+    api.sweep -> api.rules 'Invokes rule evaluation for compat validation' {
+      metadata { source 'internal/sweep/compat_validation.go:14' }
+    }
+
+    api.rules -> api.finding 'Produces observations and coverage batches' {
+      metadata { source 'internal/rules/fast.go:15' }
+    }
+
+    api.finding -> api.host 'References host models in evaluation inputs' {
+      metadata { source 'internal/finding/model.go:15' }
+    }
+
+    api.host -> api.inventory 'Reconciles parsed inventory entries' {
+      metadata { source 'internal/host/service.go:10' }
+    }
+
+    api.storage -> api.finding 'Persists and queries findings and container state' {
+      metadata { source 'internal/storage/findings.go:17' }
+    }
+    api.storage -> api.host 'Persists and reconciles host registry rows' {
+      metadata { source 'internal/storage/hosts.go:10' }
+    }
+    api.storage -> api.sweep 'Persists sweep records and run history' {
+      metadata { source 'internal/storage/sweeps.go:12' }
+    }
+
+    validator.cli -> api.sweep 'Validates slow compatibility payload' {
+      metadata { source 'cmd/slow-compat-validate/main.go:7' }
+    }
+
+    // Runtime-only and outside-dependency relations
+    api.entrypoint -> api.host 'Reconciles host registry at startup' {
+      metadata {
+        runtime 'yes'
+        source 'cmd/localirs/main.go:79'
+      }
+    }
+    api.collect -> sweeps 'Runs configured sweep wrapper via sh -c' {
+      metadata {
+        runtime 'yes'
+        source 'internal/collect/exec.go:53'
+      }
+    }
+    api.storage -> postgres 'Reads and writes state via pgxpool' {
+      metadata {
+        runtime 'yes'
+        source 'internal/storage/postgres.go:14-23'
+      }
+    }
     sweeps -> audited_hosts 'Collects evidence over Ansible' {
-      metadata { source 'playbooks/inventory.yml:1-59' }
+      metadata {
+        runtime 'yes'
+        source 'playbooks/inventory.yml:1-59'
+      }
     }
-    sweeps -> proxmox 'Optionally queries backup and storage evidence' {
-      metadata { source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52' }
+    sweeps.proxmox_slow -> proxmox 'Queries backup and storage evidence' {
+      metadata {
+        runtime 'yes'
+        source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52'
+      }
     }
-    sweeps -> registries 'Inspects remote image digests' {
-      metadata { source 'playbooks/roles/image_stale/files/localirs-image-stale.py:65-75' }
+    sweeps.image_stale -> registries 'Inspects remote image digests' {
+      metadata {
+        runtime 'yes'
+        source 'playbooks/roles/image_stale/files/localirs-image-stale.py:65-75'
+      }
+    }
+    sweeps.image_cve -> registries 'Scans remote image digests with trivy' {
+      metadata {
+        runtime 'yes'
+        source 'playbooks/roles/image_cve/files/localirs-image-cve.py:1-50'
+      }
     }
   }
 }
@@ -74,7 +294,7 @@ deployment {
     node postgres_container 'PostgreSQL container' {
       description 'PostgreSQL 17 Alpine with a loopback port mapping and persistent named volume.'
       metadata { source 'compose.yaml:2-11' }
-      instanceOf ansiblebox.localirs.db
+      instanceOf postgres
     }
   }
 }
@@ -84,6 +304,14 @@ views {
     title 'LocalIRS architecture'
     include *
     include ansiblebox.localirs.*
+  }
+  view localirs_api of ansiblebox.localirs.api {
+    title 'LocalIRS Go service'
+    include *
+  }
+  view localirs_sweeps of ansiblebox.localirs.sweeps {
+    title 'LocalIRS Ansible sweeps'
+    include *
   }
   deployment view localirs_deployment {
     title 'LocalIRS compose deployment'

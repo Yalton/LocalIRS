@@ -1,0 +1,1823 @@
+{
+  "schema_version": 2,
+  "compose": {
+    "file": "compose.yaml",
+    "services": [
+      {
+        "name": "postgres",
+        "container_name": "postgres",
+        "image": "postgres:17-alpine",
+        "ports": [
+          "127.0.0.1:55433:5432"
+        ],
+        "command": null,
+        "depends_on": [],
+        "source": "compose.yaml:2"
+      }
+    ]
+  },
+  "typescript": {
+    "routes": [],
+    "tables": [],
+    "mcp_tools": [],
+    "mcp_transports": [],
+    "mcp_transport_kinds": []
+  },
+  "interfaces": {
+    "http_routes": [],
+    "mcp_tools": [],
+    "cli_commands": []
+  },
+  "modules": [
+    {
+      "path": ".gitea/reap.py",
+      "lines": 27,
+      "language": "python",
+      "complexity": 6
+    },
+    {
+      "path": "cmd/localirs/main.go",
+      "lines": 168,
+      "language": "go",
+      "complexity": 21
+    },
+    {
+      "path": "cmd/slow-compat-validate/main.go",
+      "lines": 25,
+      "language": "go",
+      "complexity": 4
+    },
+    {
+      "path": "internal/app/app.go",
+      "lines": 81,
+      "language": "go",
+      "complexity": 7
+    },
+    {
+      "path": "internal/app/config.go",
+      "lines": 232,
+      "language": "go",
+      "complexity": 34
+    },
+    {
+      "path": "internal/auth/bearer.go",
+      "lines": 35,
+      "language": "go",
+      "complexity": 4
+    },
+    {
+      "path": "internal/collect/exec.go",
+      "lines": 214,
+      "language": "go",
+      "complexity": 29
+    },
+    {
+      "path": "internal/collect/scheduler.go",
+      "lines": 493,
+      "language": "go",
+      "complexity": 76
+    },
+    {
+      "path": "internal/finding/model.go",
+      "lines": 270,
+      "language": "go",
+      "complexity": 19
+    },
+    {
+      "path": "internal/finding/order.go",
+      "lines": 97,
+      "language": "go",
+      "complexity": 16
+    },
+    {
+      "path": "internal/host/model.go",
+      "lines": 44,
+      "language": "go",
+      "complexity": 2
+    },
+    {
+      "path": "internal/host/service.go",
+      "lines": 60,
+      "language": "go",
+      "complexity": 5
+    },
+    {
+      "path": "internal/httpapi/containers.go",
+      "lines": 61,
+      "language": "go",
+      "complexity": 5
+    },
+    {
+      "path": "internal/httpapi/findings.go",
+      "lines": 382,
+      "language": "go",
+      "complexity": 56
+    },
+    {
+      "path": "internal/httpapi/server.go",
+      "lines": 159,
+      "language": "go",
+      "complexity": 14
+    },
+    {
+      "path": "internal/inventory/inventory.go",
+      "lines": 79,
+      "language": "go",
+      "complexity": 9
+    },
+    {
+      "path": "internal/rules/fast.go",
+      "lines": 408,
+      "language": "go",
+      "complexity": 75
+    },
+    {
+      "path": "internal/rules/slow.go",
+      "lines": 960,
+      "language": "go",
+      "complexity": 159
+    },
+    {
+      "path": "internal/storage/containers.go",
+      "lines": 59,
+      "language": "go",
+      "complexity": 9
+    },
+    {
+      "path": "internal/storage/findings.go",
+      "lines": 840,
+      "language": "go",
+      "complexity": 156
+    },
+    {
+      "path": "internal/storage/hosts.go",
+      "lines": 124,
+      "language": "go",
+      "complexity": 18
+    },
+    {
+      "path": "internal/storage/migrations.go",
+      "lines": 127,
+      "language": "go",
+      "complexity": 16
+    },
+    {
+      "path": "internal/storage/postgres.go",
+      "lines": 23,
+      "language": "go",
+      "complexity": 3
+    },
+    {
+      "path": "internal/storage/sweeps.go",
+      "lines": 243,
+      "language": "go",
+      "complexity": 32
+    },
+    {
+      "path": "internal/sweep/compat_validation.go",
+      "lines": 168,
+      "language": "go",
+      "complexity": 30
+    },
+    {
+      "path": "internal/sweep/model.go",
+      "lines": 139,
+      "language": "go",
+      "complexity": 17
+    },
+    {
+      "path": "internal/sweep/run.go",
+      "lines": 41,
+      "language": "go",
+      "complexity": 1
+    },
+    {
+      "path": "internal/sweep/service.go",
+      "lines": 271,
+      "language": "go",
+      "complexity": 34
+    },
+    {
+      "path": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "lines": 698,
+      "language": "python",
+      "complexity": 156
+    },
+    {
+      "path": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "lines": 218,
+      "language": "python",
+      "complexity": 47
+    },
+    {
+      "path": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "lines": 775,
+      "language": "python",
+      "complexity": 177
+    }
+  ],
+  "edges": [
+    {
+      "from": ".gitea/reap.py",
+      "to": "ctypes",
+      "source": ".gitea/reap.py:11"
+    },
+    {
+      "from": ".gitea/reap.py",
+      "to": "os",
+      "source": ".gitea/reap.py:12"
+    },
+    {
+      "from": ".gitea/reap.py",
+      "to": "sys",
+      "source": ".gitea/reap.py:13"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "context",
+      "source": "cmd/localirs/main.go:8"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "errors",
+      "source": "cmd/localirs/main.go:9"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "fmt",
+      "source": "cmd/localirs/main.go:10"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "github.com/jackc/pgx/v5/pgxpool",
+      "source": "cmd/localirs/main.go:18"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/app/app.go",
+      "source": "cmd/localirs/main.go:20"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/app/config.go",
+      "source": "cmd/localirs/main.go:20"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/collect/exec.go",
+      "source": "cmd/localirs/main.go:21"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/collect/scheduler.go",
+      "source": "cmd/localirs/main.go:21"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/inventory/inventory.go",
+      "source": "cmd/localirs/main.go:22"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/storage/containers.go",
+      "source": "cmd/localirs/main.go:23"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/storage/findings.go",
+      "source": "cmd/localirs/main.go:23"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/storage/hosts.go",
+      "source": "cmd/localirs/main.go:23"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/storage/migrations.go",
+      "source": "cmd/localirs/main.go:23"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/storage/postgres.go",
+      "source": "cmd/localirs/main.go:23"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "internal/storage/sweeps.go",
+      "source": "cmd/localirs/main.go:23"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "log/slog",
+      "source": "cmd/localirs/main.go:11"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "net/http",
+      "source": "cmd/localirs/main.go:12"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "os",
+      "source": "cmd/localirs/main.go:13"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "os/signal",
+      "source": "cmd/localirs/main.go:14"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "syscall",
+      "source": "cmd/localirs/main.go:15"
+    },
+    {
+      "from": "cmd/localirs/main.go",
+      "to": "time",
+      "source": "cmd/localirs/main.go:16"
+    },
+    {
+      "from": "cmd/slow-compat-validate/main.go",
+      "to": "fmt",
+      "source": "cmd/slow-compat-validate/main.go:4"
+    },
+    {
+      "from": "cmd/slow-compat-validate/main.go",
+      "to": "internal/sweep/compat_validation.go",
+      "source": "cmd/slow-compat-validate/main.go:7"
+    },
+    {
+      "from": "cmd/slow-compat-validate/main.go",
+      "to": "internal/sweep/model.go",
+      "source": "cmd/slow-compat-validate/main.go:7"
+    },
+    {
+      "from": "cmd/slow-compat-validate/main.go",
+      "to": "internal/sweep/run.go",
+      "source": "cmd/slow-compat-validate/main.go:7"
+    },
+    {
+      "from": "cmd/slow-compat-validate/main.go",
+      "to": "internal/sweep/service.go",
+      "source": "cmd/slow-compat-validate/main.go:7"
+    },
+    {
+      "from": "cmd/slow-compat-validate/main.go",
+      "to": "os",
+      "source": "cmd/slow-compat-validate/main.go:5"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "github.com/jackc/pgx/v5/pgxpool",
+      "source": "internal/app/app.go:7"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/auth/bearer.go",
+      "source": "internal/app/app.go:9"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/collect/exec.go",
+      "source": "internal/app/app.go:10"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/collect/scheduler.go",
+      "source": "internal/app/app.go:10"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/host/model.go",
+      "source": "internal/app/app.go:11"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/host/service.go",
+      "source": "internal/app/app.go:11"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/httpapi/containers.go",
+      "source": "internal/app/app.go:12"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/httpapi/findings.go",
+      "source": "internal/app/app.go:12"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/httpapi/server.go",
+      "source": "internal/app/app.go:12"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/rules/fast.go",
+      "source": "internal/app/app.go:13"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/rules/slow.go",
+      "source": "internal/app/app.go:13"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/storage/containers.go",
+      "source": "internal/app/app.go:14"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/storage/findings.go",
+      "source": "internal/app/app.go:14"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/storage/hosts.go",
+      "source": "internal/app/app.go:14"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/storage/migrations.go",
+      "source": "internal/app/app.go:14"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/storage/postgres.go",
+      "source": "internal/app/app.go:14"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/storage/sweeps.go",
+      "source": "internal/app/app.go:14"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/sweep/compat_validation.go",
+      "source": "internal/app/app.go:15"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/sweep/model.go",
+      "source": "internal/app/app.go:15"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/sweep/run.go",
+      "source": "internal/app/app.go:15"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "internal/sweep/service.go",
+      "source": "internal/app/app.go:15"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "log/slog",
+      "source": "internal/app/app.go:4"
+    },
+    {
+      "from": "internal/app/app.go",
+      "to": "net/http",
+      "source": "internal/app/app.go:5"
+    },
+    {
+      "from": "internal/app/config.go",
+      "to": "fmt",
+      "source": "internal/app/config.go:4"
+    },
+    {
+      "from": "internal/app/config.go",
+      "to": "os",
+      "source": "internal/app/config.go:5"
+    },
+    {
+      "from": "internal/app/config.go",
+      "to": "strconv",
+      "source": "internal/app/config.go:6"
+    },
+    {
+      "from": "internal/app/config.go",
+      "to": "strings",
+      "source": "internal/app/config.go:7"
+    },
+    {
+      "from": "internal/app/config.go",
+      "to": "time",
+      "source": "internal/app/config.go:8"
+    },
+    {
+      "from": "internal/auth/bearer.go",
+      "to": "crypto/subtle",
+      "source": "internal/auth/bearer.go:4"
+    },
+    {
+      "from": "internal/auth/bearer.go",
+      "to": "errors",
+      "source": "internal/auth/bearer.go:5"
+    },
+    {
+      "from": "internal/auth/bearer.go",
+      "to": "strings",
+      "source": "internal/auth/bearer.go:6"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "bytes",
+      "source": "internal/collect/exec.go:4"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "context",
+      "source": "internal/collect/exec.go:5"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "errors",
+      "source": "internal/collect/exec.go:6"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "fmt",
+      "source": "internal/collect/exec.go:7"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "os",
+      "source": "internal/collect/exec.go:8"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "os/exec",
+      "source": "internal/collect/exec.go:9"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "strings",
+      "source": "internal/collect/exec.go:10"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "sync",
+      "source": "internal/collect/exec.go:11"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "syscall",
+      "source": "internal/collect/exec.go:12"
+    },
+    {
+      "from": "internal/collect/exec.go",
+      "to": "time",
+      "source": "internal/collect/exec.go:13"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "context",
+      "source": "internal/collect/scheduler.go:6"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "errors",
+      "source": "internal/collect/scheduler.go:7"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "fmt",
+      "source": "internal/collect/scheduler.go:8"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/collect/scheduler.go:17"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "internal/sweep/compat_validation.go",
+      "source": "internal/collect/scheduler.go:19"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "internal/sweep/model.go",
+      "source": "internal/collect/scheduler.go:19"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "internal/sweep/run.go",
+      "source": "internal/collect/scheduler.go:19"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "internal/sweep/service.go",
+      "source": "internal/collect/scheduler.go:19"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "io",
+      "source": "internal/collect/scheduler.go:9"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "log/slog",
+      "source": "internal/collect/scheduler.go:10"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "runtime/debug",
+      "source": "internal/collect/scheduler.go:11"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "strconv",
+      "source": "internal/collect/scheduler.go:12"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "strings",
+      "source": "internal/collect/scheduler.go:13"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "sync",
+      "source": "internal/collect/scheduler.go:14"
+    },
+    {
+      "from": "internal/collect/scheduler.go",
+      "to": "time",
+      "source": "internal/collect/scheduler.go:15"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "context",
+      "source": "internal/finding/model.go:4"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "crypto/sha256",
+      "source": "internal/finding/model.go:5"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "encoding/hex",
+      "source": "internal/finding/model.go:6"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "encoding/json",
+      "source": "internal/finding/model.go:7"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "errors",
+      "source": "internal/finding/model.go:8"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "fmt",
+      "source": "internal/finding/model.go:9"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/finding/model.go:13"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "internal/host/model.go",
+      "source": "internal/finding/model.go:15"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "internal/host/service.go",
+      "source": "internal/finding/model.go:15"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "strings",
+      "source": "internal/finding/model.go:10"
+    },
+    {
+      "from": "internal/finding/model.go",
+      "to": "time",
+      "source": "internal/finding/model.go:11"
+    },
+    {
+      "from": "internal/finding/order.go",
+      "to": "encoding/base64",
+      "source": "internal/finding/order.go:4"
+    },
+    {
+      "from": "internal/finding/order.go",
+      "to": "encoding/json",
+      "source": "internal/finding/order.go:5"
+    },
+    {
+      "from": "internal/finding/order.go",
+      "to": "errors",
+      "source": "internal/finding/order.go:6"
+    },
+    {
+      "from": "internal/host/model.go",
+      "to": "context",
+      "source": "internal/host/model.go:4"
+    },
+    {
+      "from": "internal/host/model.go",
+      "to": "errors",
+      "source": "internal/host/model.go:5"
+    },
+    {
+      "from": "internal/host/model.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/host/model.go:8"
+    },
+    {
+      "from": "internal/host/model.go",
+      "to": "time",
+      "source": "internal/host/model.go:6"
+    },
+    {
+      "from": "internal/host/service.go",
+      "to": "context",
+      "source": "internal/host/service.go:4"
+    },
+    {
+      "from": "internal/host/service.go",
+      "to": "errors",
+      "source": "internal/host/service.go:5"
+    },
+    {
+      "from": "internal/host/service.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/host/service.go:8"
+    },
+    {
+      "from": "internal/host/service.go",
+      "to": "internal/inventory/inventory.go",
+      "source": "internal/host/service.go:10"
+    },
+    {
+      "from": "internal/host/service.go",
+      "to": "time",
+      "source": "internal/host/service.go:6"
+    },
+    {
+      "from": "internal/httpapi/containers.go",
+      "to": "context",
+      "source": "internal/httpapi/containers.go:4"
+    },
+    {
+      "from": "internal/httpapi/containers.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/httpapi/containers.go:8"
+    },
+    {
+      "from": "internal/httpapi/containers.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/httpapi/containers.go:10"
+    },
+    {
+      "from": "internal/httpapi/containers.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/httpapi/containers.go:10"
+    },
+    {
+      "from": "internal/httpapi/containers.go",
+      "to": "net/http",
+      "source": "internal/httpapi/containers.go:5"
+    },
+    {
+      "from": "internal/httpapi/containers.go",
+      "to": "time",
+      "source": "internal/httpapi/containers.go:6"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "encoding/json",
+      "source": "internal/httpapi/findings.go:4"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "errors",
+      "source": "internal/httpapi/findings.go:5"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "fmt",
+      "source": "internal/httpapi/findings.go:6"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/httpapi/findings.go:13"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/httpapi/findings.go:15"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/httpapi/findings.go:15"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "io",
+      "source": "internal/httpapi/findings.go:7"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "net/http",
+      "source": "internal/httpapi/findings.go:8"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "strconv",
+      "source": "internal/httpapi/findings.go:9"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "strings",
+      "source": "internal/httpapi/findings.go:10"
+    },
+    {
+      "from": "internal/httpapi/findings.go",
+      "to": "time",
+      "source": "internal/httpapi/findings.go:11"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "context",
+      "source": "internal/httpapi/server.go:4"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "encoding/json",
+      "source": "internal/httpapi/server.go:5"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "internal/auth/bearer.go",
+      "source": "internal/httpapi/server.go:12"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/httpapi/server.go:13"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/httpapi/server.go:13"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "internal/sweep/compat_validation.go",
+      "source": "internal/httpapi/server.go:14"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "internal/sweep/model.go",
+      "source": "internal/httpapi/server.go:14"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "internal/sweep/run.go",
+      "source": "internal/httpapi/server.go:14"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "internal/sweep/service.go",
+      "source": "internal/httpapi/server.go:14"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "io",
+      "source": "internal/httpapi/server.go:6"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "log/slog",
+      "source": "internal/httpapi/server.go:7"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "net/http",
+      "source": "internal/httpapi/server.go:8"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "sort",
+      "source": "internal/httpapi/server.go:9"
+    },
+    {
+      "from": "internal/httpapi/server.go",
+      "to": "time",
+      "source": "internal/httpapi/server.go:10"
+    },
+    {
+      "from": "internal/inventory/inventory.go",
+      "to": "errors",
+      "source": "internal/inventory/inventory.go:4"
+    },
+    {
+      "from": "internal/inventory/inventory.go",
+      "to": "fmt",
+      "source": "internal/inventory/inventory.go:5"
+    },
+    {
+      "from": "internal/inventory/inventory.go",
+      "to": "gopkg.in/yaml.v3",
+      "source": "internal/inventory/inventory.go:8"
+    },
+    {
+      "from": "internal/inventory/inventory.go",
+      "to": "sort",
+      "source": "internal/inventory/inventory.go:6"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "bytes",
+      "source": "internal/rules/fast.go:4"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "context",
+      "source": "internal/rules/fast.go:5"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "encoding/json",
+      "source": "internal/rules/fast.go:6"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "errors",
+      "source": "internal/rules/fast.go:7"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "fmt",
+      "source": "internal/rules/fast.go:8"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/rules/fast.go:13"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/rules/fast.go:15"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/rules/fast.go:15"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "io",
+      "source": "internal/rules/fast.go:9"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "sort",
+      "source": "internal/rules/fast.go:10"
+    },
+    {
+      "from": "internal/rules/fast.go",
+      "to": "strings",
+      "source": "internal/rules/fast.go:11"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "encoding/json",
+      "source": "internal/rules/slow.go:4"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "fmt",
+      "source": "internal/rules/slow.go:5"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/rules/slow.go:10"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/rules/slow.go:12"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/rules/slow.go:12"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "sort",
+      "source": "internal/rules/slow.go:6"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "strings",
+      "source": "internal/rules/slow.go:7"
+    },
+    {
+      "from": "internal/rules/slow.go",
+      "to": "time",
+      "source": "internal/rules/slow.go:8"
+    },
+    {
+      "from": "internal/storage/containers.go",
+      "to": "context",
+      "source": "internal/storage/containers.go:4"
+    },
+    {
+      "from": "internal/storage/containers.go",
+      "to": "fmt",
+      "source": "internal/storage/containers.go:5"
+    },
+    {
+      "from": "internal/storage/containers.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/storage/containers.go:8"
+    },
+    {
+      "from": "internal/storage/containers.go",
+      "to": "github.com/jackc/pgx/v5",
+      "source": "internal/storage/containers.go:9"
+    },
+    {
+      "from": "internal/storage/containers.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/storage/containers.go:11"
+    },
+    {
+      "from": "internal/storage/containers.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/storage/containers.go:11"
+    },
+    {
+      "from": "internal/storage/containers.go",
+      "to": "time",
+      "source": "internal/storage/containers.go:6"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "bytes",
+      "source": "internal/storage/findings.go:4"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "context",
+      "source": "internal/storage/findings.go:5"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "encoding/json",
+      "source": "internal/storage/findings.go:6"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "errors",
+      "source": "internal/storage/findings.go:7"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "fmt",
+      "source": "internal/storage/findings.go:8"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/storage/findings.go:13"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "github.com/jackc/pgx/v5",
+      "source": "internal/storage/findings.go:14"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "github.com/jackc/pgx/v5/pgtype",
+      "source": "internal/storage/findings.go:15"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/storage/findings.go:17"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/storage/findings.go:17"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "internal/sweep/compat_validation.go",
+      "source": "internal/storage/findings.go:18"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "internal/sweep/model.go",
+      "source": "internal/storage/findings.go:18"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "internal/sweep/run.go",
+      "source": "internal/storage/findings.go:18"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "internal/sweep/service.go",
+      "source": "internal/storage/findings.go:18"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "sort",
+      "source": "internal/storage/findings.go:9"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "strings",
+      "source": "internal/storage/findings.go:10"
+    },
+    {
+      "from": "internal/storage/findings.go",
+      "to": "time",
+      "source": "internal/storage/findings.go:11"
+    },
+    {
+      "from": "internal/storage/hosts.go",
+      "to": "context",
+      "source": "internal/storage/hosts.go:4"
+    },
+    {
+      "from": "internal/storage/hosts.go",
+      "to": "errors",
+      "source": "internal/storage/hosts.go:5"
+    },
+    {
+      "from": "internal/storage/hosts.go",
+      "to": "github.com/jackc/pgx/v5",
+      "source": "internal/storage/hosts.go:8"
+    },
+    {
+      "from": "internal/storage/hosts.go",
+      "to": "internal/host/model.go",
+      "source": "internal/storage/hosts.go:10"
+    },
+    {
+      "from": "internal/storage/hosts.go",
+      "to": "internal/host/service.go",
+      "source": "internal/storage/hosts.go:10"
+    },
+    {
+      "from": "internal/storage/hosts.go",
+      "to": "time",
+      "source": "internal/storage/hosts.go:6"
+    },
+    {
+      "from": "internal/storage/migrations.go",
+      "to": "context",
+      "source": "internal/storage/migrations.go:4"
+    },
+    {
+      "from": "internal/storage/migrations.go",
+      "to": "embed",
+      "source": "internal/storage/migrations.go:5"
+    },
+    {
+      "from": "internal/storage/migrations.go",
+      "to": "fmt",
+      "source": "internal/storage/migrations.go:6"
+    },
+    {
+      "from": "internal/storage/migrations.go",
+      "to": "github.com/jackc/pgx/v5/pgxpool",
+      "source": "internal/storage/migrations.go:10"
+    },
+    {
+      "from": "internal/storage/migrations.go",
+      "to": "sort",
+      "source": "internal/storage/migrations.go:7"
+    },
+    {
+      "from": "internal/storage/migrations.go",
+      "to": "strings",
+      "source": "internal/storage/migrations.go:8"
+    },
+    {
+      "from": "internal/storage/postgres.go",
+      "to": "context",
+      "source": "internal/storage/postgres.go:4"
+    },
+    {
+      "from": "internal/storage/postgres.go",
+      "to": "github.com/jackc/pgx/v5",
+      "source": "internal/storage/postgres.go:6"
+    },
+    {
+      "from": "internal/storage/postgres.go",
+      "to": "github.com/jackc/pgx/v5/pgxpool",
+      "source": "internal/storage/postgres.go:7"
+    },
+    {
+      "from": "internal/storage/postgres.go",
+      "to": "internal/sweep/compat_validation.go",
+      "source": "internal/storage/postgres.go:9"
+    },
+    {
+      "from": "internal/storage/postgres.go",
+      "to": "internal/sweep/model.go",
+      "source": "internal/storage/postgres.go:9"
+    },
+    {
+      "from": "internal/storage/postgres.go",
+      "to": "internal/sweep/run.go",
+      "source": "internal/storage/postgres.go:9"
+    },
+    {
+      "from": "internal/storage/postgres.go",
+      "to": "internal/sweep/service.go",
+      "source": "internal/storage/postgres.go:9"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "context",
+      "source": "internal/storage/sweeps.go:4"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "errors",
+      "source": "internal/storage/sweeps.go:5"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/storage/sweeps.go:8"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "github.com/jackc/pgx/v5",
+      "source": "internal/storage/sweeps.go:9"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "github.com/jackc/pgx/v5/pgtype",
+      "source": "internal/storage/sweeps.go:10"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "internal/sweep/compat_validation.go",
+      "source": "internal/storage/sweeps.go:12"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "internal/sweep/model.go",
+      "source": "internal/storage/sweeps.go:12"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "internal/sweep/run.go",
+      "source": "internal/storage/sweeps.go:12"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "internal/sweep/service.go",
+      "source": "internal/storage/sweeps.go:12"
+    },
+    {
+      "from": "internal/storage/sweeps.go",
+      "to": "time",
+      "source": "internal/storage/sweeps.go:6"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "encoding/json",
+      "source": "internal/sweep/compat_validation.go:4"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "fmt",
+      "source": "internal/sweep/compat_validation.go:5"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/sweep/compat_validation.go:10"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/sweep/compat_validation.go:12"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/sweep/compat_validation.go:12"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "internal/host/model.go",
+      "source": "internal/sweep/compat_validation.go:13"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "internal/host/service.go",
+      "source": "internal/sweep/compat_validation.go:13"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "internal/rules/fast.go",
+      "source": "internal/sweep/compat_validation.go:14"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "internal/rules/slow.go",
+      "source": "internal/sweep/compat_validation.go:14"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "sort",
+      "source": "internal/sweep/compat_validation.go:6"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "strings",
+      "source": "internal/sweep/compat_validation.go:7"
+    },
+    {
+      "from": "internal/sweep/compat_validation.go",
+      "to": "time",
+      "source": "internal/sweep/compat_validation.go:8"
+    },
+    {
+      "from": "internal/sweep/model.go",
+      "to": "bytes",
+      "source": "internal/sweep/model.go:4"
+    },
+    {
+      "from": "internal/sweep/model.go",
+      "to": "crypto/sha256",
+      "source": "internal/sweep/model.go:5"
+    },
+    {
+      "from": "internal/sweep/model.go",
+      "to": "encoding/hex",
+      "source": "internal/sweep/model.go:6"
+    },
+    {
+      "from": "internal/sweep/model.go",
+      "to": "encoding/json",
+      "source": "internal/sweep/model.go:7"
+    },
+    {
+      "from": "internal/sweep/model.go",
+      "to": "errors",
+      "source": "internal/sweep/model.go:8"
+    },
+    {
+      "from": "internal/sweep/model.go",
+      "to": "fmt",
+      "source": "internal/sweep/model.go:9"
+    },
+    {
+      "from": "internal/sweep/model.go",
+      "to": "sort",
+      "source": "internal/sweep/model.go:10"
+    },
+    {
+      "from": "internal/sweep/run.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/sweep/run.go:6"
+    },
+    {
+      "from": "internal/sweep/run.go",
+      "to": "time",
+      "source": "internal/sweep/run.go:4"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "context",
+      "source": "internal/sweep/service.go:4"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "errors",
+      "source": "internal/sweep/service.go:5"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "fmt",
+      "source": "internal/sweep/service.go:6"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "github.com/google/uuid",
+      "source": "internal/sweep/service.go:14"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "internal/finding/model.go",
+      "source": "internal/sweep/service.go:16"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "internal/finding/order.go",
+      "source": "internal/sweep/service.go:16"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "internal/host/model.go",
+      "source": "internal/sweep/service.go:17"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "internal/host/service.go",
+      "source": "internal/sweep/service.go:17"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "io",
+      "source": "internal/sweep/service.go:7"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "log/slog",
+      "source": "internal/sweep/service.go:8"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "sort",
+      "source": "internal/sweep/service.go:9"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "strings",
+      "source": "internal/sweep/service.go:10"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "sync",
+      "source": "internal/sweep/service.go:11"
+    },
+    {
+      "from": "internal/sweep/service.go",
+      "to": "time",
+      "source": "internal/sweep/service.go:12"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "__future__",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:3"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "collections",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:14"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "json",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:5"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "os",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:6"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "pathlib",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:15"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "re",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:7"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "shutil",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:9"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "signal",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:8"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "subprocess",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:10"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "sys",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:11"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "tempfile",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:12"
+    },
+    {
+      "from": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "to": "time",
+      "source": "playbooks/roles/image_cve/files/localirs-image-cve.py:13"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "__future__",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:3"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "collections",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:10"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "json",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:5"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "os",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:6"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "pathlib",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:11"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "signal",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:7"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "subprocess",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:8"
+    },
+    {
+      "from": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "to": "sys",
+      "source": "playbooks/roles/image_stale/files/localirs-image-stale.py:9"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "__future__",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:3"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "datetime",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:13"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "json",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:5"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "math",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:6"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "os",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:7"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "pathlib",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:14"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "re",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:8"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "subprocess",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:9"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "sys",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:10"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "tempfile",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:11"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "time",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:12"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "typing",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:15"
+    },
+    {
+      "from": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py",
+      "to": "urllib.parse",
+      "source": "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:16"
+    }
+  ],
+  "entry_points": [
+    "cmd/localirs/main.go",
+    "cmd/slow-compat-validate/main.go"
+  ],
+  "config_reads": [
+    {
+      "module": "internal/app/config.go",
+      "sources": [
+        "internal/app/config.go:79"
+      ]
+    },
+    {
+      "module": "playbooks/roles/image_cve/files/localirs-image-cve.py",
+      "sources": [
+        "playbooks/roles/image_cve/files/localirs-image-cve.py:180",
+        "playbooks/roles/image_cve/files/localirs-image-cve.py:359",
+        "playbooks/roles/image_cve/files/localirs-image-cve.py:371",
+        "playbooks/roles/image_cve/files/localirs-image-cve.py:505"
+      ]
+    },
+    {
+      "module": "playbooks/roles/image_stale/files/localirs-image-stale.py",
+      "sources": [
+        "playbooks/roles/image_stale/files/localirs-image-stale.py:83"
+      ]
+    }
+  ],
+  "test_imports": [
+    "internal/app/app.go",
+    "internal/app/config.go",
+    "internal/auth/bearer.go",
+    "internal/collect/exec.go",
+    "internal/collect/scheduler.go",
+    "internal/finding/model.go",
+    "internal/finding/order.go",
+    "internal/host/model.go",
+    "internal/host/service.go",
+    "internal/inventory/inventory.go",
+    "internal/rules/fast.go",
+    "internal/rules/slow.go",
+    "internal/storage/containers.go",
+    "internal/storage/findings.go",
+    "internal/storage/hosts.go",
+    "internal/storage/migrations.go",
+    "internal/storage/postgres.go",
+    "internal/storage/sweeps.go",
+    "internal/sweep/compat_validation.go",
+    "internal/sweep/model.go",
+    "internal/sweep/run.go",
+    "internal/sweep/service.go"
+  ],
+  "declared_packages": [],
+  "imported_packages": [],
+  "churn_90d": {
+    ".gitea/reap.py": 1,
+    "cmd/localirs/main.go": 9,
+    "cmd/slow-compat-validate/main.go": 1,
+    "internal/app/app.go": 11,
+    "internal/app/config.go": 5,
+    "internal/auth/bearer.go": 1,
+    "internal/collect/exec.go": 2,
+    "internal/collect/scheduler.go": 3,
+    "internal/finding/model.go": 9,
+    "internal/finding/order.go": 1,
+    "internal/host/model.go": 2,
+    "internal/host/service.go": 1,
+    "internal/httpapi/containers.go": 1,
+    "internal/httpapi/findings.go": 5,
+    "internal/httpapi/server.go": 8,
+    "internal/inventory/inventory.go": 2,
+    "internal/rules/fast.go": 5,
+    "internal/rules/slow.go": 10,
+    "internal/storage/containers.go": 2,
+    "internal/storage/findings.go": 8,
+    "internal/storage/hosts.go": 2,
+    "internal/storage/migrations.go": 3,
+    "internal/storage/postgres.go": 2,
+    "internal/storage/sweeps.go": 7,
+    "internal/sweep/compat_validation.go": 1,
+    "internal/sweep/model.go": 2,
+    "internal/sweep/run.go": 2,
+    "internal/sweep/service.go": 10,
+    "playbooks/roles/image_cve/files/localirs-image-cve.py": 6,
+    "playbooks/roles/image_stale/files/localirs-image-stale.py": 4,
+    "playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py": 5
+  },
+  "excluded_dirs": [
+    ".beads",
+    ".git",
+    ".godot",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    ".worktrees",
+    "__pycache__",
+    "__tests__",
+    "dist",
+    "node_modules",
+    "test",
+    "tests",
+    "third_party",
+    "vendor",
+    "venv"
+  ],
+  "clones": [
+    {
+      "a": "playbooks/roles/image_cve/files/localirs-image-cve.py:511-549",
+      "b": "playbooks/roles/image_stale/files/localirs-image-stale.py:109-148",
+      "tokens": 435
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:301-344",
+      "b": "testdata/sweep-slow-fixture.json:5-112",
+      "tokens": 251
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:409-452",
+      "b": "testdata/sweep-slow-fixture.json:5-112",
+      "tokens": 251
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:472-515",
+      "b": "testdata/sweep-slow-fixture.json:5-112",
+      "tokens": 251
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:5-112",
+      "b": "testdata/sweep-slow-fixture.json:598-641",
+      "tokens": 251
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:535-112",
+      "b": "testdata/sweep-slow-fixture.json:661-704",
+      "tokens": 251
+    },
+    {
+      "a": "internal/rules/fast.go:93-104",
+      "b": "internal/rules/slow.go:178-189",
+      "tokens": 195
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:248-112",
+      "b": "testdata/sweep-slow-fixture.json:545-578",
+      "tokens": 187
+    },
+    {
+      "a": "playbooks/roles/image_cve/files/localirs-image-cve.py:580-596",
+      "b": "playbooks/roles/image_stale/files/localirs-image-stale.py:148-164",
+      "tokens": 185
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:238-268",
+      "b": "testdata/sweep-slow-fixture.json:5-35",
+      "tokens": 180
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:248-111",
+      "b": "testdata/sweep-slow-fixture.json:738-770",
+      "tokens": 180
+    },
+    {
+      "a": "playbooks/roles/image_cve/files/localirs-image-cve.py:160-179",
+      "b": "playbooks/roles/image_stale/files/localirs-image-stale.py:46-65",
+      "tokens": 179
+    },
+    {
+      "a": "internal/storage/findings.go:173-189",
+      "b": "internal/storage/findings.go:784-800",
+      "tokens": 174
+    },
+    {
+      "a": "testdata/sweep-slow-fixture.json:256-281",
+      "b": "testdata/sweep-slow-fixture.json:87-112",
+      "tokens": 144
+    },
+    {
+      "a": "internal/storage/findings.go:736-747",
+      "b": "internal/storage/findings.go:760-771",
+      "tokens": 140
+    }
+  ]
+}

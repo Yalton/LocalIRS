@@ -301,20 +301,27 @@ deployment {
 
 views {
   view localirs_architecture of ansiblebox.localirs {
-    title 'LocalIRS architecture'
-    include *
-    include ansiblebox.localirs.*
+    title 'LocalIRS — Container Overview'
+    description 'C3 container overview of LocalIRS Go API, Ansible sweep playbooks, validator CLI, PostgreSQL, and external hosts/registries.'
+    include ansiblebox.localirs.*, audited_hosts, proxmox, registries
+    autoLayout LeftRight
   }
   view localirs_api of ansiblebox.localirs.api {
-    title 'LocalIRS Go service'
-    include *
+    title 'LocalIRS Go Service — Ingestion & Query Pipeline'
+    description 'HTTP API, auth, sweep collector/ingestion, rules evaluator, findings, host registry, inventory, and PostgreSQL storage.'
+    include ansiblebox.localirs.api.http, ansiblebox.localirs.api.auth, ansiblebox.localirs.api.collect, ansiblebox.localirs.api.sweep, ansiblebox.localirs.api.rules, ansiblebox.localirs.api.finding, ansiblebox.localirs.api.host, ansiblebox.localirs.api.inventory, ansiblebox.localirs.api.storage
+    autoLayout TopBottom
   }
   view localirs_sweeps of ansiblebox.localirs.sweeps {
-    title 'LocalIRS Ansible sweeps'
-    include *
+    title 'LocalIRS — Ansible Sweeps'
+    description 'Ansible sweep roles collecting container, image, CVE, and host evidence from homelab servers.'
+    include ansiblebox.localirs.sweeps.*, proxmox, registries
+    autoLayout LeftRight
   }
   deployment view localirs_deployment {
-    title 'LocalIRS compose deployment'
+    title 'LocalIRS — Compose Deployment'
+    description 'Local compose deployment providing the PostgreSQL container for LocalIRS.'
     include localirs_compose.**
+    autoLayout TopBottom
   }
 }

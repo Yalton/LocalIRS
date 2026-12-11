@@ -10,6 +10,7 @@ import (
 	"localirs/internal/collect"
 	"localirs/internal/host"
 	"localirs/internal/httpapi"
+	"localirs/internal/notify"
 	"localirs/internal/rules"
 	"localirs/internal/storage"
 	"localirs/internal/sweep"
@@ -22,6 +23,8 @@ type Services struct {
 	Hosts     *host.Service
 	Sweeps    *sweep.Service
 	Scheduler *collect.Scheduler
+	// Notifier is nil unless the ntfy settings are configured.
+	Notifier *notify.Notifier
 }
 
 // SweepSpecs is the schedule the configuration asks for.
@@ -77,5 +80,12 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 		Logger:         logger,
 	})
 
-	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Scheduler: scheduler}, nil
+	var notifier *notify.Notifier
+	if cfg.Ntfy.Enabled() {
+		notifier = notify.New(notify.Config{
+			URL: cfg.Ntfy.URL, Topic: cfg.Ntfy.Topic, Token: cfg.Ntfy.Token,
+			Checks: cfg.Ntfy.Checks, Interval: cfg.Ntfy.Interval,
+		}, store, storage.NotifierWatermarkStore{P: store, Name: "ntfy"}, nil, logger)
+	}
+	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Scheduler: scheduler, Notifier: notifier}, nil
 }

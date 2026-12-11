@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -37,6 +38,31 @@ type Config struct {
 	// SweepRetention is how long sweeps, sweep_hosts and sweep_runs rows are
 	// kept before the daily prune deletes them. Zero means pruning is off.
 	SweepRetention time.Duration
+	// Ntfy configures the severe-findings phone alert; see NtfyConfig.Enabled.
+	Ntfy NtfyConfig
+}
+
+// NtfyConfig is the optional ntfy notifier. It is off unless both URL and
+// Topic are set. Token is a secret and is never logged.
+type NtfyConfig struct {
+	URL      string
+	Topic    string
+	Token    string
+	Checks   []string
+	Interval time.Duration
+}
+
+func (n NtfyConfig) Enabled() bool { return n.URL != "" && n.Topic != "" }
+
+// Partial reports exactly one of URL and Topic set, which is almost surely a
+// mistake the operator should hear about.
+func (n NtfyConfig) Partial() bool { return (n.URL != "") != (n.Topic != "") }
+
+const DefaultNtfyInterval = 60 * time.Second
+
+// DefaultNtfyChecks are the checks severe enough to wake a phone.
+var DefaultNtfyChecks = []string{
+	"host_unreachable", "disk_pressure", "oom_kill", "zpool_health", "proxmox_storage", "proxmox_backup_stale",
 }
 
 const DefaultHTTPAddr = "127.0.0.1:8090"
@@ -150,6 +176,11 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
+	ntfy, err := loadNtfyConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		HTTPAddr:            httpAddr,
 		DatabaseURL:         databaseURL,
@@ -161,7 +192,44 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		SweepMaxOutputBytes: maxOutputBytes,
 		SweepStaleFactor:    staleFactor,
 		SweepRetention:      retention,
+		Ntfy:                ntfy,
 	}, nil
+}
+
+func loadNtfyConfig(getenv func(string) string) (NtfyConfig, error) {
+	cfg := NtfyConfig{
+		URL:      strings.TrimRight(strings.TrimSpace(getenv("LOCALIRS_NTFY_URL")), "/"),
+		Topic:    strings.Trim(strings.TrimSpace(getenv("LOCALIRS_NTFY_TOPIC")), "/"),
+		Token:    strings.TrimSpace(getenv("LOCALIRS_NTFY_TOKEN")),
+		Checks:   DefaultNtfyChecks,
+		Interval: DefaultNtfyInterval,
+	}
+	if cfg.URL != "" {
+		u, err := url.Parse(cfg.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return NtfyConfig{}, fmt.Errorf("LOCALIRS_NTFY_URL must be an http or https URL")
+		}
+	}
+	if raw := strings.TrimSpace(getenv("LOCALIRS_NTFY_CHECKS")); raw != "" {
+		var checks []string
+		for _, part := range strings.Split(raw, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				checks = append(checks, part)
+			}
+		}
+		if len(checks) == 0 {
+			return NtfyConfig{}, fmt.Errorf("LOCALIRS_NTFY_CHECKS must name at least one check")
+		}
+		cfg.Checks = checks
+	}
+	if raw := strings.TrimSpace(getenv("LOCALIRS_NTFY_INTERVAL")); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed < time.Second {
+			return NtfyConfig{}, fmt.Errorf("LOCALIRS_NTFY_INTERVAL must be a duration of at least 1s, such as 60s, got %q", raw)
+		}
+		cfg.Interval = parsed
+	}
+	return cfg, nil
 }
 
 // parseSweepRetention reads LOCALIRS_SWEEP_RETENTION. Unset or empty is the

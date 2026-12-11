@@ -142,6 +142,25 @@ func run(logger *slog.Logger) error {
 		<-schedulerDone
 	}
 
+	if cfg.Ntfy.Partial() {
+		logger.Warn("ntfy notifier is off: LOCALIRS_NTFY_URL and LOCALIRS_NTFY_TOPIC must both be set")
+	}
+	stopNotifier := func() {}
+	if services.Notifier != nil {
+		logger.Info("ntfy notifier configured", "url", cfg.Ntfy.URL, "topic", cfg.Ntfy.Topic, "checks", cfg.Ntfy.Checks, "interval", cfg.Ntfy.Interval, "cooldown", cfg.Ntfy.Cooldown)
+		notifierCtx, cancelNotifier := context.WithCancel(stop)
+		notifierDone := make(chan struct{})
+		go func() {
+			defer close(notifierDone)
+			services.Notifier.Run(notifierCtx)
+		}()
+		stopNotifier = func() {
+			cancelNotifier()
+			<-notifierDone
+		}
+	}
+	defer stopNotifier()
+
 	select {
 	case err := <-serveErrors:
 		stopScheduler()

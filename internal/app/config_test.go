@@ -219,3 +219,54 @@ func TestLoadConfigRejectsAnUnreadableSweepRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestNtfyDisabledByDefault(t *testing.T) {
+	cfg, err := LoadConfigFrom(env(minimalEnv()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Ntfy.Enabled() || cfg.Ntfy.Partial() {
+		t.Fatalf("ntfy should be off: %+v", cfg.Ntfy)
+	}
+	if cfg.Ntfy.Interval != DefaultNtfyInterval || cfg.Ntfy.Cooldown != 6*time.Hour || strings.Join(cfg.Ntfy.Checks, ",") != "host_unreachable,disk_pressure,oom_kill,zpool_health,proxmox_storage,proxmox_backup_stale" {
+		t.Fatalf("defaults wrong: %+v", cfg.Ntfy)
+	}
+	pairs := minimalEnv()
+	pairs["LOCALIRS_NTFY_URL"] = "http://ntfy.lan"
+	cfg, err = LoadConfigFrom(env(pairs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Ntfy.Enabled() || !cfg.Ntfy.Partial() {
+		t.Fatalf("URL alone must leave ntfy off and flagged partial: %+v", cfg.Ntfy)
+	}
+}
+
+func TestNtfyConfigParsing(t *testing.T) {
+	pairs := minimalEnv()
+	pairs["LOCALIRS_NTFY_URL"] = "https://ntfy.lan/"
+	pairs["LOCALIRS_NTFY_TOPIC"] = "homelab"
+	pairs["LOCALIRS_NTFY_TOKEN"] = "tk_abc"
+	pairs["LOCALIRS_NTFY_CHECKS"] = " oom_kill, , host_unreachable "
+	pairs["LOCALIRS_NTFY_INTERVAL"] = "30s"
+	pairs["LOCALIRS_NTFY_COOLDOWN"] = "2h"
+	cfg, err := LoadConfigFrom(env(pairs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := cfg.Ntfy
+	if !n.Enabled() || n.URL != "https://ntfy.lan" || n.Topic != "homelab" || n.Token != "tk_abc" ||
+		strings.Join(n.Checks, ",") != "oom_kill,host_unreachable" || n.Interval != 30*time.Second || n.Cooldown != 2*time.Hour {
+		t.Fatalf("parsed wrong: %+v", n)
+	}
+	for name, bad := range map[string]string{"LOCALIRS_NTFY_INTERVAL": "soon", "LOCALIRS_NTFY_URL": "ntfy.lan", "LOCALIRS_NTFY_COOLDOWN": "-1h"} {
+		p := map[string]string{}
+		for k, v := range pairs {
+			p[k] = v
+		}
+		p[name] = bad
+		if _, err := LoadConfigFrom(env(p)); err == nil {
+			t.Fatalf("%s=%q accepted", name, bad)
+		}
+	}
+}

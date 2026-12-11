@@ -24,12 +24,14 @@ was missed while LocalIRS was down is not replayed -- nothing collected it --
 but on start a sweep that is overdue runs at once, so a restart does not wait
 a whole interval before the fleet is looked at again.
 
-LocalIRS does not send notifications directly. Its findings API exposes a
-stable `episode_started_at` for each finding, including a reopened one, and
-updates severity when an ongoing disk finding crosses a threshold. Ancilla
-can read the `disk_pressure` lifecycle through its existing read-only token
-and deliver warning, critical and resolution notices to the Matrix Alerts
-room. Volume capping, generated reports and Kuma triggers remain separate.
+LocalIRS sends one kind of notification itself: an optional ntfy phone alert
+for severe problems (see "ntfy alerts" under Configuration). Everything else
+is left to readers of the findings API, which exposes a stable
+`episode_started_at` for each finding, including a reopened one, and updates
+severity when an ongoing disk finding crosses a threshold. Ancilla can read
+the `disk_pressure` lifecycle through its existing read-only token and deliver
+warning, critical and resolution notices to the Matrix Alerts room. Volume
+capping, generated reports and Kuma triggers remain separate.
 
 ## Prerequisites
 
@@ -134,6 +136,42 @@ same list with working defaults):
   hour (`720h`, `36h`). `0` or `off` switches pruning off and keeps every
   row. Any other value, such as `30` with no unit, stops LocalIRS at startup
   with an error that names the setting. See "Sweep history retention" below.
+
+### ntfy alerts
+
+Off unless both `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` are set (one
+alone logs a warning at start and stays off).
+
+- `LOCALIRS_NTFY_URL` -- the ntfy server, such as `https://ntfy.example.lan`.
+- `LOCALIRS_NTFY_TOPIC` -- the topic to publish to.
+- `LOCALIRS_NTFY_TOKEN` -- optional access token, sent as
+  `Authorization: Bearer`. Never logged.
+- `LOCALIRS_NTFY_CHECKS` -- comma-separated checks that may alert. Default:
+  `host_unreachable,disk_pressure,oom_kill,zpool_health,proxmox_storage,proxmox_backup_stale`.
+- `LOCALIRS_NTFY_INTERVAL` -- how often to look for new alerts, a Go duration
+  of at least `1s`. Default `60s`.
+- `LOCALIRS_NTFY_COOLDOWN` -- the least time between two alerts for the same
+  host and check. Default `6h`; `0` sends every finding.
+
+Only `critical` findings of the listed checks alert, and only while their
+status is `new` or `ongoing`: warnings, acknowledged, suppressed and resolved
+findings never do, and there is no resolution notice. Each message goes out
+with priority `urgent` and names the host, check, subject and a short piece of
+the evidence. More than 5 new alerts in one cycle are sent as one summary.
+
+One host and check alerts at most once per cooldown. An OOM storm (the
+live database has 53 kills on one host in one hour) wakes the phone once, and
+a later kill on that host alerts again only after the cooldown. Findings held
+back by the cooldown are not sent later; read them from the findings API. The
+cooldown is kept in memory, so a restart can repeat one alert per host and
+check.
+
+Each new, reopened or severity-change event is alerted once. The highest
+`finding_events` id delivered is kept in the `notifier_watermarks` table
+(migration 008), so a restart resends nothing. It moves only after ntfy
+answers 2xx; on any failure the alert is retried next cycle. On the first run
+the currently open eligible findings are sent too. A finding acknowledged or
+unsuppressed later is not re-alerted unless it gets a new event.
 
 A setting from an earlier build that this one does not read (the
 `LOCALIRS_PAIMON_*` group) is ignored, so an old environment file still

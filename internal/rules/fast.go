@@ -360,6 +360,10 @@ func evaluateSystemd(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observati
 type oomEntry struct {
 	Process string `json:"process"`
 	At      string `json:"at"`
+	// Scope is "cgroup" when a container's or unit's own memory limit was
+	// hit, "system" when the host ran out. Older collectors send no scope;
+	// that is treated as "system".
+	Scope string `json:"scope,omitempty"`
 }
 
 func evaluateOOM(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, error) {
@@ -376,10 +380,20 @@ func evaluateOOM(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, 
 		}
 		observations = append(observations, finding.Observation{
 			HostID: hostID, Check: finding.CheckOOMKill, Subject: process + "@" + at,
-			Severity: finding.SeverityCritical, Evidence: evidence(entry),
+			Severity: oomSeverity(entry.Scope), Evidence: evidence(entry),
 		})
 	}
 	return observations, nil
+}
+
+// oomSeverity rates a kill inside a memory-limited cgroup (a container at its
+// cap, such as a test that OOMs on purpose) as a warning: the host is fine.
+// A host-wide OOM, or one from a collector that does not say, is critical.
+func oomSeverity(scope string) string {
+	if strings.TrimSpace(scope) == "cgroup" {
+		return finding.SeverityWarning
+	}
+	return finding.SeverityCritical
 }
 
 func decodeArray(raw json.RawMessage, destination any) error {

@@ -107,7 +107,8 @@
   ansible.builtin.set_fact:
     localirs_oom_events: "{{ (localirs_oom_events | default([])) + [{
         'process': (localirs_oom_match[1] if (localirs_oom_match | length == 2) else 'unknown'),
-        'at': item['__REALTIME_TIMESTAMP'] | default('unknown')
+        'at': item['__REALTIME_TIMESTAMP'] | default('unknown'),
+        'scope': ('cgroup' if (item.MESSAGE is search('^Memory cgroup out of memory')) else 'system')
       }] }}"
   loop: "{{ localirs_oom_matches | default([]) }}"
   vars:
@@ -126,6 +127,12 @@
     localirs_oom_match: "{{ item.MESSAGE | regex_search('Killed process (\\d+) \\(([^)]+)\\)', '\\1', '\\2') | default([], true) }}"
   when: (localirs_oom_journal.rc | default(1)) == 0
 
+# scope: "cgroup" when the kernel killed a process because its own memory
+# cgroup (a container's or systemd unit's memory limit) was full ("Memory
+# cgroup out of memory: Killed process ..."); "system" when the whole host ran
+# out ("Out of memory: Killed process ..."). The rule rates only "system" as
+# critical.
+#
 # An empty list is status: ok with data: [] -- no OOM kills in the window is
 # a real, healthy answer, not an absence of information, so it must never be
 # reported as unavailable.

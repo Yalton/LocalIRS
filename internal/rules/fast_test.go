@@ -57,7 +57,7 @@ func TestEvaluateFastChecksUsesTheDocumentedThresholdsAndSubjects(t *testing.T) 
 			{"name":"db","state":"running","exit_code":0,"health":"healthy","restart_count":4}
 		]`, ""),
 		finding.CheckSystemdFailed: check(finding.StatusOK, `[{"unit":"foo.service"}]`, ""),
-		finding.CheckOOMKill:       check(finding.StatusOK, `[{"process":"java","at":"123"}]`, ""),
+		finding.CheckOOMKill:       check(finding.StatusOK, `[{"process":"java","at":"123"},{"process":"tail","at":"124","scope":"cgroup"},{"process":"opencode","at":"125","scope":"system"}]`, ""),
 	})}}
 
 	batch := EvaluateWithPrevious(input, RestartCounts{hostID: {"web": 3, "db": 4}})
@@ -69,6 +69,8 @@ func TestEvaluateFastChecksUsesTheDocumentedThresholdsAndSubjects(t *testing.T) 
 		finding.CheckDiskPressure + "|/:inode|" + finding.SeverityCritical,
 		finding.CheckDiskPressure + "|/var|" + finding.SeverityCritical,
 		finding.CheckOOMKill + "|java@123|" + finding.SeverityCritical,
+		finding.CheckOOMKill + "|opencode@125|" + finding.SeverityCritical,
+		finding.CheckOOMKill + "|tail@124|" + finding.SeverityWarning,
 		finding.CheckSystemdFailed + "|foo.service|" + finding.SeverityWarning,
 	}
 	sort.Strings(wantObservations)

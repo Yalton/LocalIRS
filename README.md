@@ -150,12 +150,21 @@ alone logs a warning at start and stays off).
   `host_unreachable,disk_pressure,oom_kill,zpool_health,proxmox_storage,proxmox_backup_stale`.
 - `LOCALIRS_NTFY_INTERVAL` -- how often to look for new alerts, a Go duration
   of at least `1s`. Default `60s`.
+- `LOCALIRS_NTFY_COOLDOWN` -- the least time between two alerts for the same
+  host and check. Default `6h`; `0` sends every finding.
 
 Only `critical` findings of the listed checks alert, and only while their
 status is `new` or `ongoing`: warnings, acknowledged, suppressed and resolved
 findings never do, and there is no resolution notice. Each message goes out
 with priority `urgent` and names the host, check, subject and a short piece of
 the evidence. More than 5 new alerts in one cycle are sent as one summary.
+
+One host and check alerts at most once per cooldown. An OOM storm (the
+live database has 53 kills on one host in one hour) wakes the phone once, and
+a later kill on that host alerts again only after the cooldown. Findings held
+back by the cooldown are not sent later; read them from the findings API. The
+cooldown is kept in memory, so a restart can repeat one alert per host and
+check.
 
 Each new, reopened or severity-change event is alerted once. The highest
 `finding_events` id delivered is kept in the `notifier_watermarks` table

@@ -84,7 +84,7 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	if cfg.Ntfy.Enabled() {
 		notifier = notify.New(notify.Config{
 			URL: cfg.Ntfy.URL, Topic: cfg.Ntfy.Topic, Token: cfg.Ntfy.Token,
-			Checks: cfg.Ntfy.Checks, Interval: cfg.Ntfy.Interval,
+			Checks: cfg.Ntfy.Checks, Interval: cfg.Ntfy.Interval, Cooldown: cfg.Ntfy.Cooldown,
 		}, store, storage.NotifierWatermarkStore{P: store, Name: "ntfy"}, nil, logger)
 	}
 	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Scheduler: scheduler, Notifier: notifier}, nil

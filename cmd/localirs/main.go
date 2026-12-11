@@ -147,7 +147,7 @@ func run(logger *slog.Logger) error {
 	}
 	stopNotifier := func() {}
 	if services.Notifier != nil {
-		logger.Info("ntfy notifier configured", "url", cfg.Ntfy.URL, "topic", cfg.Ntfy.Topic, "checks", cfg.Ntfy.Checks, "interval", cfg.Ntfy.Interval)
+		logger.Info("ntfy notifier configured", "url", cfg.Ntfy.URL, "topic", cfg.Ntfy.Topic, "checks", cfg.Ntfy.Checks, "interval", cfg.Ntfy.Interval, "cooldown", cfg.Ntfy.Cooldown)
 		notifierCtx, cancelNotifier := context.WithCancel(stop)
 		notifierDone := make(chan struct{})
 		go func() {

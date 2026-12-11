@@ -48,6 +48,10 @@ type Config struct {
 	Token    string
 	Checks   []string
 	Interval time.Duration
+	// Cooldown is the least time between two alerts for the same host and
+	// check. A storm (dozens of OOM kills in an hour) then wakes the phone
+	// once. Zero sends every finding.
+	Cooldown time.Duration
 }
 
 type Notifier struct {
@@ -58,6 +62,9 @@ type Notifier struct {
 	logger *slog.Logger
 	now    func() time.Time
 	checks map[string]bool
+	// lastSent is when each "host\x00check" was last alerted. It lives in
+	// memory: a restart can repeat at most one alert per host and check.
+	lastSent map[string]time.Time
 }
 
 func New(cfg Config, source FindingSource, store WatermarkStore, client *http.Client, logger *slog.Logger) *Notifier {
@@ -71,7 +78,7 @@ func New(cfg Config, source FindingSource, store WatermarkStore, client *http.Cl
 	for _, c := range cfg.Checks {
 		checks[c] = true
 	}
-	return &Notifier{cfg: cfg, source: source, store: store, client: client, logger: logger, now: time.Now, checks: checks}
+	return &Notifier{cfg: cfg, source: source, store: store, client: client, logger: logger, now: time.Now, checks: checks, lastSent: map[string]time.Time{}}
 }
 
 // Run delivers once at start and then every interval until ctx ends.
@@ -115,31 +122,66 @@ func (n *Notifier) Cycle(ctx context.Context) error {
 		return nil
 	}
 	sort.Slice(eligible, func(i, j int) bool { return eligible[i].AlertStateEventID < eligible[j].AlertStateEventID })
+	last := eligible[len(eligible)-1].AlertStateEventID
 
-	if len(eligible) > SummaryThreshold {
-		title := fmt.Sprintf("LocalIRS: %d critical findings", len(eligible))
-		if err := n.send(ctx, title, summaryBody(eligible), "rotating_light"); err != nil {
+	// Drop findings whose host and check alerted within the cooldown, and
+	// repeats of one host and check inside this cycle.
+	var toSend []finding.Finding
+	seen := map[string]bool{}
+	for _, f := range eligible {
+		k := alertKey(f)
+		if n.cfg.Cooldown > 0 && (seen[k] || n.coolingDown(k, now)) {
+			continue
+		}
+		seen[k] = true
+		toSend = append(toSend, f)
+	}
+	if len(toSend) == 0 {
+		n.logger.Info("ntfy alerts held by cooldown", "count", len(eligible))
+		return n.advance(ctx, last, 0)
+	}
+
+	if len(toSend) > SummaryThreshold {
+		title := fmt.Sprintf("LocalIRS: %d critical findings", len(toSend))
+		if err := n.send(ctx, title, summaryBody(toSend), "rotating_light"); err != nil {
 			return err
 		}
-		return n.advance(ctx, eligible[len(eligible)-1].AlertStateEventID, len(eligible))
+		n.markSent(toSend, now)
+		return n.advance(ctx, last, len(toSend))
 	}
-	for _, f := range eligible {
+	for _, f := range toSend {
 		title := fmt.Sprintf("CRITICAL %s: %s", f.HostName, f.Check)
 		if err := n.send(ctx, title, findingBody(f), "rotating_light,"+f.Check); err != nil {
 			return err
 		}
+		n.markSent([]finding.Finding{f}, now)
 		if err := n.advance(ctx, f.AlertStateEventID, 1); err != nil {
 			return err
 		}
 	}
-	return nil
+	return n.advance(ctx, last, 0)
+}
+
+func alertKey(f finding.Finding) string { return f.HostName + "\x00" + f.Check }
+
+func (n *Notifier) coolingDown(key string, now time.Time) bool {
+	t, ok := n.lastSent[key]
+	return ok && n.cfg.Cooldown > 0 && now.Sub(t) < n.cfg.Cooldown
+}
+
+func (n *Notifier) markSent(fs []finding.Finding, now time.Time) {
+	for _, f := range fs {
+		n.lastSent[alertKey(f)] = now
+	}
 }
 
 func (n *Notifier) advance(ctx context.Context, eventID int64, sent int) error {
 	if err := n.store.SetWatermark(ctx, eventID); err != nil {
 		return fmt.Errorf("persist watermark %d: %w", eventID, err)
 	}
-	n.logger.Info("ntfy alerts sent", "count", sent, "watermark", eventID)
+	if sent > 0 {
+		n.logger.Info("ntfy alerts sent", "count", sent, "watermark", eventID)
+	}
 	return nil
 }
 

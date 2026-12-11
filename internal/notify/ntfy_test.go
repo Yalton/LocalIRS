@@ -281,3 +281,59 @@ func TestEvidenceIsTruncated(t *testing.T) {
 		t.Fatalf("body too long: %d", len(body))
 	}
 }
+
+func TestCooldownHoldsStormToOneAlert(t *testing.T) {
+	n, f, store, src := setup(t)
+	n.cfg.Cooldown = 6 * time.Hour
+	clock := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	n.now = func() time.Time { return clock }
+
+	// A storm in one cycle: 8 OOM kills on one host, one on another.
+	for i := int64(1); i <= 8; i++ {
+		src.items = append(src.items, crit(i, "oom_kill", "gameServers"))
+	}
+	src.items = append(src.items, crit(9, "oom_kill", "mediabox"))
+	if err := n.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.messages()); got != 2 {
+		t.Fatalf("storm sent %d messages, want 2 (one per host)", got)
+	}
+	if store.id != 9 {
+		t.Fatalf("watermark %d, want 9", store.id)
+	}
+
+	// More kills an hour later stay quiet, but the watermark moves past them.
+	clock = clock.Add(time.Hour)
+	src.items = []finding.Finding{crit(10, "oom_kill", "gameServers"), crit(11, "disk_pressure", "gameServers")}
+	if err := n.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.messages()
+	if len(msgs) != 3 || !strings.Contains(msgs[2].Tags, "disk_pressure") {
+		t.Fatalf("want only the disk_pressure alert, got %+v", msgs)
+	}
+	if store.id != 11 {
+		t.Fatalf("watermark %d, want 11", store.id)
+	}
+
+	// After the cooldown the same host and check alerts again.
+	clock = clock.Add(6 * time.Hour)
+	src.items = []finding.Finding{crit(12, "oom_kill", "gameServers")}
+	if err := n.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.messages()); got != 4 {
+		t.Fatalf("after cooldown got %d messages, want 4", got)
+	}
+}
+
+func TestZeroCooldownSendsEveryFinding(t *testing.T) {
+	n, f, _, _ := setup(t, crit(1, "oom_kill", "a"), crit(2, "oom_kill", "a"))
+	if err := n.Cycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.messages()); got != 2 {
+		t.Fatalf("got %d, want 2", got)
+	}
+}

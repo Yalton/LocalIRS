@@ -50,6 +50,7 @@ type NtfyConfig struct {
 	Token    string
 	Checks   []string
 	Interval time.Duration
+	Cooldown time.Duration
 }
 
 func (n NtfyConfig) Enabled() bool { return n.URL != "" && n.Topic != "" }
@@ -59,6 +60,9 @@ func (n NtfyConfig) Enabled() bool { return n.URL != "" && n.Topic != "" }
 func (n NtfyConfig) Partial() bool { return (n.URL != "") != (n.Topic != "") }
 
 const DefaultNtfyInterval = 60 * time.Second
+
+// DefaultNtfyCooldown is the least time between alerts for one host and check.
+const DefaultNtfyCooldown = 6 * time.Hour
 
 // DefaultNtfyChecks are the checks severe enough to wake a phone.
 var DefaultNtfyChecks = []string{
@@ -203,6 +207,7 @@ func loadNtfyConfig(getenv func(string) string) (NtfyConfig, error) {
 		Token:    strings.TrimSpace(getenv("LOCALIRS_NTFY_TOKEN")),
 		Checks:   DefaultNtfyChecks,
 		Interval: DefaultNtfyInterval,
+		Cooldown: DefaultNtfyCooldown,
 	}
 	if cfg.URL != "" {
 		u, err := url.Parse(cfg.URL)
@@ -228,6 +233,13 @@ func loadNtfyConfig(getenv func(string) string) (NtfyConfig, error) {
 			return NtfyConfig{}, fmt.Errorf("LOCALIRS_NTFY_INTERVAL must be a duration of at least 1s, such as 60s, got %q", raw)
 		}
 		cfg.Interval = parsed
+	}
+	if raw := strings.TrimSpace(getenv("LOCALIRS_NTFY_COOLDOWN")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return NtfyConfig{}, fmt.Errorf("LOCALIRS_NTFY_COOLDOWN must be a duration such as 6h, or 0 to send every finding, got %q", raw)
+		}
+		cfg.Cooldown = d
 	}
 	return cfg, nil
 }

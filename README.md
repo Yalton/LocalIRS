@@ -454,7 +454,7 @@ Every reachable, enabled host is evaluated for these checks:
   spot. A host where Docker is installed but the daemon is not reachable is
   still `unavailable`.
 - `systemd_failed` -- one warning per failed unit.
-- `oom_kill` -- one critical per observed event.
+- `oom_kill` -- one finding per observed event: critical when the host ran out of memory, warning when a process hit its own cgroup (container or unit) memory limit. Events from a collector that does not report the scope are critical.
 
 Unreachable hosts produce a critical `host_unreachable` finding. Missing,
 unavailable, or malformed check data produces a warning blind-spot finding

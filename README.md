@@ -500,10 +500,12 @@ POST /mcp                            JSON-RPC 2.0, read-only MCP tools (see belo
 ### The MCP endpoint
 
 `POST /mcp` serves the Model Context Protocol's streamable HTTP transport for
-readers -- Paperclip's morning scan reaches it through Waygate with the reader
-token. It is stateless (no `Mcp-Session-Id`, every request self-contained) and
-offers exactly four tools, all of which replay the routes above and return
-their JSON byte for byte:
+readers -- Paperclip's Grand Poobah reads it through Waygate (namespace
+`localirs`, via the `localirs-tunnel` on ancillabox) for its 7:00 AM Central
+"Morning homelab scan" routine, read-only with the reader token. It is
+stateless (no `Mcp-Session-Id`, every request self-contained) and offers
+exactly four tools, all of which replay the routes above and return their JSON
+byte for byte:
 
 | Tool                | Wraps              | Arguments                     |
 |---------------------|--------------------|-------------------------------|

@@ -341,11 +341,24 @@ shows up as every run `failed` with `not found` in `sweep_runs.error`.
 Keep the default `KillMode=control-group`. `After=docker.service` applies
 only when the database runs in a container on the same host.
 
-To deploy an update to `/opt/localirs` on `ansibleBox`:
+Merges to `master` deploy themselves. Jenkins `stack-deploy` (target
+`ansiblebox` in `.deploy.json`) detaches the checkout at
+`/opt/deploy/LocalIRS` on ansibleBox, as the `deploy` user, and runs
+`scripts/deploy.sh`:
 
-1. Build the binary (`go build -o localirs ./cmd/localirs`) and install it to `/opt/localirs/localirs`.
-2. Sync `playbooks/` from the repo over `/opt/localirs/playbooks/` (preserving `inventory.yml` if the host has local overrides) so playbook changes ship with the binary.
-3. Restart `localirs` (`sudo systemctl restart localirs`) and check `curl -fsS http://127.0.0.1:8090/healthz`.
+1. It builds `build/localirs` in a pinned `golang` container, so the host
+   needs no Go toolchain.
+2. It runs `sudo -n /usr/local/sbin/localirs-install`, a root-owned copy of
+   `deploy/localirs-install.sh`. That copies the binary and `playbooks/` into
+   `/opt/localirs`, keeping the host's `playbooks/inventory.yml`.
+3. The installer restarts `localirs` and waits up to 60 s for `/healthz`. If
+   that fails, it restores the previous binary.
+
+`deploy/localirs-install.sh` is not updated by a deploy. After changing it,
+reinstall it as root: `install -m 755 -o root -g root
+deploy/localirs-install.sh /usr/local/sbin/localirs-install`. Sudo allows
+the `deploy` user that exact path and nothing else
+(`/etc/sudoers.d/deploy-localirs`).
 
 ### Rolling back to a build that collected through Paimon
 

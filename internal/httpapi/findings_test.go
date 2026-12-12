@@ -107,6 +107,7 @@ func TestReaderTokenCanListButCannotMutateFindings(t *testing.T) {
 		want         int
 	}{
 		{http.MethodGet, "/api/v1/findings", http.StatusOK},
+		{http.MethodGet, "/api/v1/suppressions", http.StatusOK},
 		{http.MethodPost, "/api/v1/findings/finding-1/ack", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/findings/finding-1/suppress", http.StatusUnauthorized},
 		{http.MethodPost, "/api/v1/suppressions", http.StatusUnauthorized},

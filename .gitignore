@@ -5,3 +5,6 @@
 .superpowers/
 __pycache__/
 *.pyc
+
+# Built by scripts/deploy.sh; must stay ignored or Jenkins sees a dirty checkout.
+/build/

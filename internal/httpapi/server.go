@@ -17,7 +17,7 @@ import (
 type Dependencies struct {
 	// Auth is reserved for operator-facing routes and is not used by /healthz.
 	Auth       auth.Validator
-	ReaderAuth *auth.Validator // accepted only by GET /api/v1/findings and GET /api/v1/containers
+	ReaderAuth *auth.Validator // accepted by the read routes -- GET /api/v1/findings, GET /api/v1/containers, GET /api/v1/suppressions -- and by POST /mcp
 	Sweeps     *sweep.Service
 	Findings   finding.Repository
 	// Containers serves GET /api/v1/containers; nil answers 500.
@@ -58,6 +58,8 @@ func NewHandler(deps Dependencies) http.Handler {
 	h.mux.HandleFunc("GET /healthz", h.handleHealthz)
 	h.registerFindingRoutes()
 	h.mux.HandleFunc("GET /api/v1/containers", h.handleContainersList)
+	// The MCP endpoint is the read-only skin on the routes above; see mcp.go.
+	h.mux.HandleFunc("POST /mcp", h.handleMCP)
 	return h
 }
 

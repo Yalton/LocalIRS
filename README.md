@@ -26,7 +26,8 @@ a whole interval before the fleet is looked at again.
 
 LocalIRS sends one kind of notification itself: an optional ntfy phone alert
 for severe problems (see "ntfy alerts" under Configuration). Everything else
-is left to readers of the findings API, which exposes a stable
+is left to readers of the findings API -- or of `POST /mcp`, the stateless
+read-only MCP endpoint described below -- which exposes a stable
 `episode_started_at` for each finding, including a reopened one, and updates
 severity when an ongoing disk finding crosses a threshold. Ancilla can read
 the `disk_pressure` lifecycle through its existing read-only token and deliver
@@ -104,9 +105,12 @@ same list with working defaults):
   so that sharing a schema with another service's bookkeeping table cannot
   make either fail to start.
 - `LOCALIRS_AUTH_TOKEN` -- required and validated non-empty at startup. It
-  authenticates the operator-facing `/api/v1/findings` and
-  `/api/v1/suppressions` routes with `Authorization: Bearer <token>`;
-  `/healthz` is deliberately open.
+  authenticates every operator-facing route, read or write, with
+  `Authorization: Bearer <token>`; `/healthz` is deliberately open.
+- `LOCALIRS_READ_TOKEN` -- optional. A second bearer token that the read
+  routes (findings, containers, suppressions lists) and the MCP endpoint
+  `POST /mcp` accept alongside the operator token, but the mutating routes
+  refuse: it can look, never ack or suppress.
 - `LOCALIRS_SWEEP_FAST_COMMAND` / `LOCALIRS_SWEEP_SLOW_COMMAND` -- the
   command each sweep runs, with `sh -c`. Its stdout is the sweep document.
   Defaults: `/opt/localirs/playbooks/bin/run-sweep.sh fast` and
@@ -475,10 +479,12 @@ and withholds coverage, so the next sweep cannot falsely resolve the old
 issue. Findings retain the id of the sweep run that last supported them (the
 `dataset_id` field) and extracted JSON evidence. The authenticated operator API is:
 
-Set `LOCALIRS_READ_TOKEN` to a separate secret to let a client list findings
-without granting the operator's acknowledgment or suppression permissions.
-The reader token is accepted only by `GET /api/v1/findings` and `GET /api/v1/containers`; leave it unset
-to disable read-only access. `/healthz` remains unauthenticated.
+Set `LOCALIRS_READ_TOKEN` to a separate secret to let a client read without
+granting the operator's acknowledgment or suppression permissions. The reader
+token is accepted by the three list routes -- `GET /api/v1/findings`,
+`GET /api/v1/containers`, `GET /api/v1/suppressions` -- and by the MCP
+endpoint; leave it unset to disable read-only access. `/healthz` remains
+unauthenticated.
 
 ```text
 GET  /api/v1/findings?host=&check=&status=&severity=&limit=&cursor=
@@ -488,6 +494,32 @@ POST /api/v1/findings/{id}/suppress  {"until":"RFC3339","note":"..."}
 GET  /api/v1/suppressions
 POST /api/v1/suppressions
 DELETE /api/v1/suppressions/{id}
+POST /mcp                            JSON-RPC 2.0, read-only MCP tools (see below)
+```
+
+### The MCP endpoint
+
+`POST /mcp` serves the Model Context Protocol's streamable HTTP transport for
+readers -- Paperclip's morning scan reaches it through Waygate with the reader
+token. It is stateless (no `Mcp-Session-Id`, every request self-contained) and
+offers exactly four tools, all of which replay the routes above and return
+their JSON byte for byte:
+
+| Tool                | Wraps              | Arguments                     |
+|---------------------|--------------------|-------------------------------|
+| `list_findings`     | `GET /api/v1/findings` | optional `status`, `host`, `check`, `severity` filters |
+| `list_containers`   | `GET /api/v1/containers` | none                     |
+| `list_suppressions` | `GET /api/v1/suppressions` | none                    |
+| `health`            | `GET /healthz`     | none                          |
+
+There is no tool -- and no route reachable through one -- that acks,
+suppresses, creates or deletes: the endpoint is read-only by construction. A
+smoke test with curl:
+
+```bash
+curl -s -H "Authorization: Bearer $LOCALIRS_READ_TOKEN" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_findings","arguments":{"status":"new,ongoing"}}}' \
+  http://localhost:8090/mcp
 ```
 
 `status` accepts a comma-separated list (`status=new,ongoing` is every open

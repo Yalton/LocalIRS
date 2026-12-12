@@ -231,8 +231,11 @@ func (h *handler) handleFindingSuppress(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleSuppressionsList serves the suppression rules. Like the findings and
+// containers lists it accepts the reader token: knowing what is suppressed is
+// reading, and only the mutating routes stay operator-only.
 func (h *handler) handleSuppressionsList(w http.ResponseWriter, r *http.Request) {
-	if !h.operatorAuthorized(w, r) {
+	if !h.readerAuthorized(w, r) {
 		return
 	}
 	if h.deps.Findings == nil {

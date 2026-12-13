@@ -53,6 +53,16 @@ all:
           localirs_vmid: 212
         mlbox:
           localirs_vmid: 220
+          # Left out of vzdump on purpose: its 1.1 TB disk is mostly
+          # re-downloadable models. Its outputs and configs get a nightly
+          # files snapshot to the NAS instead (homelab-stacks mlbox-backup,
+          # 1:15 AM, homelab-uioa), which rewrites this marker on success.
+          localirs_proxmox_backup: false
+          localirs_proxmox_backup_alternate:
+            reason: nightly files snapshot of outputs and configs to the NAS
+            marker_host: mlbox
+            marker_path: /mnt/nas-backups/mlbox/.last-success
+            max_age_seconds: 93600
         ansibleBox:
           localirs_vmid: 230
         LLCBox:

@@ -17,7 +17,14 @@
          | selectattr('localirs_proxmox_backup_alternate.marker_host', 'equalto', inventory_hostname)
          | map(attribute='inventory_hostname') | list }}
 
+# A marker may sit on an NFS mount of the NAS (mlbox's does). A hung mount
+# would block stat for as long as the NAS is frozen, so give up after 15 s.
+# A timeout is a task error that failed_when does not catch: without
+# ignore_errors it would drop the host from the rest of the sweep. With it,
+# the result is failed with no stat, which records the marker as
+# unavailable, and unavailable data never resolves or raises a finding.
 - name: Stat the alternate backup markers kept on this host
+  timeout: 15
   ansible.builtin.stat:
     path: "{{ hostvars[item].localirs_proxmox_backup_alternate.marker_path }}"
     get_checksum: false
@@ -27,6 +34,7 @@
   register: localirs_backup_marker_stats
   changed_when: false
   failed_when: false
+  ignore_errors: true
 
 - name: Record each alternate backup marker
   ansible.builtin.set_fact:

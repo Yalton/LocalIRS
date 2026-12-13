@@ -135,6 +135,30 @@ type backupData struct {
 	Node                  string
 	LastSuccessAt         string
 	ExpectedWithinSeconds int64
+	// Source is "alternate" when the guest is left out of vzdump on purpose
+	// and another backup covers it: its last success is the mtime of
+	// MarkerPath on MarkerHost (localirs-grj). Empty means vzdump.
+	Source     string
+	MarkerHost string
+	MarkerPath string
+	Reason     string
+}
+
+func (d backupData) evidence() json.RawMessage {
+	fields := map[string]any{
+		"applicable":              d.Applicable,
+		"vmid":                    d.VMID,
+		"node":                    d.Node,
+		"last_success_at":         d.LastSuccessAt,
+		"expected_within_seconds": d.ExpectedWithinSeconds,
+	}
+	if d.Source != "" {
+		fields["source"] = d.Source
+		fields["marker_host"] = d.MarkerHost
+		fields["marker_path"] = d.MarkerPath
+		fields["reason"] = d.Reason
+	}
+	return evidence(fields)
 }
 
 type datastore struct {
@@ -712,6 +736,10 @@ func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage
 		Node                  string  `json:"node"`
 		LastSuccessAt         *string `json:"last_success_at"`
 		ExpectedWithinSeconds int64   `json:"expected_within_seconds"`
+		Source                string  `json:"source"`
+		MarkerHost            string  `json:"marker_host"`
+		MarkerPath            string  `json:"marker_path"`
+		Reason                string  `json:"reason"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
 		return slowCheckResult{}, err
@@ -732,12 +760,25 @@ func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage
 		Node:                  strings.TrimSpace(payload.Node),
 		LastSuccessAt:         strings.TrimSpace(*payload.LastSuccessAt),
 		ExpectedWithinSeconds: payload.ExpectedWithinSeconds,
+		Source:                strings.TrimSpace(payload.Source),
+		MarkerHost:            strings.TrimSpace(payload.MarkerHost),
+		MarkerPath:            strings.TrimSpace(payload.MarkerPath),
+		Reason:                strings.TrimSpace(payload.Reason),
 	}
 	if data.VMID <= 0 {
 		return slowCheckResult{}, fmt.Errorf("vmid must be greater than zero")
 	}
-	if data.Node == "" {
-		return slowCheckResult{}, fmt.Errorf("node must not be empty")
+	switch data.Source {
+	case "":
+		if data.Node == "" {
+			return slowCheckResult{}, fmt.Errorf("node must not be empty")
+		}
+	case "alternate":
+		if data.MarkerHost == "" || data.MarkerPath == "" {
+			return slowCheckResult{}, fmt.Errorf("alternate backup needs marker_host and marker_path")
+		}
+	default:
+		return slowCheckResult{}, fmt.Errorf("unknown backup source %q", data.Source)
 	}
 	if data.ExpectedWithinSeconds <= 0 {
 		return slowCheckResult{}, fmt.Errorf("expected_within_seconds must be greater than zero")
@@ -754,13 +795,7 @@ func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage
 			Check:    finding.CheckProxmoxBackupStale,
 			Subject:  subject,
 			Severity: finding.SeverityCritical,
-			Evidence: evidence(map[string]any{
-				"applicable":              data.Applicable,
-				"vmid":                    data.VMID,
-				"node":                    data.Node,
-				"last_success_at":         data.LastSuccessAt,
-				"expected_within_seconds": data.ExpectedWithinSeconds,
-			}),
+			Evidence: data.evidence(),
 		})
 		return result, nil
 	}
@@ -775,13 +810,7 @@ func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage
 			Check:    finding.CheckProxmoxBackupStale,
 			Subject:  subject,
 			Severity: finding.SeverityWarning,
-			Evidence: evidence(map[string]any{
-				"applicable":              data.Applicable,
-				"vmid":                    data.VMID,
-				"node":                    data.Node,
-				"last_success_at":         data.LastSuccessAt,
-				"expected_within_seconds": data.ExpectedWithinSeconds,
-			}),
+			Evidence: data.evidence(),
 		})
 	}
 	return result, nil

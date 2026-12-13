@@ -1,0 +1,43 @@
+---
+# Stats the alternate-backup markers this host keeps (localirs-grj). A guest
+# left out of vzdump on purpose may name, in localirs_proxmox_backup_alternate,
+# a marker file on another host that its own backup job touches on success
+# (marker_host, marker_path, max_age_seconds, reason). The marker host reports
+# whether the file exists and its mtime; the proxmox_slow assembly turns that
+# into the guest's proxmox_backup_stale check.
+- name: Reset the alternate backup marker facts
+  ansible.builtin.set_fact:
+    localirs_backup_markers: {}
+    localirs_backup_marker_guests: >-
+      {{ groups['all'] | default([]) | difference(['localhost'])
+         | select('in', hostvars)
+         | map('extract', hostvars)
+         | selectattr('localirs_proxmox_backup_alternate', 'defined')
+         | selectattr('localirs_proxmox_backup_alternate.marker_host', 'defined')
+         | selectattr('localirs_proxmox_backup_alternate.marker_host', 'equalto', inventory_hostname)
+         | map(attribute='inventory_hostname') | list }}
+
+- name: Stat the alternate backup markers kept on this host
+  ansible.builtin.stat:
+    path: "{{ hostvars[item].localirs_proxmox_backup_alternate.marker_path }}"
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: "{{ localirs_backup_marker_guests }}"
+  register: localirs_backup_marker_stats
+  changed_when: false
+  failed_when: false
+
+- name: Record each alternate backup marker
+  ansible.builtin.set_fact:
+    localirs_backup_markers: >-
+      {{ localirs_backup_markers | combine({ item.item: (
+           {'status': 'unavailable', 'reason': 'backup marker host ' ~ inventory_hostname ~ ' unreachable'}
+           if (item.unreachable | default(false))
+           else {'status': 'unavailable', 'reason': 'backup marker stat failed'}
+           if (item.failed | default(false) or item.stat is not defined)
+           else {'status': 'ok', 'exists': item.stat.exists, 'mtime': item.stat.mtime | default(0)}
+         ) }) }}
+  loop: "{{ localirs_backup_marker_stats.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"

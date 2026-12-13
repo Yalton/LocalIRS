@@ -685,6 +685,32 @@ A guest with `localirs_vmid` is checked for a recent vzdump backup unless it
 is marked `localirs_proxmox_backup: false`, which reports its
 `proxmox_backup_stale` as not applicable. `truenas` (208) carries it because
 it is the backup target and has no vzdump job by design.
+
+A guest left out that way can name the backup that covers it instead, so the
+gap is still watched. Give it `localirs_proxmox_backup_alternate` in the
+inventory:
+
+```yaml
+truenas:
+  localirs_vmid: 208
+  localirs_proxmox_backup: false
+  localirs_proxmox_backup_alternate:
+    reason: nightly encrypted TrueNAS config export   # shown in the finding
+    marker_host: ancillabox      # inventory host that keeps the marker
+    marker_path: /var/backups/truenas-config/.last-success-truenas-config
+    max_age_seconds: 93600       # default 93600 (26 hours)
+```
+
+The backup job must touch `marker_path` each time it succeeds. The slow sweep
+stats the file on `marker_host` (with become, so a root-only directory is
+fine; the host must be a Linux host in the sweep), and reports the guest's
+`proxmox_backup_stale` with `source: alternate` and `last_success_at` set to
+the file's mtime. The usual rule applies: older than `max_age_seconds` is a
+warning, a missing file is critical (never succeeded), and an unreachable
+marker host makes the check `unavailable`. A guest with
+`localirs_proxmox_backup: false` and no alternate stays not applicable, which
+suits a machine that is itself the backup copy, such as a powered-off backup
+NAS.
 A guest's backup is stale when its newest successful vzdump finished longer
 ago than the largest gap in its job's schedule plus a grace. The grace
 defaults to 26 hours (`93600` seconds): `last_success_at` is when that guest's

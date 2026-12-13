@@ -913,3 +913,60 @@ func TestEvaluateSlowCappedImageCVEKeepsCoverageAndMarksTheImage(t *testing.T) {
 	})
 	assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
 }
+
+// A guest left out of vzdump on purpose is held to its alternate backup's
+// marker (localirs-grj): fresh is clean, stale warns, missing is critical,
+// and an alternate entry without its marker is unavailable.
+func TestEvaluateSlowBackupAlternateMarker(t *testing.T) {
+	freshID := uuid.MustParse("12000000-0000-0000-0000-000000000001")
+	staleID := uuid.MustParse("12000000-0000-0000-0000-000000000002")
+	missingID := uuid.MustParse("12000000-0000-0000-0000-000000000003")
+	alt := func(lastSuccess string) string {
+		return fmt.Sprintf(`{"applicable":true,"vmid":208,"node":"","source":"alternate","marker_host":"ancillabox","marker_path":"/var/backups/m","reason":"config export","last_success_at":%q,"expected_within_seconds":93600}`, lastSuccess)
+	}
+	batch := EvaluateSlow(slowInput(
+		slowCollectedAt,
+		reachableHost(freshID, "alt-fresh", withSlowChecks(
+			healthySlowChecks("debian", "12", "2028-06-10"),
+			finding.CheckProxmoxBackupStale, check(finding.StatusOK, alt("2026-08-29T12:00:00Z"), ""),
+		)),
+		reachableHost(staleID, "alt-stale", withSlowChecks(
+			healthySlowChecks("debian", "12", "2028-06-10"),
+			finding.CheckProxmoxBackupStale, check(finding.StatusOK, alt("2026-08-27T00:00:00Z"), ""),
+		)),
+		reachableHost(missingID, "alt-missing", withSlowChecks(
+			healthySlowChecks("debian", "12", "2028-06-10"),
+			finding.CheckProxmoxBackupStale, check(finding.StatusOK, alt(""), ""),
+		)),
+	))
+
+	evidenceFor := func(lastSuccess string) string {
+		return fmt.Sprintf(`{"applicable":true,"expected_within_seconds":93600,"last_success_at":%q,"marker_host":"ancillabox","marker_path":"/var/backups/m","node":"","reason":"config export","source":"alternate","vmid":208}`, lastSuccess)
+	}
+	assertSlowObservations(t, batch, []expectedSlowObservation{
+		{hostID: staleID, check: finding.CheckProxmoxBackupStale, subject: "vmid:208", severity: finding.SeverityWarning, evidence: evidenceFor("2026-08-27T00:00:00Z")},
+		{hostID: missingID, check: finding.CheckProxmoxBackupStale, subject: "vmid:208", severity: finding.SeverityCritical, evidence: evidenceFor("")},
+	})
+	assertSlowCoverage(t, batch, slowCoveragePairs(freshID, staleID, missingID))
+}
+
+func TestEvaluateSlowBackupAlternateNeedsMarker(t *testing.T) {
+	for name, data := range map[string]string{
+		"no marker":      `{"applicable":true,"vmid":208,"node":"","source":"alternate","last_success_at":"","expected_within_seconds":93600}`,
+		"unknown source": `{"applicable":true,"vmid":208,"node":"pve1","source":"tape","last_success_at":"","expected_within_seconds":93600}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostID := uuid.New()
+			batch := EvaluateSlow(slowInput(
+				slowCollectedAt,
+				reachableHost(hostID, "alt-bad", withSlowChecks(
+					healthySlowChecks("debian", "12", "2028-06-10"),
+					finding.CheckProxmoxBackupStale, check(finding.StatusOK, data, ""),
+				)),
+			))
+			if len(batch.Observations) != 1 || batch.Observations[0].Subject != finding.UnavailableSubject {
+				t.Fatalf("observations = %#v, want one unavailable observation", batch.Observations)
+			}
+		})
+	}
+}

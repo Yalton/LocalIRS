@@ -43,6 +43,12 @@
         dest: "{{ localirs_slow_compat_root }}/markers/reboot-required"
         mode: "0600"
 
+    - name: Write the compat alternate backup marker
+      ansible.builtin.copy:
+        content: "ok\n"
+        dest: "{{ localirs_slow_compat_root }}/markers/truenas-config"
+        mode: "0600"
+
     - name: Write the compat EOL products mapping
       ansible.builtin.copy:
         content: "{{ {'products': [{'product': localirs_slow_compat_eol_product, 'os_ids': [localirs_slow_compat_eol_os_id]}]} | to_json }}"
@@ -149,12 +155,15 @@
       - security_updates
       - zpool_health
     localirs_slow_compat_expected_hosts:
+      - backupnas
       - flowController
       - godmachine
+      - lostnas
       - openbsd_compat
       - pi-one
       - proxbox
       - serviceStore
+      - stalenas
       - truenas
       - unreachablebox
   tasks:
@@ -196,7 +205,19 @@
           - not localirs_slow_compat_payload.hosts.serviceStore.checks.image_cve.data.applicable
           - localirs_slow_compat_payload.hosts.truenas.checks.zpool_health.data.applicable
           - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.status == "ok"
-          - not localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.applicable
+          - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.applicable
+          - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.source == "alternate"
+          - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.vmid == 208
+          - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.marker_host == "serviceStore"
+          - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.last_success_at is match('^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')
+          - localirs_slow_compat_payload.hosts.truenas.checks.proxmox_backup_stale.data.expected_within_seconds == 93600
+          - localirs_slow_compat_payload.hosts.backupnas.checks.proxmox_backup_stale.status == "ok"
+          - not localirs_slow_compat_payload.hosts.backupnas.checks.proxmox_backup_stale.data.applicable
+          - localirs_slow_compat_payload.hosts.stalenas.checks.proxmox_backup_stale.status == "ok"
+          - localirs_slow_compat_payload.hosts.stalenas.checks.proxmox_backup_stale.data.applicable
+          - localirs_slow_compat_payload.hosts.stalenas.checks.proxmox_backup_stale.data.last_success_at == ""
+          - localirs_slow_compat_payload.hosts.lostnas.checks.proxmox_backup_stale.status == "unavailable"
+          - localirs_slow_compat_payload.hosts.lostnas.checks.proxmox_backup_stale.reason == "backup marker host unreachablebox unreachable"
           - localirs_slow_compat_payload.hosts.serviceStore.checks.proxmox_backup_stale.data.applicable
           - hostvars['openbsd_compat']['localirs_connection_probe'].rc == 0
           - localirs_slow_compat_payload.hosts.openbsd_compat.checks.os_eol.status == "unavailable"

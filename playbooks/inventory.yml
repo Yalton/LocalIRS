@@ -35,9 +35,16 @@ all:
           ansible_remote_tmp: /tmp/.ansible-yalt
           localirs_platform: freebsd
           localirs_zpool_health: true
-          # The vzdump target, so the nexus job excludes it by design:
-          # proxmox_backup_stale is not applicable (homelab-idf).
+          # The vzdump target, so the nexus job excludes it by design
+          # (homelab-idf). Its own backup is the nightly encrypted config
+          # export on ancillabox (homelab-stacks truenas-config-backup, 1:15
+          # AM), which touches this marker on success (localirs-grj).
           localirs_proxmox_backup: false
+          localirs_proxmox_backup_alternate:
+            reason: nightly encrypted TrueNAS config export
+            marker_host: ancillabox
+            marker_path: /var/backups/truenas-config/.last-success-truenas-config
+            max_age_seconds: 93600
         botbox:
           localirs_vmid: 209
         gameServers:

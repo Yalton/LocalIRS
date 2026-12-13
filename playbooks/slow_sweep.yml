@@ -38,6 +38,10 @@
         - name: Run zpool_health check
           ansible.builtin.include_role:
             name: zpool_health
+
+        - name: Stat alternate backup markers kept on this host
+          ansible.builtin.include_role:
+            name: backup_marker
       rescue:
         - name: Report host-local slow checks unavailable after privileged collection failed
           become: false

@@ -125,3 +125,38 @@
         state: absent
       when: localirs_proxmox_input_file is defined
       failed_when: false
+
+# A guest left out of vzdump on purpose (localirs_proxmox_backup: false) may
+# name the backup that covers it instead, in localirs_proxmox_backup_alternate:
+# a marker file on another inventory host that the backup touches on success.
+# The backup_marker role stats it on that host; here its mtime becomes the
+# guest's last successful backup, held to max_age_seconds by the same
+# proxmox_backup_stale rule (localirs-grj). A guest without the setting keeps
+# reporting the check as not applicable.
+- name: Report the alternate backup of guests left out of vzdump on purpose
+  vars:
+    localirs_alt: "{{ hostvars[item].localirs_proxmox_backup_alternate }}"
+    localirs_alt_marker: "{{ (hostvars[localirs_alt.marker_host].localirs_backup_markers | default({}))[item] | default({'status': 'unavailable', 'reason': 'backup marker not collected from ' ~ localirs_alt.marker_host}) if localirs_alt.marker_host in hostvars else {'status': 'unavailable', 'reason': 'backup marker host ' ~ localirs_alt.marker_host ~ ' is not in the inventory'} }}"
+  ansible.builtin.set_fact:
+    localirs_proxmox_backup_by_host: >-
+      {{ localirs_proxmox_backup_by_host | combine({ item: (
+           {'status': 'unavailable', 'reason': localirs_alt_marker.reason | default('backup marker unavailable')}
+           if localirs_alt_marker.status | default('') != 'ok'
+           else {'status': 'ok', 'data': {
+             'applicable': true,
+             'vmid': hostvars[item].localirs_vmid | int,
+             'node': '',
+             'source': 'alternate',
+             'marker_host': localirs_alt.marker_host,
+             'marker_path': localirs_alt.marker_path,
+             'reason': localirs_alt.reason | default(''),
+             'last_success_at': ('%Y-%m-%dT%H:%M:%SZ' | strftime(localirs_alt_marker.mtime | int, utc=true)) if localirs_alt_marker.exists else '',
+             'expected_within_seconds': localirs_alt.max_age_seconds | default(93600) | int}}
+         ) }) }}
+  loop: "{{ groups['all'] | default([]) | difference(['localhost']) }}"
+  when: >-
+    hostvars[item].localirs_vmid is defined
+    and not (hostvars[item].localirs_proxmox_backup | default(true) | bool)
+    and hostvars[item].localirs_proxmox_backup_alternate is defined
+    and hostvars[item].localirs_proxmox_backup_alternate.marker_host is defined
+    and hostvars[item].localirs_proxmox_backup_alternate.marker_path is defined

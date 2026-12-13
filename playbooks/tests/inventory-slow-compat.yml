@@ -16,6 +16,29 @@ all:
           localirs_vmid: 208
           localirs_zpool_health: true
           localirs_proxmox_backup: false
+          localirs_proxmox_backup_alternate:
+            reason: nightly config export
+            marker_host: serviceStore
+            marker_path: "{{ localirs_slow_compat_root }}/markers/truenas-config"
+            max_age_seconds: 93600
+        # Left out of vzdump with nothing else to watch: not applicable.
+        backupnas:
+          localirs_vmid: 500
+          localirs_proxmox_backup: false
+        # Alternate marker that was never written: never succeeded.
+        stalenas:
+          localirs_vmid: 501
+          localirs_proxmox_backup: false
+          localirs_proxmox_backup_alternate:
+            marker_host: pi-one
+            marker_path: "{{ localirs_slow_compat_root }}/markers/never-written"
+        # Alternate marker on a host the sweep cannot reach: unavailable.
+        lostnas:
+          localirs_vmid: 502
+          localirs_proxmox_backup: false
+          localirs_proxmox_backup_alternate:
+            marker_host: unreachablebox
+            marker_path: /var/backups/marker
         openbsd_compat:
           localirs_platform: openbsd
     nodes:

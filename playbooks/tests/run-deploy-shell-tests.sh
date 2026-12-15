@@ -51,6 +51,29 @@ assert_not_contains() {
     fi
 }
 
+# unprivileged_prefix: prints a setpriv/runuser invocation that drops to the
+# nobody user, or nothing when this suite already runs unprivileged. A
+# chmod-000 fixture is only unreadable to non-root processes -- root bypasses
+# the mode bits entirely, so [ -r ] accepts and open() succeeds on any file --
+# and the CI job container runs this suite as root. The
+# unreadable-overlay case therefore runs the wrapper through this prefix when
+# we are root: that is also the real situation the check exists for, a sweep
+# service account that cannot read its overlay. No setpriv and no runuser is
+# an error, not a skip: losing the fixture would silently drop the check.
+unprivileged_prefix() {
+    [ "$(id -u)" -eq 0 ] || return 0
+
+    nobody_uid="$(id -u nobody)"
+    nobody_gid="$(id -g nobody)"
+    if command -v setpriv >/dev/null 2>&1; then
+        printf 'setpriv --reuid=%s --regid=%s --clear-groups' "$nobody_uid" "$nobody_gid"
+    elif command -v runuser >/dev/null 2>&1; then
+        printf 'runuser -u #%s --' "$nobody_uid"
+    else
+        fail "no setpriv or runuser to run the unreadable-overlay case unprivileged"
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # Installer sandbox
 # ---------------------------------------------------------------------------
@@ -312,16 +335,44 @@ run_overlay_case() {
             printf 'all:\n  vars:\n    overlay: yes\n' > "$workdir/env-overlay.yml"
             ;;
         env-unreadable)
+            # Unreadable to an unprivileged process only -- see
+            # unprivileged_prefix: when this suite runs as root the case runs
+            # the wrapper as nobody, so the fixture keeps its meaning.
             printf 'all:\n  vars:\n    overlay: yes\n' > "$workdir/unreadable.yml"
             chmod 000 "$workdir/unreadable.yml"
             ;;
     esac
 
+    # When the wrapper is about to run unprivileged under root (only possible
+    # for the unreadable case), open the sandbox to it first -- everything
+    # except the fixture itself, which lives in $workdir one level up and must
+    # stay mode 000. The opening matters for more than convenience: if the
+    # wrapper's readability check ever regresses, the fake ansible-playbook
+    # must still be able to run and log, so the regression fails this suite
+    # with the intended message instead of hiding behind a permission error.
+    drop=
+    extra_env=
+    if [ "$case_name" = "env-unreadable" ]; then
+        drop="$(unprivileged_prefix)"
+        if [ -n "$drop" ]; then
+            mkdir -p "$dir/tmp"
+            chmod -R a+rX "$dir"
+            chmod 0777 "$dir/tmp"         # the wrapper's mktemp runs unprivileged
+            chmod 0666 "$dir/commands.log"
+            chmod a+x "$workdir"          # mktemp -d left the parent 0700
+            extra_env="TMPDIR=$dir/tmp"
+        fi
+    fi
+
     status=0
-    env PATH="$dir/bin:$PATH" \
+    # drop and extra_env are word-split on purpose: each is either empty or a
+    # simple command / single ENV=VALUE assignment.
+    # shellcheck disable=SC2086
+    $drop env PATH="$dir/bin:$PATH" \
         LOCALIRS_TEST_LOG="$dir/commands.log" \
         LOCALIRS_TEST_ARGS="$dir/ansible-args.txt" \
         LOCALIRS_TEST_PAYLOAD="$dir/payload.json" \
+        $extra_env \
         "$@" \
         sh "$dir/fakeplay/bin/run-sweep.sh" fast \
         >"$dir/stdout.txt" 2>"$dir/stderr.txt" || status=$?

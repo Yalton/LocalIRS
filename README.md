@@ -358,10 +358,18 @@ Merges to `master` deploy themselves. Jenkins `stack-deploy` (target
 1. It builds `build/localirs` in a pinned `golang` container, so the host
    needs no Go toolchain.
 2. It runs `sudo -n /usr/local/sbin/localirs-install`, a root-owned copy of
-   `deploy/localirs-install.sh`. That copies the binary and `playbooks/` into
-   `/opt/localirs`, keeping the host's `playbooks/inventory.yml`.
+   `deploy/localirs-install.sh`. That copies the binary and all of
+   `playbooks/` -- `inventory.yml` included -- into `/opt/localirs`, so a
+   merge is what changes the audited fleet. A host-side `inventory.yml` that
+   differs from the checkout's is printed as a diff and then replaced; keep
+   a rollback copy (`inventory.yml.prev`) either way. The installer refuses a
+   checkout that carries `playbooks/inventory.local.yml`, and never touches
+   the host's own copy of that file: host-only overrides live there, and
+   `run-sweep.sh` merges it over the deployed inventory as a second Ansible
+   `-i` when it exists. See the header of `playbooks/inventory.yml`.
 3. The installer restarts `localirs` and waits up to 60 s for `/healthz`. If
-   that fails, it restores the previous binary.
+   that fails, it restores the previous binary and the previous
+   `inventory.yml`.
 
 `deploy/localirs-install.sh` is not updated by a deploy. After changing it,
 reinstall it as root: `install -m 755 -o root -g root
@@ -648,11 +656,17 @@ artifact.
 
 `playbooks/inventory.yml` is the single source of truth for both what
 Ansible targets and what `LOCALIRS_INVENTORY_PATH` reconciles into the host
-registry. The offline `pi-one`, `pi-two`, `devbox`, `kasm`, and `proxbox`
-hosts, plus the out-of-scope Proxmox hosts `proxlink`, `godmachine`, and
-`nexus`, are intentionally absent from this production inventory. They may
-still appear in test fixtures that exercise unreachable or unknown-node
-behavior.
+registry, and every merge to master deploys it over ansibleBox's copy. The
+offline `pi-one`, `pi-two`, `kasm`, and `proxbox` hosts, plus the out-of-scope
+Proxmox hosts `proxlink`, `godmachine`, and `nexus`, are intentionally absent
+from this production inventory (`devbox` was on that list until 2026-11-20,
+when the live inventory began auditing it at VMID 250). They may still appear
+in test fixtures that exercise unreachable or unknown-node behavior. Host-only
+tweaks that must survive deploys go in `playbooks/inventory.local.yml` on the
+host -- never committed, merged by `run-sweep.sh` as a second Ansible
+inventory; because the registry reads only `inventory.yml`, a host added only
+to the overlay shows up as sweep drift until it arrives through a pull
+request.
 
 `truenas` (TrueNAS CORE, FreeBSD 13, `localirs_platform: freebsd`) runs
 FreeBSD equivalents of the host-local checks as the connecting user (`yalt`),

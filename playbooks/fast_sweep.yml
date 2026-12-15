@@ -4,14 +4,14 @@
 # final localhost play assembles one document.
 #
 # gather_facts is off: nothing here needs Ansible's fact set (no os family,
-# no interfaces, no mounts-via-facts), and gathering it on twelve hosts costs
+# no interfaces, no mounts-via-facts), and gathering it on every host costs
 # more than every check in this sweep combined.
 - name: Collect fast checks
   hosts: all
   gather_facts: false
   become: true
-  # One unreachable or failing host must not end the sweep for the other
-  # twelve. Unreachable hosts are recorded as such in the document (see the
+  # One unreachable or failing host must not end the sweep for the others.
+  # Unreachable hosts are recorded as such in the document (see the
   # assembly play below), which is what lets the audit distinguish "down"
   # from "not asked". Individual command failures inside a role set
   # `failed_when: false` and turn a nonzero rc into an `unavailable` check;

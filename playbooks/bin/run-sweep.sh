@@ -109,6 +109,26 @@ set -- \
     -e "localirs_sweep=$sweep" \
     -e "localirs_output=$output"
 
+# Host-local overrides live beside the deployed inventory in
+# inventory.local.yml: never committed, never overwritten by a deploy (the
+# installer refuses a checkout that carries one), and merged by Ansible over
+# inventory.yml as a second -i. The LocalIRS registry reads only inventory.yml,
+# so a new host belongs there through a pull request, not here.
+# LOCALIRS_LOCAL_INVENTORY_FILE relocates the overlay; pointing it at a missing
+# file is a mistake worth failing on, while the default's absence is normal.
+if [ -n "${LOCALIRS_LOCAL_INVENTORY_FILE:-}" ] && [ ! -e "$LOCALIRS_LOCAL_INVENTORY_FILE" ]; then
+    echo "LOCALIRS_LOCAL_INVENTORY_FILE points at a missing file: $LOCALIRS_LOCAL_INVENTORY_FILE" >&2
+    exit 1
+fi
+local_inventory="${LOCALIRS_LOCAL_INVENTORY_FILE:-$playbook_dir/inventory.local.yml}"
+if [ -e "$local_inventory" ] && [ ! -r "$local_inventory" ]; then
+    echo "the local inventory is not readable: $local_inventory" >&2
+    exit 1
+fi
+if [ -f "$local_inventory" ]; then
+    set -- "$@" -i "$local_inventory"
+fi
+
 if [ "$sweep" = "slow" ]; then
     set -- "$@" -e "localirs_os_eol_cache_usable=$localirs_slow_eol_cache_usable"
 fi

@@ -638,13 +638,16 @@ playbooks/bin/run-sweep.sh fast >"$capture_dir/localirs-fast.json" 2>"$capture_d
 playbooks/bin/run-sweep.sh slow >"$capture_dir/localirs-slow.json" 2>"$capture_dir/localirs-slow.stderr"
 ```
 
-Do not run `cmd/slow-compat-validate` on a real capture. It checks the fake
-payload from `run-slow-assembly-compat.sh` above, which deliberately contains
-`proxmox_storage` unavailable evidence, and it fails any payload without that
-evidence ("compat payload missing proxmox storage unavailable evidence"). A
-healthy real slow payload has none, so it fails (checked on a real capture on
-2026-10-06). Review a real capture by hand, and use the `/healthz` gate below
-to confirm LocalIRS ingested it.
+To validate a real slow capture offline from a development checkout with Go
+(`ansibleBox` has no `go`), pass `-mode real` to `cmd/slow-compat-validate`
+(default `-mode compat` is for the synthetic `run-slow-assembly-compat.sh`
+payload, which requires `proxmox_storage` unavailable evidence):
+
+```sh
+GOWORK=off go run ./cmd/slow-compat-validate -mode real "$capture_dir/localirs-slow.json"
+```
+
+Use the `/healthz` gate below to confirm LocalIRS ingested the capture.
 
 If an operator wants an explicit parser smoke check, use the repository unit
 test for the parser from a development checkout with Go (`ansibleBox` has no

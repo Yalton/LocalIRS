@@ -29,6 +29,19 @@ type compatStorageUnavailable struct {
 // by the Go consumer and that proxmox storage blind spots keep coverage
 // non-authoritative instead of being silently discarded.
 func ValidateSlowCompatPayload(raw []byte) error {
+	return validateSlowPayload(raw, true)
+}
+
+// ValidateSlowPayload validates a real or synthetic slow sweep payload offline:
+// it parses the JSON, checks proxmox_storage structure, runs slow rules
+// evaluation, and verifies that any reported unavailable storage entries
+// withhold authoritative coverage. Unlike ValidateSlowCompatPayload, a healthy
+// real capture with no unavailable storage entries is accepted.
+func ValidateSlowPayload(raw []byte) error {
+	return validateSlowPayload(raw, false)
+}
+
+func validateSlowPayload(raw []byte, requireUnavailable bool) error {
 	payload, err := Parse(raw)
 	if err != nil {
 		return fmt.Errorf("parse compat payload: %w", err)
@@ -74,7 +87,7 @@ func ValidateSlowCompatPayload(raw []byte) error {
 		}
 		expectedUnavailable[hostName] = entries
 	}
-	if len(expectedUnavailable) == 0 {
+	if requireUnavailable && len(expectedUnavailable) == 0 {
 		return fmt.Errorf("compat payload missing proxmox storage unavailable evidence")
 	}
 

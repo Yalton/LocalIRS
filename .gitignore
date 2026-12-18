@@ -8,3 +8,7 @@ __pycache__/
 
 # Built by scripts/deploy.sh; must stay ignored or Jenkins sees a dirty checkout.
 /build/
+
+# Host-local Ansible overrides belong on the host, never in git: the installer
+# refuses a checkout that carries this file (deploy/localirs-install.sh).
+playbooks/inventory.local.yml

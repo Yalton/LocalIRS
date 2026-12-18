@@ -151,8 +151,8 @@ func TestTheCommittedInventoryParses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse committed inventory: %v", err)
 	}
-	if len(entries) != 13 {
-		t.Fatalf("expected 13 swept hosts (12 guests, 1 standalone, no nodes), got %d", len(entries))
+	if len(entries) != 17 {
+		t.Fatalf("expected 17 swept hosts (16 guests, 1 standalone, no nodes), got %d", len(entries))
 	}
 	kinds := map[string]string{}
 	for _, entry := range entries {

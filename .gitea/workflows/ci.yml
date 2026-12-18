@@ -72,3 +72,12 @@ jobs:
       # GNU coreutils (timeout, stat -c, touch -d).
       - name: slow sweep shell tests
         run: python3 .gitea/reap.py sh playbooks/tests/run-slow-shell-tests.sh
+
+      # The inventory deploy path (CIT-305): localirs-install.sh in a sandboxed
+      # checkout/opt pair with fake install/systemctl/curl/sleep on PATH, and
+      # run-sweep.sh's inventory.local.yml overlay against a fake
+      # ansible-playbook. No Ansible, network or root; the installer's fixed
+      # /opt paths are substituted into a throwaway copy, and the test fails if
+      # that substitution ever stops applying.
+      - name: deploy shell tests
+        run: python3 .gitea/reap.py sh playbooks/tests/run-deploy-shell-tests.sh

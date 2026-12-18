@@ -10,6 +10,7 @@ import (
 	"localirs/internal/collect"
 	"localirs/internal/host"
 	"localirs/internal/httpapi"
+	"localirs/internal/maintenance"
 	"localirs/internal/notify"
 	"localirs/internal/rules"
 	"localirs/internal/storage"
@@ -42,6 +43,23 @@ func SweepSpecs(cfg Config) []collect.Spec {
 // could quietly diverge.
 func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) (http.Handler, Services, error) {
 	store := storage.NewPostgres(pool)
+
+	// Maintenance windows are read once at assembly: editing the file takes
+	// effect on the next restart, the same as every other setting here.
+	// A missing file keeps the feature off, and that verdict is logged so a
+	// host that should suppress reboot noise cannot do so silently.
+	windows, err := maintenance.LoadFile(cfg.MaintenancePath)
+	if err != nil {
+		return nil, Services{}, err
+	}
+	store.SetMaintenanceWindows(windows)
+	if logger != nil {
+		if windows.Empty() {
+			logger.Warn("no maintenance windows configured", "path", cfg.MaintenancePath, "detail", "host_unreachable during scheduled maintenance reboots will page as critical")
+		} else {
+			logger.Info("maintenance windows configured", "path", cfg.MaintenancePath, "windows", windows.Count())
+		}
+	}
 
 	hostsSvc := host.NewService(store, nil, nil)
 	rulesSvc := rules.NewService(store)

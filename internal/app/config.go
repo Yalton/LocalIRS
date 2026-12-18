@@ -26,6 +26,12 @@ type Config struct {
 	AuthToken     string
 	ReadToken     string
 	InventoryPath string
+	// MaintenancePath is the declared maintenance windows file: recurring
+	// periods during which host_unreachable findings are expected (the
+	// scheduled Ansible reboot wave) and get recorded as suppressed instead
+	// of paging. Empty or a path with no file behind it keeps the feature
+	// off; a file that exists but does not parse stops startup.
+	MaintenancePath string
 	// FastSweep and SlowSweep are the two sweeps LocalIRS runs itself.
 	FastSweep SweepConfig
 	SlowSweep SweepConfig
@@ -71,6 +77,11 @@ var DefaultNtfyChecks = []string{
 
 const DefaultHTTPAddr = "127.0.0.1:8090"
 const DefaultInventoryPath = "playbooks/inventory.yml"
+
+// DefaultMaintenancePath is the maintenance window file the deploy ships
+// beside the playbooks. A host without the file runs with the feature off
+// and says so at startup.
+const DefaultMaintenancePath = "playbooks/maintenance.yml"
 const DefaultSweepStaleFactor = 2
 
 // DefaultSweepRetention keeps 30 days of sweep history: about 8,640 fast
@@ -144,6 +155,11 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		inventoryPath = DefaultInventoryPath
 	}
 
+	maintenancePath := strings.TrimSpace(getenv("LOCALIRS_MAINTENANCE_PATH"))
+	if maintenancePath == "" {
+		maintenancePath = DefaultMaintenancePath
+	}
+
 	fastSweep, err := loadSweepConfig(getenv, "FAST", SweepConfig{
 		Command: DefaultFastSweepCommand, Interval: DefaultFastSweepInterval, Timeout: DefaultFastSweepTimeout,
 	})
@@ -191,6 +207,7 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		AuthToken:           authToken,
 		ReadToken:           readToken,
 		InventoryPath:       inventoryPath,
+		MaintenancePath:     maintenancePath,
 		FastSweep:           fastSweep,
 		SlowSweep:           slowSweep,
 		SweepMaxOutputBytes: maxOutputBytes,

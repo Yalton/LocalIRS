@@ -48,6 +48,10 @@ func (p *Postgres) applyBatch(ctx context.Context, tx pgx.Tx, record sweep.Recor
 	if err != nil {
 		return err
 	}
+	// Maintenance windows join the manual suppressions for this one matching
+	// pass: a host_unreachable inside a declared window takes the same
+	// suppressed disposition, with the window's note as the event note.
+	suppressions = append(suppressions, p.windowSuppressions(eventAt)...)
 	observations, observed := uniqueObservations(record.Evaluation.Observations)
 	if err := applyObservations(ctx, tx, record.RunID, observations, suppressions, eventAt); err != nil {
 		return err

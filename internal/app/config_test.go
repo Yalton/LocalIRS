@@ -28,8 +28,23 @@ func TestLoadConfigAppliesDefaults(t *testing.T) {
 	if cfg.InventoryPath != DefaultInventoryPath {
 		t.Fatalf("InventoryPath = %q, want %q", cfg.InventoryPath, DefaultInventoryPath)
 	}
+	if cfg.MaintenancePath != DefaultMaintenancePath {
+		t.Fatalf("MaintenancePath = %q, want %q", cfg.MaintenancePath, DefaultMaintenancePath)
+	}
 	if cfg.SweepStaleFactor != DefaultSweepStaleFactor {
 		t.Fatalf("SweepStaleFactor = %d, want %d", cfg.SweepStaleFactor, DefaultSweepStaleFactor)
+	}
+}
+
+func TestMaintenancePathOverridesTheDefault(t *testing.T) {
+	pairs := minimalEnv()
+	pairs["LOCALIRS_MAINTENANCE_PATH"] = "/etc/localirs/maintenance.yml"
+	cfg, err := LoadConfigFrom(env(pairs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaintenancePath != "/etc/localirs/maintenance.yml" {
+		t.Fatalf("MaintenancePath = %q", cfg.MaintenancePath)
 	}
 }
 

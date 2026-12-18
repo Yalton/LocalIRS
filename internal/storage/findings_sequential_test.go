@@ -45,6 +45,9 @@ func (p *Postgres) applyBatchSequential(ctx context.Context, tx pgx.Tx, record s
 	if err != nil {
 		return err
 	}
+	// The batched path appends maintenance-window suppressions the same way;
+	// the two must agree or the equivalence comparison lies.
+	suppressions = append(suppressions, p.windowSuppressions(eventAt)...)
 	observed := make(map[string]struct{}, len(record.Evaluation.Observations))
 	// Host names are looked up once per host rather than once per
 	// observation: a slow sweep carries ~10k image_cve observations across a

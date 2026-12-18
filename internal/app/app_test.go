@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -192,5 +193,47 @@ func TestAScheduledSweepStoresFindingsWithNoPaimonConfigured(t *testing.T) {
 	}
 	if !diskWarning || !unreachable {
 		t.Fatalf("findings = %#v, want mediabox's disk warning and botbox unreachable", record.Evaluation.Observations)
+	}
+}
+
+// TestNewHandlerAndServicesReadsTheMaintenanceFile pins how the maintenance
+// window file enters the assembly: a file that exists but does not parse
+// stops startup, while a valid file is accepted (its behavior at ingest is
+// covered by the storage integration tests).
+func TestNewHandlerAndServicesReadsTheMaintenanceFile(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "maintenance.yml")
+	if err := os.WriteFile(good, []byte("windows:\n  - hosts: \"*\"\n    start: \"04:00\"\n    timezone: UTC\n    anchor: 2026-12-17\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "broken.yml")
+	if err := os.WriteFile(bad, []byte("windows:\n  - hosts: \"*\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, item := range []struct {
+		name    string
+		path    string
+		wantErr bool
+	}{
+		{"valid file", good, false},
+		{"unparseable file", bad, true},
+		{"missing file keeps the feature off", filepath.Join(dir, "absent.yml"), false},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			pairs := minimalEnv()
+			pairs["LOCALIRS_MAINTENANCE_PATH"] = item.path
+			cfg, err := LoadConfigFrom(env(pairs))
+			if err != nil {
+				t.Fatalf("load config: %v", err)
+			}
+			_, _, err = NewHandlerAndServices(cfg, nil, nil)
+			if item.wantErr && err == nil {
+				t.Fatal("assembly accepted an unparseable maintenance file")
+			}
+			if !item.wantErr && err != nil {
+				t.Fatalf("assembly rejected %s: %v", item.path, err)
+			}
+		})
 	}
 }

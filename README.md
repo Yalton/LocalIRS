@@ -128,6 +128,11 @@ same list with working defaults):
 - `LOCALIRS_INVENTORY_PATH` -- the Ansible inventory Ansible and LocalIRS
   share. Defaults to `playbooks/inventory.yml`, relative to the working
   directory LocalIRS is started from.
+- `LOCALIRS_MAINTENANCE_PATH` -- the declared maintenance windows file, read
+  once at startup. Defaults to `playbooks/maintenance.yml`, which ships with
+  the deploy; a host without the file runs with the feature off and logs that
+  verdict at startup. A file that exists but does not parse stops startup. See
+  "Maintenance windows" below.
 - `LOCALIRS_SWEEP_STALE_FACTOR` -- how many of a sweep's own interval may
   pass before its absence is reported by `/healthz`. Defaults to `2`: one
   missed fast sweep (5 minutes) is tolerated as a transient network blip,
@@ -543,6 +548,30 @@ Repeated resolve/reopen cycles trigger a 24-hour automatic suppression after
 the fourth reopen. Manual suppression rules use simple `*` and `?` patterns
 over host, check, and subject. The API preserves all critical findings;
 collapsing a large critical set into a fleet event remains reporting work.
+
+### Maintenance windows
+
+The scheduled Ansible maintenance run (02:00) and the staggered reboot wave
+that follows it (`run_reboot_playbook.sh`, cron `0 4 */2` on ansibleBox) make
+hosts unreachable on purpose. `playbooks/maintenance.yml` declares those
+windows so the expected noise does not page: during an open window a
+`host_unreachable` finding for a matching host is recorded with the
+suppressed disposition -- exactly like a manual suppression rule, with the
+window's note on its events -- and the ntfy notifier skips it. Outside a
+window the same finding pages critical as always, and a host still down when
+a window closes pages again on the next sweep through the normal
+suppression-expiry lifecycle. Windows suppress `host_unreachable` only;
+every other check keeps its normal severity, and the finding itself is
+always preserved for the audit.
+
+Each window declares a host glob (the same `*`/`?` semantics as suppression
+rules), the wall-clock time it opens in an IANA timezone, and when it
+recurs: either `every_days` N from an `anchor` date, or a `days` day-of-month
+rule (`odd`, `even`, or a list like `1,15` -- cron's day-of-month semantics,
+so `odd` matches cron's `*/2` and restarts at 1 each month). `duration` (Go
+duration, default `1h`) is how long it stays open. The file is read once at
+startup (`LOCALIRS_MAINTENANCE_PATH`); editing it takes effect on the next
+restart.
 
 ## Playbooks and the fleet inventory
 

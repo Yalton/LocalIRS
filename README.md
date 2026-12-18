@@ -377,6 +377,14 @@ deploy/localirs-install.sh /usr/local/sbin/localirs-install`. Sudo allows
 the `deploy` user that exact path and nothing else
 (`/etc/sudoers.d/deploy-localirs`).
 
+The first time the installer that deploys `inventory.yml` is reinstalled,
+move any connection details that only the host's `inventory.yml` holds
+(for example `ansible_host` lines for hosts whose SSH known_hosts entry is
+under another name) into `/opt/localirs/playbooks/inventory.local.yml`
+first. The committed inventory carries no addresses, so without that file
+the next deploy drops them, and those hosts start reporting
+`host_unreachable`.
+
 ### Rolling back to a build that collected through Paimon
 
 Migration 006 is additive, and the previous binary runs against the migrated

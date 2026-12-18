@@ -1,0 +1,39 @@
+# Declared maintenance windows (localirs-chx).
+#
+# During an open window, host_unreachable findings for the matching hosts are
+# recorded with the suppressed disposition -- like a manual suppression -- so
+# they do not page. Outside a window the same finding pages critical as
+# always, and a host still down when a window closes pages again on the next
+# sweep through the normal suppression-expiry lifecycle. Windows suppress
+# host_unreachable only; every other check keeps its normal severity.
+#
+# The file is read once at startup (LOCALIRS_MAINTENANCE_PATH, default
+# playbooks/maintenance.yml); editing it takes effect on the next restart.
+#
+# Schedule fields:
+#   hosts:      glob matched against host names, same semantics as a
+#               suppression's host pattern ("*" for the whole fleet).
+#   start:      24-hour wall-clock time the window opens, in timezone.
+#   timezone:   IANA zone the schedule is declared in.
+#   every_days: repeat every N days from anchor (a YYYY-MM-DD date on which
+#               a window starts). Cannot be combined with days.
+#   days:       day-of-month rule instead of an interval: "odd", "even", or
+#               a list like "1,15". This is cron's day-of-month semantics:
+#               "odd" matches cron's "*/2" and restarts at 1 each month.
+#   duration:   how long the window stays open (Go duration, default 1h).
+#   note:       recorded on the suppressed finding's events (default derived
+#               from name/hosts).
+windows:
+  # The staggered Ansible reboot wave: run_reboot_playbook.sh reboots hosts
+  # that need it, one at a time, from cron "0 4 */2" on ansibleBox (the
+  # 02:00 maintenance run installs the updates it boots). Hosts come back in
+  # about a minute each; the 2026-12-17 wave paged four hosts between 04:04
+  # and 04:15 CST before this window existed. The 90-minute span covers the
+  # whole staggered wave with room for a slow host.
+  - name: scheduled-reboot-wave
+    hosts: "*"
+    start: "04:00"
+    timezone: America/Chicago
+    days: odd
+    duration: 90m
+    note: "Ansible scheduled maintenance reboot wave (run_reboot_playbook.sh, cron 0 4 */2 on ansibleBox)"

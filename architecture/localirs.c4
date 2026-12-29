@@ -9,11 +9,6 @@ model {
     description 'Target hosts in the Ansible inventory audited by fast and slow sweeps.'
     metadata { source 'playbooks/inventory.yml:1-59' }
   }
-  proxmox = external 'Proxmox VE API' {
-    #outside_repo
-    description 'Proxmox nodes queried for backup and storage status during slow sweeps.'
-    metadata { source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52' }
-  }
   registries = external 'Container registries' {
     #outside_repo
     description 'Remote OCI container registries inspected for image digests and CVEs.'
@@ -130,30 +125,8 @@ model {
           accepted_duplication 'Standalone Ansible role scripts duplicate run_command and inventory/CLI boilerplate (image_cve <-> image_stale).'
         }
       }
-      proxmox_slow = component 'Proxmox slow collector' {
-        description 'Queries Proxmox VE API for backup schedule history and storage pool capacity.'
-        metadata {
-          source 'playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py'
-          entry 'playbooks/roles/proxmox_slow/files/localirs-proxmox-slow.py:main'
-        }
-      }
     }
 
-    validator = container 'Slow compatibility validator' {
-      description 'Standalone CLI command validating a slow compatibility payload from a JSON file.'
-      metadata {
-        source 'cmd/slow-compat-validate/main.go:10-24'
-        entry 'cmd/slow-compat-validate/main.go:main'
-      }
-
-      cli = component 'Slow compat validator CLI' {
-        description 'Reads a slow sweep JSON fixture and runs compatibility validation.'
-        metadata {
-          source 'cmd/slow-compat-validate/main.go'
-          entry 'cmd/slow-compat-validate/main.go:main'
-        }
-      }
-    }
 
     // Cross-component import relations
     api.entrypoint -> api.app 'Loads config and assembles services' {
@@ -211,9 +184,6 @@ model {
     api.sweep -> api.host 'Looks up and reconciles reported hosts' {
       metadata { source 'internal/sweep/service.go:17' }
     }
-    api.sweep -> api.rules 'Invokes rule evaluation for compat validation' {
-      metadata { source 'internal/sweep/compat_validation.go:14' }
-    }
 
     api.rules -> api.finding 'Produces observations and coverage batches' {
       metadata { source 'internal/rules/fast.go:15' }
@@ -237,9 +207,6 @@ model {
       metadata { source 'internal/storage/sweeps.go:12' }
     }
 
-    validator.cli -> api.sweep 'Validates slow compatibility payload' {
-      metadata { source 'cmd/slow-compat-validate/main.go:7' }
-    }
 
     // Runtime-only and outside-dependency relations
     api.entrypoint -> api.host 'Reconciles host registry at startup' {
@@ -264,12 +231,6 @@ model {
       metadata {
         runtime 'yes'
         source 'playbooks/inventory.yml:1-59'
-      }
-    }
-    sweeps.proxmox_slow -> proxmox 'Queries backup and storage evidence' {
-      metadata {
-        runtime 'yes'
-        source 'playbooks/roles/proxmox_slow/tasks/main.yml:21-52'
       }
     }
     sweeps.image_stale -> registries 'Inspects remote image digests' {
@@ -302,8 +263,8 @@ deployment {
 views {
   view localirs_architecture of ansiblebox.localirs {
     title 'LocalIRS — Container Overview'
-    description 'C3 container overview of LocalIRS Go API, Ansible sweep playbooks, validator CLI, PostgreSQL, and external hosts/registries.'
-    include ansiblebox.localirs.*, audited_hosts, proxmox, registries
+    description 'C3 container overview of LocalIRS Go API, Ansible sweep playbooks, PostgreSQL, and external hosts/registries.'
+    include ansiblebox.localirs.*, audited_hosts, registries
     autoLayout LeftRight
   }
   view localirs_api of ansiblebox.localirs.api {
@@ -315,7 +276,7 @@ views {
   view localirs_sweeps of ansiblebox.localirs.sweeps {
     title 'LocalIRS — Ansible Sweeps'
     description 'Ansible sweep roles collecting container, image, CVE, and host evidence from homelab servers.'
-    include ansiblebox.localirs.sweeps.*, proxmox, registries
+    include ansiblebox.localirs.sweeps.*, registries
     autoLayout LeftRight
   }
   deployment view localirs_deployment {

@@ -270,7 +270,7 @@ func TestNtfyDisabledByDefault(t *testing.T) {
 	if cfg.Ntfy.Enabled() || cfg.Ntfy.Partial() {
 		t.Fatalf("ntfy should be off: %+v", cfg.Ntfy)
 	}
-	if cfg.Ntfy.Interval != DefaultNtfyInterval || cfg.Ntfy.Cooldown != 6*time.Hour || strings.Join(cfg.Ntfy.Checks, ",") != "host_unreachable,disk_pressure,oom_kill,zpool_health,proxmox_storage,proxmox_backup_stale" {
+	if cfg.Ntfy.Interval != DefaultNtfyInterval || cfg.Ntfy.Cooldown != 6*time.Hour || strings.Join(cfg.Ntfy.Checks, ",") != "host_unreachable,disk_pressure,oom_kill,zpool_health" {
 		t.Fatalf("defaults wrong: %+v", cfg.Ntfy)
 	}
 	pairs := minimalEnv()

@@ -95,9 +95,22 @@
 # task above leaves no `stdout_lines` key at all, and this task's `when:`
 # would otherwise raise "no such attribute" before it ever got a chance to
 # skip.
+#
+# A container that is removed between the listing and the inspect makes
+# `docker inspect` fail for all of them. On a machine that runs short-lived
+# containers (CI jobs) that would leave the check blind for a whole sweep, so
+# list again and retry, twice at most. Only the last try's stderr is kept.
 - name: Inspect containers
   ansible.builtin.command:
-    argv: "{{ ['docker', 'inspect'] + (localirs_container_ids.stdout_lines | default([])) }}"
+    argv: "{{ ['/bin/sh', '-c', localirs_inspect_script, 'inspect'] + (localirs_container_ids.stdout_lines | default([])) }}"
+  vars:
+    localirs_inspect_script: |
+      for try in 1 2; do
+        out=$(docker inspect "$@" 2>/dev/null) && { printf '%s\n' "$out"; exit 0; }
+        sleep 1
+        set -- $(docker ps -aq)
+      done
+      exec docker inspect "$@"
   register: localirs_container_inspect
   changed_when: false
   failed_when: false

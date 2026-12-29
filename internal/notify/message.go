@@ -80,6 +80,22 @@ func (n *Notifier) problemMessage(group []finding.Finding, now time.Time) messag
 			body = fmt.Sprintf("The disk %s on %s is %d%% full. It passed the limit at %s.", f.Subject, f.HostName, ev.Pct, since)
 		}
 		first = "Free some space: old container images and logs are the usual cause."
+	case f.Check == finding.CheckZpoolHealth && f.Subject != finding.UnavailableSubject:
+		var ev struct {
+			Pool   string `json:"pool"`
+			Health string `json:"health"`
+			Pct    int    `json:"pct"`
+		}
+		_ = json.Unmarshal(f.Evidence, &ev)
+		if strings.HasSuffix(f.Subject, ":capacity") {
+			title = fmt.Sprintf("The storage pool %s is %d%% full", ev.Pool, ev.Pct)
+			body = fmt.Sprintf("The storage pool %s on %s is %d%% full. It passed the limit at %s.", ev.Pool, f.HostName, ev.Pct, since)
+			first = "Delete old snapshots or files you no longer need on " + f.HostName + "."
+		} else {
+			title = "The storage pool " + ev.Pool + " has a problem"
+			body = fmt.Sprintf("The storage pool %s on %s reports %s instead of ONLINE, since %s. A disk may have failed.", ev.Pool, f.HostName, ev.Health, since)
+			first = "Look at the pool's disks on " + f.HostName + " before you restart anything."
+		}
 	case f.Check == finding.CheckOOMKill:
 		process, _, _ := strings.Cut(f.Subject, "@")
 		title = f.HostName + " ran out of memory"
@@ -120,6 +136,14 @@ func (n *Notifier) overMessage(a finding.Alert, now time.Time) message {
 	case a.Check == finding.CheckDiskPressure:
 		title = "A disk on " + a.HostName + " has room again"
 		body = fmt.Sprintf("The disk %s on %s is below the limit again.", strings.TrimSuffix(a.Subject, ":inode"), a.HostName)
+	case a.Check == finding.CheckZpoolHealth && a.Subject != finding.UnavailableSubject:
+		pool, capacity := strings.CutSuffix(a.Subject, ":capacity")
+		title = "The storage pool " + pool + " is in order again"
+		body = fmt.Sprintf("The storage pool %s on %s is healthy again.", pool, a.HostName)
+		if capacity {
+			title = "The storage pool " + pool + " has room again"
+			body = fmt.Sprintf("The storage pool %s on %s is below the limit again.", pool, a.HostName)
+		}
 	default:
 		title = fmt.Sprintf("Over: %s, %s", a.HostName, strings.ReplaceAll(a.Check, "_", " "))
 		body = fmt.Sprintf("%s on %s is in order again.", a.Subject, a.HostName)

@@ -232,8 +232,8 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list findings after both runs: %v", err)
 	}
-	if len(findings) != 8 {
-		t.Fatalf("findings after both fixtures = %d, want 8 current findings after lifecycle collapse", len(findings))
+	if len(findings) != 6 {
+		t.Fatalf("findings after both fixtures = %d, want 6 current findings after lifecycle collapse", len(findings))
 	}
 	runsSeen := map[uuid.UUID]bool{}
 	for _, item := range findings {
@@ -249,8 +249,8 @@ func TestPhase1CollectionEndToEnd(t *testing.T) {
 		DatasetID string `json:"dataset_id"`
 	}
 	getJSON(t, handler, "/api/v1/findings", &listed)
-	if len(listed) != 8 {
-		t.Fatalf("the findings API returned %d findings after both runs, want 8", len(listed))
+	if len(listed) != 6 {
+		t.Fatalf("the findings API returned %d findings after both runs, want 6", len(listed))
 	}
 	for _, item := range listed {
 		if item.DatasetID != fastRun.ID.String() && item.DatasetID != slowRun.ID.String() {
@@ -486,13 +486,12 @@ func TestPhase1CollectionSlowFixtureFindingsLinkToTheirRun(t *testing.T) {
 	}
 
 	wantCounts := map[string]int{
-		finding.CheckOSEOL:              2,
-		finding.CheckSecurityUpdates:    4,
-		finding.CheckRebootRequired:     2,
-		finding.CheckImageStale:         2,
-		finding.CheckImageCVE:           2, // one image with two CVEs, one unavailable marker
-		finding.CheckProxmoxBackupStale: 1,
-		finding.CheckZpoolHealth:        1,
+		finding.CheckOSEOL:           2,
+		finding.CheckSecurityUpdates: 4,
+		finding.CheckRebootRequired:  3,
+		finding.CheckImageStale:      2,
+		finding.CheckImageCVE:        2, // one image with two CVEs, one unavailable marker
+		finding.CheckZpoolHealth:     1,
 	}
 	if len(counts) != len(wantCounts) {
 		t.Fatalf("slow finding checks = %#v, want %#v", counts, wantCounts)

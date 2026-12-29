@@ -76,7 +76,7 @@ const DefaultNtfyCooldown = 6 * time.Hour
 
 // DefaultNtfyChecks are the checks severe enough to wake a phone.
 var DefaultNtfyChecks = []string{
-	"host_unreachable", "disk_pressure", "oom_kill", "zpool_health", "proxmox_storage", "proxmox_backup_stale",
+	"host_unreachable", "disk_pressure", "oom_kill", "zpool_health",
 }
 
 const DefaultHTTPAddr = "127.0.0.1:8090"

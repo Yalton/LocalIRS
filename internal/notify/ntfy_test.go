@@ -161,7 +161,7 @@ func newWorld(t *testing.T, change ...func(*Config)) *world {
 		{Name: "Muted", Machine: "web1", Containers: []string{"muted"}, Alert: false},
 	}
 	cfg := Config{URL: phone.URL + "/", Topic: "alerts", Token: "s3cret", Interval: time.Minute, Cooldown: 6 * time.Hour, Alerts: watched,
-		Checks: []string{"host_unreachable", "disk_pressure", "oom_kill", "proxmox_backup_stale"}}
+		Checks: []string{"host_unreachable", "disk_pressure", "oom_kill", "zpool_health", "reboot_required"}}
 	for _, c := range change {
 		c(&cfg)
 	}
@@ -484,14 +484,36 @@ func TestLastOKStandsStillWhileNtfyIsDown(t *testing.T) {
 
 func TestLongOrOddTextStaysWithinLimits(t *testing.T) {
 	w := newWorld(t)
-	id := w.open("nas", "proxmox_backup_stale", "vm\u00e9\n1")
+	id := w.open("nas", "reboot_required", "vm\u00e9\n1")
 	w.change(id, func(f *finding.Finding) { f.Evidence = []byte(`{"x":"` + strings.Repeat("y", 5000) + `"}`) })
 	got := w.cycle(0)
-	w.wantTitles(got, "nas: proxmox backup stale")
+	w.wantTitles(got, "nas: reboot required")
 	if len(got[0].Body) > 600 {
 		t.Fatalf("body too long: %d", len(got[0].Body))
 	}
 	if headerSafe("a\nb\u00e9") != "a?b?" {
 		t.Fatalf("header not cleaned: %q", headerSafe("a\nb\u00e9"))
+	}
+}
+
+func TestPoolMessagesAreInPlainWords(t *testing.T) {
+	w := newWorld(t)
+	full := w.open("nas", finding.CheckZpoolHealth, "tank:capacity")
+	w.change(full, func(f *finding.Finding) {
+		f.Evidence = []byte(`{"pool":"tank","health":"ONLINE","scrub_errors":0,"pct":93}`)
+	})
+	w.wantTitles(w.cycle(0), "The storage pool tank is 93% full")
+	w.change(full, func(f *finding.Finding) { f.Severity = finding.SeverityWarning })
+	w.wantTitles(w.cycle(time.Minute), "The storage pool tank has room again")
+
+	w = newWorld(t)
+	broken := w.open("nas", finding.CheckZpoolHealth, "tank")
+	w.change(broken, func(f *finding.Finding) {
+		f.Evidence = []byte(`{"pool":"tank","health":"DEGRADED","scrub_errors":0}`)
+	})
+	got := w.cycle(0)
+	w.wantTitles(got, "The storage pool tank has a problem")
+	if !strings.Contains(got[0].Body, "DEGRADED instead of ONLINE") {
+		t.Fatalf("body = %q", got[0].Body)
 	}
 }

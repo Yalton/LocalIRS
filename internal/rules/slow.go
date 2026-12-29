@@ -18,8 +18,6 @@ var slowChecks = []string{
 	finding.CheckRebootRequired,
 	finding.CheckImageStale,
 	finding.CheckImageCVE,
-	finding.CheckProxmoxBackupStale,
-	finding.CheckProxmoxStorage,
 	finding.CheckZpoolHealth,
 }
 
@@ -129,61 +127,13 @@ type cveImagePayload struct {
 	Total           *int                         `json:"total"`
 }
 
-type backupData struct {
-	Applicable            bool
-	VMID                  int
-	Node                  string
-	LastSuccessAt         string
-	ExpectedWithinSeconds int64
-	// Source is "alternate" when the guest is left out of vzdump on purpose
-	// and another backup covers it: its last success is the mtime of
-	// MarkerPath on MarkerHost (localirs-grj). Empty means vzdump.
-	Source     string
-	MarkerHost string
-	MarkerPath string
-	Reason     string
-}
-
-func (d backupData) evidence() json.RawMessage {
-	fields := map[string]any{
-		"applicable":              d.Applicable,
-		"vmid":                    d.VMID,
-		"node":                    d.Node,
-		"last_success_at":         d.LastSuccessAt,
-		"expected_within_seconds": d.ExpectedWithinSeconds,
-	}
-	if d.Source != "" {
-		fields["source"] = d.Source
-		fields["marker_host"] = d.MarkerHost
-		fields["marker_path"] = d.MarkerPath
-		fields["reason"] = d.Reason
-	}
-	return evidence(fields)
-}
-
-type datastore struct {
-	Node    string `json:"node"`
-	Storage string `json:"storage"`
-	Pct     int    `json:"pct"`
-}
-
-type storageUnavailable struct {
-	Check   string `json:"check,omitempty"`
-	Node    string `json:"node,omitempty"`
-	Storage string `json:"storage,omitempty"`
-	Reason  string `json:"reason"`
-}
-
-type storageData struct {
-	Applicable  bool
-	Datastores  []datastore
-	Unavailable []storageUnavailable
-}
-
 type poolHealth struct {
 	Pool        string `json:"pool"`
 	Health      string `json:"health"`
 	ScrubErrors int    `json:"scrub_errors"`
+	// Pct is how full the pool is. It is nil when the pool gave no number,
+	// which is what a pool that cannot be opened does.
+	Pct *int `json:"pct,omitempty"`
 }
 
 type zpoolData struct {
@@ -196,8 +146,6 @@ type slowCheckResult struct {
 	covered      bool
 	keepPrefixes []string
 }
-
-const maxBackupWindowSeconds = int64(1<<63-1) / int64(time.Second)
 
 func EvaluateSlow(input finding.Input) finding.Batch {
 	batch := finding.Batch{}
@@ -253,10 +201,6 @@ func evaluateSlowCheckSafely(checkName string, hostID uuid.UUID, collectedAt tim
 		return evaluateImageStale(hostID, raw)
 	case finding.CheckImageCVE:
 		return evaluateImageCVE(hostID, raw)
-	case finding.CheckProxmoxBackupStale:
-		return evaluateBackup(hostID, collectedAt, raw)
-	case finding.CheckProxmoxStorage:
-		return evaluateStorage(hostID, raw)
 	case finding.CheckZpoolHealth:
 		return evaluateZpool(hostID, raw)
 	default:
@@ -729,187 +673,6 @@ func normalizeImageUnavailable(payload []imageUnavailable) ([]imageUnavailable, 
 	return unavailable, nil
 }
 
-func evaluateBackup(hostID uuid.UUID, collectedAt time.Time, raw json.RawMessage) (slowCheckResult, error) {
-	var payload struct {
-		Applicable            *bool   `json:"applicable"`
-		VMID                  int     `json:"vmid"`
-		Node                  string  `json:"node"`
-		LastSuccessAt         *string `json:"last_success_at"`
-		ExpectedWithinSeconds int64   `json:"expected_within_seconds"`
-		Source                string  `json:"source"`
-		MarkerHost            string  `json:"marker_host"`
-		MarkerPath            string  `json:"marker_path"`
-		Reason                string  `json:"reason"`
-	}
-	if err := decodeCheckData(raw, &payload); err != nil {
-		return slowCheckResult{}, err
-	}
-	if payload.Applicable == nil {
-		return slowCheckResult{}, fmt.Errorf("proxmox_backup_stale data missing applicable")
-	}
-	if !*payload.Applicable {
-		return slowCheckResult{covered: true}, nil
-	}
-	if payload.LastSuccessAt == nil {
-		return slowCheckResult{}, fmt.Errorf("proxmox_backup_stale data missing last_success_at")
-	}
-
-	data := backupData{
-		Applicable:            true,
-		VMID:                  payload.VMID,
-		Node:                  strings.TrimSpace(payload.Node),
-		LastSuccessAt:         strings.TrimSpace(*payload.LastSuccessAt),
-		ExpectedWithinSeconds: payload.ExpectedWithinSeconds,
-		Source:                strings.TrimSpace(payload.Source),
-		MarkerHost:            strings.TrimSpace(payload.MarkerHost),
-		MarkerPath:            strings.TrimSpace(payload.MarkerPath),
-		Reason:                strings.TrimSpace(payload.Reason),
-	}
-	if data.VMID <= 0 {
-		return slowCheckResult{}, fmt.Errorf("vmid must be greater than zero")
-	}
-	switch data.Source {
-	case "":
-		if data.Node == "" {
-			return slowCheckResult{}, fmt.Errorf("node must not be empty")
-		}
-	case "alternate":
-		if data.MarkerHost == "" || data.MarkerPath == "" {
-			return slowCheckResult{}, fmt.Errorf("alternate backup needs marker_host and marker_path")
-		}
-	default:
-		return slowCheckResult{}, fmt.Errorf("unknown backup source %q", data.Source)
-	}
-	if data.ExpectedWithinSeconds <= 0 {
-		return slowCheckResult{}, fmt.Errorf("expected_within_seconds must be greater than zero")
-	}
-	if data.ExpectedWithinSeconds > maxBackupWindowSeconds {
-		return slowCheckResult{}, fmt.Errorf("expected_within_seconds is too large")
-	}
-
-	result := slowCheckResult{covered: true}
-	subject := fmt.Sprintf("vmid:%d", data.VMID)
-	if data.LastSuccessAt == "" {
-		result.observations = append(result.observations, finding.Observation{
-			HostID:   hostID,
-			Check:    finding.CheckProxmoxBackupStale,
-			Subject:  subject,
-			Severity: finding.SeverityCritical,
-			Evidence: data.evidence(),
-		})
-		return result, nil
-	}
-
-	lastSuccessAt, err := time.Parse(time.RFC3339, data.LastSuccessAt)
-	if err != nil {
-		return slowCheckResult{}, fmt.Errorf("parse last_success_at: %w", err)
-	}
-	if collectedAt.Sub(lastSuccessAt) > time.Duration(data.ExpectedWithinSeconds)*time.Second {
-		result.observations = append(result.observations, finding.Observation{
-			HostID:   hostID,
-			Check:    finding.CheckProxmoxBackupStale,
-			Subject:  subject,
-			Severity: finding.SeverityWarning,
-			Evidence: data.evidence(),
-		})
-	}
-	return result, nil
-}
-
-func evaluateStorage(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
-	var payload struct {
-		Applicable *bool `json:"applicable"`
-		Datastores *[]struct {
-			Node    string `json:"node"`
-			Storage string `json:"storage"`
-			Pct     *int   `json:"pct"`
-		} `json:"datastores"`
-		Unavailable *[]storageUnavailable `json:"unavailable"`
-	}
-	if err := decodeCheckData(raw, &payload); err != nil {
-		return slowCheckResult{}, err
-	}
-	if payload.Applicable == nil {
-		return slowCheckResult{}, fmt.Errorf("proxmox_storage data missing applicable")
-	}
-	if !*payload.Applicable {
-		return slowCheckResult{covered: true}, nil
-	}
-	if payload.Datastores == nil {
-		return slowCheckResult{}, fmt.Errorf("proxmox_storage data missing datastores")
-	}
-
-	unavailableDatastores, err := normalizeStorageUnavailable(payload.Unavailable)
-	if err != nil {
-		return slowCheckResult{}, err
-	}
-
-	data := storageData{
-		Applicable:  true,
-		Datastores:  make([]datastore, 0, len(*payload.Datastores)),
-		Unavailable: unavailableDatastores,
-	}
-	for _, item := range *payload.Datastores {
-		name := strings.TrimSpace(item.Storage)
-		if name == "" {
-			return slowCheckResult{}, fmt.Errorf("datastore storage must not be empty")
-		}
-		node := strings.TrimSpace(item.Node)
-		if node == "" {
-			return slowCheckResult{}, fmt.Errorf("datastore %q node must not be empty", name)
-		}
-		if item.Pct == nil || *item.Pct < 0 || *item.Pct > 100 {
-			return slowCheckResult{}, fmt.Errorf("datastore %q has a percentage outside 0..100", name)
-		}
-		data.Datastores = append(data.Datastores, datastore{Node: node, Storage: name, Pct: *item.Pct})
-	}
-
-	result := slowCheckResult{covered: len(data.Unavailable) == 0}
-	for _, item := range data.Datastores {
-		if severity := pressureSeverity(item.Pct); severity != "" {
-			result.observations = append(result.observations, finding.Observation{
-				HostID:   hostID,
-				Check:    finding.CheckProxmoxStorage,
-				Subject:  item.Storage,
-				Severity: severity,
-				Evidence: evidence(item),
-			})
-		}
-	}
-	if len(data.Unavailable) != 0 {
-		result.observations = append(result.observations, finding.Observation{
-			HostID:   hostID,
-			Check:    finding.CheckProxmoxStorage,
-			Subject:  finding.UnavailableSubject,
-			Severity: finding.SeverityWarning,
-			Evidence: evidence(map[string]any{"unavailable": data.Unavailable}),
-		})
-	}
-	return result, nil
-}
-
-func normalizeStorageUnavailable(payload *[]storageUnavailable) ([]storageUnavailable, error) {
-	if payload == nil {
-		return nil, nil
-	}
-
-	unavailable := make([]storageUnavailable, 0, len(*payload))
-	for index, item := range *payload {
-		item.Check = strings.TrimSpace(item.Check)
-		item.Node = strings.TrimSpace(item.Node)
-		item.Storage = strings.TrimSpace(item.Storage)
-		item.Reason = strings.TrimSpace(item.Reason)
-		if item.Reason == "" {
-			return nil, fmt.Errorf("storage unavailable entry %d missing reason", index)
-		}
-		if item.Check == "" && item.Node == "" && item.Storage == "" {
-			return nil, fmt.Errorf("storage unavailable entry %d missing location", index)
-		}
-		unavailable = append(unavailable, item)
-	}
-	return unavailable, nil
-}
-
 func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, error) {
 	var payload struct {
 		Applicable *bool `json:"applicable"`
@@ -917,6 +680,7 @@ func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, erro
 			Pool        string `json:"pool"`
 			Health      string `json:"health"`
 			ScrubErrors *int   `json:"scrub_errors"`
+			Pct         *int   `json:"pct"`
 		} `json:"pools"`
 	}
 	if err := decodeCheckData(raw, &payload); err != nil {
@@ -946,7 +710,10 @@ func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, erro
 		if item.ScrubErrors == nil || *item.ScrubErrors < 0 {
 			return slowCheckResult{}, fmt.Errorf("zpool %q scrub_errors must be zero or greater", pool)
 		}
-		data.Pools = append(data.Pools, poolHealth{Pool: pool, Health: health, ScrubErrors: *item.ScrubErrors})
+		if item.Pct != nil && (*item.Pct < 0 || *item.Pct > 100) {
+			return slowCheckResult{}, fmt.Errorf("zpool %q has a percentage outside 0..100", pool)
+		}
+		data.Pools = append(data.Pools, poolHealth{Pool: pool, Health: health, ScrubErrors: *item.ScrubErrors, Pct: item.Pct})
 	}
 
 	result := slowCheckResult{covered: true}
@@ -966,6 +733,18 @@ func evaluateZpool(hostID uuid.UUID, raw json.RawMessage) (slowCheckResult, erro
 				Check:    finding.CheckZpoolHealth,
 				Subject:  item.Pool + ":scrub",
 				Severity: finding.SeverityWarning,
+				Evidence: evidence(item),
+			})
+		}
+		if item.Pct == nil {
+			continue
+		}
+		if severity := pressureSeverity(*item.Pct); severity != "" {
+			result.observations = append(result.observations, finding.Observation{
+				HostID:   hostID,
+				Check:    finding.CheckZpoolHealth,
+				Subject:  item.Pool + ":capacity",
+				Severity: severity,
 				Evidence: evidence(item),
 			})
 		}

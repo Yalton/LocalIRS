@@ -70,21 +70,10 @@ run_case() {
         -e "localirs_image_tool_timeout_seconds=301" \
         -e "localirs_os_eol_cache_usable=$cache_usable" \
         -e "localirs_output=$output_file" \
-        -e "localirs_proxmox_api_timeout_seconds=30" \
-        -e "localirs_proxmox_api_url=https://compat.example/api2/json" \
-        -e "localirs_proxmox_ca_file=$compat_root/proxmox-ca.pem" \
-        -e "localirs_proxmox_connect_timeout_seconds=5" \
-        -e "localirs_proxmox_token_id=compat@pam!readonly" \
-        -e "localirs_proxmox_token_secret=compat-secret" \
         -e "localirs_slow_compat_expect_eol_available=$expect_eol" \
         -e "localirs_slow_compat_root=$compat_root" \
         -e "localirs_sweep=slow" \
         "$playbook"
-
-    (
-        cd "$repo_root"
-        GOWORK=off go run ./cmd/slow-compat-validate "$output_file"
-    )
 }
 
 write_fake_docker

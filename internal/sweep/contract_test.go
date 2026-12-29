@@ -80,8 +80,6 @@ func TestTheCommittedSlowFixtureSatisfiesTheContract(t *testing.T) {
 		finding.CheckRebootRequired,
 		finding.CheckImageStale,
 		finding.CheckImageCVE,
-		finding.CheckProxmoxBackupStale,
-		finding.CheckProxmoxStorage,
 		finding.CheckZpoolHealth,
 	}
 	slices.Sort(slowChecks)

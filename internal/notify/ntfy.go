@@ -204,10 +204,10 @@ func isDown(check string) bool {
 }
 
 // lasting reports whether a check describes a state that goes on and then
-// ends. The others describe something that happened (a process was killed) or
-// change once a day, so a reminder or an "it is over" would say nothing.
+// ends. A killed process is something that happened, so a reminder or an "it is
+// over" would say nothing.
 func lasting(check string) bool {
-	return check != finding.CheckOOMKill && check != finding.CheckProxmoxBackupStale
+	return check != finding.CheckOOMKill
 }
 
 func (n *Notifier) sendNew(ctx context.Context, now time.Time, problems []finding.Finding, sentAlerts []finding.Alert) error {

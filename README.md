@@ -176,7 +176,7 @@ What sends a message:
 Each message says what is wrong, since when, on which machine and what to do
 first. A second message says when it is over, and one reminder a day follows
 while it is not (`remind_every`). Checks that report an event and not a state
-(`oom_kill`, `proxmox_backup_stale`) have neither.
+(`oom_kill`) have neither.
 
 What does not send a message:
 
@@ -212,7 +212,7 @@ set (one alone logs a warning at start):
   `Authorization: Bearer`. Never logged.
 - `LOCALIRS_NTFY_CHECKS` -- comma-separated checks whose critical findings
   alert. Default:
-  `host_unreachable,disk_pressure,oom_kill,zpool_health,proxmox_storage,proxmox_backup_stale`.
+  `host_unreachable,disk_pressure,oom_kill,zpool_health`.
   Important services do not depend on it.
 - `LOCALIRS_NTFY_INTERVAL` -- how often to look, a Go duration of at least
   `1s`. Default `60s`.
@@ -716,7 +716,7 @@ writing the sweep JSON to stdout and Ansible's own chatter to stderr; the
 redirections above keep that split intact while creating `0600` files under a
 `umask 077` temp directory. Put literal fixed strings in `"$pattern_file"`
 and let `rg -F -f` read them from there. Do not paste a real credential
-(for example a Proxmox API token secret) into `rg` arguments, `echo`,
+(for example a registry password) into `rg` arguments, `echo`,
 `printf`, shell history, or any other command line; type it only inside the
 protected temp file and let the `trap` remove that file when the shell exits.
 
@@ -774,8 +774,8 @@ because the host grants no general passwordless sudo:
   updates come from its own update train and it runs no Docker.
 - `reboot_required`: the installed and running kernel versions differ
   (`freebsd-version -k -r`).
-- `zpool_health`: `zpool list` and the scrub line of `zpool status`, because
-  OpenZFS 2.1 has no `zpool status -j`.
+- `zpool_health`: the same collector as on Linux, `zpool list` and the scrub
+  line of `zpool status`. Neither needs root.
 
 `playbooks/tests/freebsd_compat.yml` checks this parsing against FreeBSD
 command fixtures. Other non-Linux platforms still publish explained
@@ -797,52 +797,19 @@ package/reboot checks, `docker` for image inventory on hosts expected to have
 Docker workloads, and `zpool` only on hosts marked
 `localirs_zpool_health: true`. The slow wrapper and controller helpers do not
 run Docker or `zpool` on `ansibleBox`; they consume remote facts and then run
-controller-local registry, Trivy, EOL, and Proxmox enrichment there.
+controller-local registry, Trivy and EOL enrichment there.
 Those are separate prerequisite sets: controller binaries live on
 `ansibleBox`; target binaries and privileged collection paths live on the
 inventory hosts themselves.
 
-A guest with `localirs_vmid` is checked for a recent vzdump backup unless it
-is marked `localirs_proxmox_backup: false`, which reports its
-`proxmox_backup_stale` as not applicable. `truenas` (208) carries it because
-it is the backup target and has no vzdump job by design.
+LocalIRS does not check Proxmox backups or Proxmox storage. A separate checker
+does (in this homelab `vzdump-freshness` in the homelab-stacks repository). A
+backup job that runs in a container should have a Docker health check that
+fails when its last good run is too old: `container_state` then reports it.
 
-A guest left out that way can name the backup that covers it instead, so the
-gap is still watched. Give it `localirs_proxmox_backup_alternate` in the
-inventory:
-
-```yaml
-truenas:
-  localirs_vmid: 208
-  localirs_proxmox_backup: false
-  localirs_proxmox_backup_alternate:
-    reason: nightly encrypted TrueNAS config export   # shown in the finding
-    marker_host: ancillabox      # inventory host that keeps the marker
-    marker_path: /var/backups/truenas-config/.last-success-truenas-config
-    max_age_seconds: 93600       # default 93600 (26 hours)
-```
-
-The backup job must touch `marker_path` each time it succeeds. The slow sweep
-stats the file on `marker_host` (with become, so a root-only directory is
-fine; the host must be a Linux host in the sweep), and reports the guest's
-`proxmox_backup_stale` with `source: alternate` and `last_success_at` set to
-the file's mtime. The usual rule applies: older than `max_age_seconds` is a
-warning, a missing file is critical (never succeeded), and an unreachable
-marker host makes the check `unavailable`. A guest with
-`localirs_proxmox_backup: false` and no alternate stays not applicable, which
-suits a machine that is itself the backup copy, such as a powered-off backup
-NAS.
-A guest's backup is stale when its newest successful vzdump finished longer
-ago than the largest gap in its job's schedule plus a grace. The grace
-defaults to 26 hours (`93600` seconds): `last_success_at` is when that guest's
-own backup finished, and the weekly all-guest job on `godmachine` runs about
-18 hours, so a guest near the end of it shifts by hours whenever the next
-run starts late or runs slower. A weekly job therefore allows 7 days 26
-hours. Override it with `LOCALIRS_SLOW_PROXMOX_BACKUP_GRACE_SECONDS` in
-`slow.env` (or the `localirs_proxmox_backup_grace_seconds` variable); the same
-grace is added to every job's window, so a cluster with frequent backup jobs
-may want it lower. A value that is not a positive integer fails the Proxmox
-helper, and every guest's `proxmox_backup_stale` is then `unavailable`.
+`zpool_health` reports a pool that is not `ONLINE` (critical), a scrub that
+found errors (warning), and a pool that is 85 % full (warning) or 92 % full
+(critical), the same limits as `disk_pressure`.
 
 `ansibleBox` also needs the real inventory to be operational before the slow
 path is trusted: every target in `playbooks/inventory.yml` must be reachable
@@ -897,22 +864,15 @@ or `0600`; tests pin `0600`. The required names are:
 - `LOCALIRS_SLOW_EOL_CACHE`
 - `LOCALIRS_SLOW_EOL_PRODUCTS`
 
-These are the only required slow sweep settings. The following settings are
-optional. Without Proxmox API access, VM backup and node storage metadata are
-reported as unavailable while host-local Ansible checks still run. Registry
-authentication is optional for publicly accessible images; scans requiring
-private registry access may be unavailable without it.
+These are the only required slow sweep settings. Two more are optional:
 
-- `LOCALIRS_SLOW_PROXMOX_API_URL`
-- `LOCALIRS_SLOW_PROXMOX_TOKEN_ID`
-- `LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET`
-- `LOCALIRS_SLOW_PROXMOX_CA_FILE`
-- `LOCALIRS_SLOW_PROXMOX_BACKUP_GRACE_SECONDS`
-- `LOCALIRS_SLOW_REGISTRY_AUTH_FILE`
+- `LOCALIRS_SLOW_REGISTRY_AUTH_FILE`: the login for private registries. Without
+  it, images that need one may be unavailable to the scans.
+- `LOCALIRS_SLOW_REGISTRY_CA_FILE`: the CA file that signs the registry's
+  certificate. When it is not set, the older name
+  `LOCALIRS_SLOW_PROXMOX_CA_FILE` is still read.
 
-If the registry uses a different trust root than Proxmox, the image helpers
-also honor `LOCALIRS_SLOW_REGISTRY_CA_FILE`; otherwise they fall back to
-`LOCALIRS_SLOW_PROXMOX_CA_FILE`. `LOCALIRS_SLOW_ENV_FILE` and
+`LOCALIRS_SLOW_ENV_FILE` and
 `LOCALIRS_UPDATE_EOL_CACHE_BIN` are test/developer overrides, not production
 configuration.
 
@@ -927,19 +887,7 @@ no more than 14 days old, the run continues with that cache. Missing, corrupt,
 or older cache data makes `os_eol` unavailable for the affected hosts instead
 of silently treating unknown lifecycle data as current.
 
-Proxmox and registry TLS verification are mandatory. The Proxmox helper writes
-the token header into a temporary mode-`0600` curl config file, passes the CA
-file with `cacert`, enables `curl` fail-fast behavior, and removes the config
-file afterward. No `--insecure` path is supported. The Proxmox token must stay
-read-only and scoped only to the cluster data LocalIRS reads:
-`/cluster/resources?type=vm`, `/cluster/backup`,
-`/nodes/{node}/tasks?typefilter=vzdump` and each multi-guest vzdump task's
-`/nodes/{node}/tasks/{upid}/log` (per-guest backup history; needs
-`Sys.Audit` on `/nodes`), and `/cluster/resources?type=storage`. PVEAuditor
-on `/` covers all of them. `/cluster/tasks` is not used: on PVE 9 it takes no
-filter parameters (HTTP 400) and returns only recent tasks. The backup
-storage content listing is not used either: it hides backup volumes from an
-audit-only token. Do not grant write, allocate, power, or admin rights. The registry auth file named by
+Registry TLS verification is mandatory. The registry auth file named by
 `LOCALIRS_SLOW_REGISTRY_AUTH_FILE` is also a secret: keep it outside the repo
 and readable only by the same service account. The Trivy helper copies it into
 a temporary `DOCKER_CONFIG` directory and removes that directory after the
@@ -990,13 +938,9 @@ ansible-playbook -i playbooks/tests/inventory-stuck-host.yml playbooks/tests/fas
 ansible-playbook -i playbooks/tests/inventory-slow-compat.yml playbooks/tests/slow_sweep_compat.yml
 playbooks/tests/run-slow-shell-tests.sh
 playbooks/tests/run-image-controller-fake-tool-tests.sh
-playbooks/tests/run-proxmox-controller-fake-api-tests.sh
 ```
 
-Commands that need both Ansible and Go, so they run from a development
-checkout that has both (`ansibleBox` has no `go`). The script runs the slow
-assembly playbook against fakes, then validates its output with
-`GOWORK=off go run ./cmd/slow-compat-validate`:
+The slow assembly playbook against fakes, from any checkout with Ansible:
 
 ```sh
 export ANSIBLE_ROLES_PATH="$PWD/playbooks/roles"
@@ -1017,13 +961,8 @@ playbooks/bin/run-sweep.sh fast >"$capture_dir/localirs-fast.json" 2>"$capture_d
 playbooks/bin/run-sweep.sh slow >"$capture_dir/localirs-slow.json" 2>"$capture_dir/localirs-slow.stderr"
 ```
 
-Do not run `cmd/slow-compat-validate` on a real capture. It checks the fake
-payload from `run-slow-assembly-compat.sh` above, which deliberately contains
-`proxmox_storage` unavailable evidence, and it fails any payload without that
-evidence ("compat payload missing proxmox storage unavailable evidence"). A
-healthy real slow payload has none, so it fails (checked on a real capture on
-2026-10-06). Review a real capture by hand, and use the `/healthz` gate below
-to confirm LocalIRS ingested it.
+Review a real capture by hand, and use the `/healthz` gate below to confirm
+LocalIRS ingested it.
 
 If an operator wants an explicit parser smoke check, use the repository unit
 test for the parser from a development checkout with Go (`ansibleBox` has no

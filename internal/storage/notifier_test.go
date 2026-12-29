@@ -266,3 +266,41 @@ func TestAServiceThatKeepsDyingIsNotSilencedAsFlapping(t *testing.T) {
 		t.Fatalf("disk status = %q, want it silenced as flapping", got)
 	}
 }
+
+// TestRetiredChecksCloseWithoutAMessage runs migration 010 on a database with
+// open findings of the checks it retires.
+func TestRetiredChecksCloseWithoutAMessage(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	phone := storage.NotifierStore{P: store, Name: "ntfy"}
+	seeded := seedHost(t, ctx, store, "web1")
+	covered := []string{"proxmox_backup_stale", "proxmox_storage", finding.CheckDiskPressure}
+	sweepOf(t, ctx, store, seeded, noon, covered,
+		observe(seeded, "proxmox_backup_stale", "vmid:1", finding.SeverityCritical),
+		observe(seeded, "proxmox_storage", "local", finding.SeverityWarning),
+		observe(seeded, finding.CheckDiskPressure, "/", finding.SeverityCritical))
+	for _, statement := range []string{
+		`INSERT INTO notifier_alerts (name, finding_id, since, last_sent_at) SELECT 'ntfy', finding_id, now(), now() FROM findings WHERE severity = 'critical'`,
+		`DELETE FROM localirs_schema_migrations WHERE name = '010_retire_proxmox_checks.sql'`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := storage.ApplyMigrations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	for subject, want := range map[string]string{"vmid:1": "resolved", "local": "resolved", "/": "new"} {
+		if got := disposition(t, ctx, store, subject, time.Now()); got != want {
+			t.Errorf("%s is %q, want %q", subject, got, want)
+		}
+	}
+	alerts, err := phone.ListAlerts(ctx)
+	if err != nil || len(alerts) != 1 || alerts[0].Subject != "/" {
+		t.Fatalf("open alerts = %+v, %v; want the disk only", alerts, err)
+	}
+	var events int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM finding_events WHERE event_type = 'resolved' AND from_status = 'new'`).Scan(&events); err != nil || events != 2 {
+		t.Fatalf("resolved events = %d, %v; want 2", events, err)
+	}
+}

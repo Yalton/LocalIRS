@@ -21,8 +21,6 @@ var slowCheckNames = []string{
 	finding.CheckRebootRequired,
 	finding.CheckImageStale,
 	finding.CheckImageCVE,
-	finding.CheckProxmoxBackupStale,
-	finding.CheckProxmoxStorage,
 	finding.CheckZpoolHealth,
 }
 
@@ -41,7 +39,6 @@ func TestEvaluateSlowHealthyBoundaryAndFindingPayloads(t *testing.T) {
 	eolNowHostID := uuid.MustParse("10000000-0000-0000-0000-000000000092")
 	storageHostID := uuid.MustParse("10000000-0000-0000-0000-000000000093")
 	findingHostID := uuid.MustParse("10000000-0000-0000-0000-000000000101")
-	noBackupHostID := uuid.MustParse("10000000-0000-0000-0000-000000000102")
 	scrubHostID := uuid.MustParse("10000000-0000-0000-0000-000000000103")
 
 	tests := []struct {
@@ -76,16 +73,16 @@ func TestEvaluateSlowHealthyBoundaryAndFindingPayloads(t *testing.T) {
 				)),
 				reachableHost(storageHostID, "storagebox", withSlowChecks(
 					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxStorage, check(finding.StatusOK, `{"applicable":true,"datastores":[{"node":"pve1","storage":"store-84","pct":84},{"node":"pve1","storage":"store-85","pct":85},{"node":"pve1","storage":"store-91","pct":91},{"node":"pve1","storage":"store-92","pct":92},{"node":"pve1","storage":"store-100","pct":100}]}`, ""),
+					finding.CheckZpoolHealth, check(finding.StatusOK, `{"applicable":true,"pools":[{"pool":"pool-84","health":"ONLINE","scrub_errors":0,"pct":84},{"pool":"pool-85","health":"ONLINE","scrub_errors":0,"pct":85},{"pool":"pool-91","health":"ONLINE","scrub_errors":0,"pct":91},{"pool":"pool-92","health":"ONLINE","scrub_errors":0,"pct":92},{"pool":"pool-100","health":"ONLINE","scrub_errors":0,"pct":100},{"pool":"pool-none","health":"ONLINE","scrub_errors":0,"pct":null}]}`, ""),
 				)),
 			),
 			wantObs: []expectedSlowObservation{
 				{hostID: eol90HostID, check: finding.CheckOSEOL, subject: "debian:12", severity: finding.SeverityWarning, evidence: `{"applicable":true,"os_id":"debian","version_id":"12","eol":"2026-11-28"}`},
 				{hostID: eolNowHostID, check: finding.CheckOSEOL, subject: "centos:7", severity: finding.SeverityCritical, evidence: `{"applicable":true,"os_id":"centos","version_id":"7","eol":"2026-08-30"}`},
-				{hostID: storageHostID, check: finding.CheckProxmoxStorage, subject: "store-85", severity: finding.SeverityWarning, evidence: `{"node":"pve1","storage":"store-85","pct":85}`},
-				{hostID: storageHostID, check: finding.CheckProxmoxStorage, subject: "store-91", severity: finding.SeverityWarning, evidence: `{"node":"pve1","storage":"store-91","pct":91}`},
-				{hostID: storageHostID, check: finding.CheckProxmoxStorage, subject: "store-92", severity: finding.SeverityCritical, evidence: `{"node":"pve1","storage":"store-92","pct":92}`},
-				{hostID: storageHostID, check: finding.CheckProxmoxStorage, subject: "store-100", severity: finding.SeverityCritical, evidence: `{"node":"pve1","storage":"store-100","pct":100}`},
+				{hostID: storageHostID, check: finding.CheckZpoolHealth, subject: "pool-85:capacity", severity: finding.SeverityWarning, evidence: `{"pool":"pool-85","health":"ONLINE","scrub_errors":0,"pct":85}`},
+				{hostID: storageHostID, check: finding.CheckZpoolHealth, subject: "pool-91:capacity", severity: finding.SeverityWarning, evidence: `{"pool":"pool-91","health":"ONLINE","scrub_errors":0,"pct":91}`},
+				{hostID: storageHostID, check: finding.CheckZpoolHealth, subject: "pool-92:capacity", severity: finding.SeverityCritical, evidence: `{"pool":"pool-92","health":"ONLINE","scrub_errors":0,"pct":92}`},
+				{hostID: storageHostID, check: finding.CheckZpoolHealth, subject: "pool-100:capacity", severity: finding.SeverityCritical, evidence: `{"pool":"pool-100","health":"ONLINE","scrub_errors":0,"pct":100}`},
 			},
 			wantCoverage: append(append(append([]string{}, slowCoveragePairs(eol90HostID)...), slowCoveragePairs(eol91HostID)...), append(slowCoveragePairs(eolNowHostID), slowCoveragePairs(storageHostID)...)...),
 		},
@@ -100,13 +97,7 @@ func TestEvaluateSlowHealthyBoundaryAndFindingPayloads(t *testing.T) {
 					finding.CheckRebootRequired, check(finding.StatusOK, `{"applicable":true,"required":true,"reasons":["kernel"]}`, ""),
 					finding.CheckImageStale, check(finding.StatusOK, `{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","remote_digest":"sha256:222","stale":true},{"reference":"ghcr.io/example/db:latest","local_digest":"sha256:333","remote_digest":"sha256:333","stale":false}],"unavailable":[]}`, ""),
 					finding.CheckImageCVE, check(finding.StatusOK, `{"applicable":true,"images":[{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"},{"id":"CVE-2099-0002","package":"glibc","severity":"medium","fixed_version":"2.99"},{"id":"CVE-2099-0003","package":"zlib","severity":"low","fixed_version":"1.3.1"},{"id":"CVE-2099-0004","package":"libfoo","severity":"unknown","fixed_version":"2.0.0"}]}],"unavailable":[]}`, ""),
-					finding.CheckProxmoxBackupStale, check(finding.StatusOK, `{"applicable":true,"vmid":303,"node":"pve1","last_success_at":"2026-08-28T00:00:00Z","expected_within_seconds":86400}`, ""),
-					finding.CheckProxmoxStorage, check(finding.StatusOK, `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":95}]}`, ""),
 					finding.CheckZpoolHealth, check(finding.StatusOK, `{"applicable":true,"pools":[{"pool":"tank","health":"DEGRADED","scrub_errors":3}]}`, ""),
-				)),
-				reachableHost(noBackupHostID, "nobackupbox", withSlowChecks(
-					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxBackupStale, check(finding.StatusOK, `{"applicable":true,"vmid":404,"node":"pve2","last_success_at":"","expected_within_seconds":86400}`, ""),
 				)),
 				reachableHost(scrubHostID, "scrubbox", withSlowChecks(
 					healthySlowChecks("debian", "12", "2028-06-10"),
@@ -122,14 +113,11 @@ func TestEvaluateSlowHealthyBoundaryAndFindingPayloads(t *testing.T) {
 				{hostID: findingHostID, check: finding.CheckRebootRequired, subject: "reboot", severity: finding.SeverityWarning, evidence: `{"applicable":true,"required":true,"reasons":["kernel"]}`},
 				{hostID: findingHostID, check: finding.CheckImageStale, subject: "ghcr.io/example/app:latest", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","local_digest":"sha256:111","remote_digest":"sha256:222","stale":true}`},
 				{hostID: findingHostID, check: finding.CheckImageCVE, subject: "sha256:111", severity: finding.SeverityCritical, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","critical":1,"high":0,"vulnerabilities":[{"id":"CVE-2099-0001","package":"openssl","severity":"critical","fixed_version":"3.0.99"},{"id":"CVE-2099-0002","package":"glibc","severity":"medium","fixed_version":"2.99"},{"id":"CVE-2099-0003","package":"zlib","severity":"low","fixed_version":"1.3.1"},{"id":"CVE-2099-0004","package":"libfoo","severity":"unknown","fixed_version":"2.0.0"}]}`},
-				{hostID: findingHostID, check: finding.CheckProxmoxBackupStale, subject: "vmid:303", severity: finding.SeverityWarning, evidence: `{"applicable":true,"vmid":303,"node":"pve1","last_success_at":"2026-08-28T00:00:00Z","expected_within_seconds":86400}`},
-				{hostID: findingHostID, check: finding.CheckProxmoxStorage, subject: "local-lvm", severity: finding.SeverityCritical, evidence: `{"node":"pve1","storage":"local-lvm","pct":95}`},
 				{hostID: findingHostID, check: finding.CheckZpoolHealth, subject: "tank", severity: finding.SeverityCritical, evidence: `{"pool":"tank","health":"DEGRADED","scrub_errors":3}`},
 				{hostID: findingHostID, check: finding.CheckZpoolHealth, subject: "tank:scrub", severity: finding.SeverityWarning, evidence: `{"pool":"tank","health":"DEGRADED","scrub_errors":3}`},
-				{hostID: noBackupHostID, check: finding.CheckProxmoxBackupStale, subject: "vmid:404", severity: finding.SeverityCritical, evidence: `{"applicable":true,"vmid":404,"node":"pve2","last_success_at":"","expected_within_seconds":86400}`},
 				{hostID: scrubHostID, check: finding.CheckZpoolHealth, subject: "tank-online:scrub", severity: finding.SeverityWarning, evidence: `{"pool":"tank-online","health":"ONLINE","scrub_errors":2}`},
 			},
-			wantCoverage: slowCoveragePairs(findingHostID, noBackupHostID, scrubHostID),
+			wantCoverage: slowCoveragePairs(findingHostID, scrubHostID),
 		},
 	}
 
@@ -160,28 +148,6 @@ func TestEvaluateSlowUnreachableHostProducesEmptyBatch(t *testing.T) {
 			t.Fatalf("slow evaluator must not emit host_unreachable: %#v", observation)
 		}
 	}
-}
-
-func TestEvaluateSlowBackupStalenessUsesStrictlyGreaterThanWindow(t *testing.T) {
-	exactHostID := uuid.MustParse("11000000-0000-0000-0000-000000000002")
-	beyondHostID := uuid.MustParse("11000000-0000-0000-0000-000000000003")
-
-	batch := EvaluateSlow(slowInput(
-		slowCollectedAt,
-		reachableHost(exactHostID, "backup-exact", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckProxmoxBackupStale, check(finding.StatusOK, `{"applicable":true,"vmid":501,"node":"pve1","last_success_at":"2026-08-29T00:00:00Z","expected_within_seconds":86400}`, ""),
-		)),
-		reachableHost(beyondHostID, "backup-beyond", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckProxmoxBackupStale, check(finding.StatusOK, `{"applicable":true,"vmid":502,"node":"pve1","last_success_at":"2026-08-28T23:59:59Z","expected_within_seconds":86400}`, ""),
-		)),
-	))
-
-	assertSlowObservations(t, batch, []expectedSlowObservation{
-		{hostID: beyondHostID, check: finding.CheckProxmoxBackupStale, subject: "vmid:502", severity: finding.SeverityWarning, evidence: `{"applicable":true,"vmid":502,"node":"pve1","last_success_at":"2026-08-28T23:59:59Z","expected_within_seconds":86400}`},
-	})
-	assertSlowCoverage(t, batch, slowCoveragePairs(exactHostID, beyondHostID))
 }
 
 func TestEvaluateSlowZpoolHealthRequiresExactOnline(t *testing.T) {
@@ -227,10 +193,8 @@ func TestEvaluateSlowMalformedBlindSpotsAndApplicability(t *testing.T) {
 	blindspotHostID := uuid.MustParse("20000000-0000-0000-0000-000000000001")
 	malformedHostID := uuid.MustParse("20000000-0000-0000-0000-000000000002")
 	missingDateHostID := uuid.MustParse("20000000-0000-0000-0000-000000000003")
-	badStorageHostID := uuid.MustParse("20000000-0000-0000-0000-000000000004")
-	badBackupHostID := uuid.MustParse("20000000-0000-0000-0000-000000000005")
+	badPoolHostID := uuid.MustParse("20000000-0000-0000-0000-000000000004")
 	imageHostID := uuid.MustParse("20000000-0000-0000-0000-000000000006")
-	applicableFalseBackupHostID := uuid.MustParse("20000000-0000-0000-0000-000000000007")
 
 	tests := []struct {
 		name         string
@@ -248,33 +212,18 @@ func TestEvaluateSlowMalformedBlindSpotsAndApplicability(t *testing.T) {
 					finding.CheckRebootRequired:  check(finding.StatusOK, `{"applicable":true,"required":false,"reasons":[]}`, ""),
 					finding.CheckImageStale:      check(finding.StatusOK, `{"applicable":false}`, ""),
 					finding.CheckImageCVE:        check(finding.StatusOK, `{"applicable":false}`, ""),
-					finding.CheckProxmoxStorage:  check(finding.StatusOK, `{"applicable":false}`, ""),
-					finding.CheckZpoolHealth:     check(finding.StatusOK, `{"applicable":false}`, ""),
 				}),
 			),
 			wantObs: []expectedSlowObservation{
 				{hostID: blindspotHostID, check: finding.CheckSecurityUpdates, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"security metadata query failed"}`},
-				{hostID: blindspotHostID, check: finding.CheckProxmoxBackupStale, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"check missing from sweep"}`},
+				{hostID: blindspotHostID, check: finding.CheckZpoolHealth, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"check missing from sweep"}`},
 			},
 			wantCoverage: []string{
 				blindspotHostID.String() + "|" + finding.CheckOSEOL,
 				blindspotHostID.String() + "|" + finding.CheckRebootRequired,
 				blindspotHostID.String() + "|" + finding.CheckImageStale,
 				blindspotHostID.String() + "|" + finding.CheckImageCVE,
-				blindspotHostID.String() + "|" + finding.CheckProxmoxStorage,
-				blindspotHostID.String() + "|" + finding.CheckZpoolHealth,
 			},
-		},
-		{
-			name: "applicable false proxmox backup still provides coverage",
-			input: slowInput(
-				slowCollectedAt,
-				reachableHost(applicableFalseBackupHostID, "nobackupapplicablebox", withSlowChecks(
-					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxBackupStale, check(finding.StatusOK, `{"applicable":false}`, ""),
-				)),
-			),
-			wantCoverage: slowCoveragePairs(applicableFalseBackupHostID),
 		},
 		{
 			name: "malformed json and invalid slow data mark only the broken checks unavailable",
@@ -289,31 +238,23 @@ func TestEvaluateSlowMalformedBlindSpotsAndApplicability(t *testing.T) {
 					healthySlowChecks("debian", "12", "2028-06-10"),
 					finding.CheckOSEOL, check(finding.StatusOK, `{"applicable":true,"os_id":"debian","version_id":"12"}`, ""),
 				)),
-				reachableHost(badStorageHostID, "badstoragebox", withSlowChecks(
+				reachableHost(badPoolHostID, "badpoolbox", withSlowChecks(
 					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxStorage, check(finding.StatusOK, `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":101}]}`, ""),
-				)),
-				reachableHost(badBackupHostID, "badbackupbox", withSlowChecks(
-					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxBackupStale, check(finding.StatusOK, `{"applicable":true,"vmid":202,"node":"pve1","last_success_at":"2026-08-29T02:00:00Z","expected_within_seconds":0}`, ""),
+					finding.CheckZpoolHealth, check(finding.StatusOK, `{"applicable":true,"pools":[{"pool":"tank","health":"ONLINE","scrub_errors":0,"pct":101}]}`, ""),
 				)),
 			),
 			wantObs: []expectedSlowObservation{
 				{hostID: malformedHostID, check: finding.CheckOSEOL, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"decode check data: unexpected EOF"}`},
 				{hostID: malformedHostID, check: finding.CheckSecurityUpdates, subject: "critical", severity: finding.SeverityCritical, evidence: `{"severity":"critical","count":1,"updates":[{"name":"openssl","severity":"critical","source":"debian-security"}],"truncated":false}`},
 				{hostID: missingDateHostID, check: finding.CheckOSEOL, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"os_eol data missing eol"}`},
-				{hostID: badStorageHostID, check: finding.CheckProxmoxStorage, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"datastore \"local-lvm\" has a percentage outside 0..100"}`},
-				{hostID: badBackupHostID, check: finding.CheckProxmoxBackupStale, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"expected_within_seconds must be greater than zero"}`},
+				{hostID: badPoolHostID, check: finding.CheckZpoolHealth, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"reason":"zpool \"tank\" has a percentage outside 0..100"}`},
 			},
 			wantCoverage: append(
 				append(
 					append([]string{}, slowCoveragePairsExcept(malformedHostID, finding.CheckOSEOL)...),
 					slowCoveragePairsExcept(missingDateHostID, finding.CheckOSEOL)...,
 				),
-				append(
-					slowCoveragePairsExcept(badStorageHostID, finding.CheckProxmoxStorage),
-					slowCoveragePairsExcept(badBackupHostID, finding.CheckProxmoxBackupStale)...,
-				)...,
+				slowCoveragePairsExcept(badPoolHostID, finding.CheckZpoolHealth)...,
 			),
 		},
 		{
@@ -359,8 +300,6 @@ func TestEvaluateSlowIncompleteApplicablePayloadsWithholdCoverage(t *testing.T) 
 		{name: "stale unavailable null", check: finding.CheckImageStale, data: `{"applicable":true,"images":[],"unavailable":null}`},
 		{name: "cve images omitted", check: finding.CheckImageCVE, data: `{"applicable":true,"unavailable":[]}`},
 		{name: "cve unavailable null", check: finding.CheckImageCVE, data: `{"applicable":true,"images":[],"unavailable":null}`},
-		{name: "storage datastores omitted", check: finding.CheckProxmoxStorage, data: `{"applicable":true}`},
-		{name: "storage datastores null", check: finding.CheckProxmoxStorage, data: `{"applicable":true,"datastores":null}`},
 		{name: "zpool pools omitted", check: finding.CheckZpoolHealth, data: `{"applicable":true}`},
 		{name: "zpool pools null", check: finding.CheckZpoolHealth, data: `{"applicable":true,"pools":null}`},
 	}
@@ -384,38 +323,6 @@ func TestEvaluateSlowIncompleteApplicablePayloadsWithholdCoverage(t *testing.T) 
 				t.Fatalf("incomplete %s observation = %#v, want unavailable warning", tc.check, observation)
 			}
 			assertSlowCoverage(t, batch, slowCoveragePairsExcept(hostID, tc.check))
-		})
-	}
-}
-
-func TestEvaluateSlowBackupRequiresPresentLastSuccessAt(t *testing.T) {
-	tests := []struct {
-		name string
-		data string
-	}{
-		{name: "omitted", data: `{"applicable":true,"vmid":202,"node":"pve1","expected_within_seconds":86400}`},
-		{name: "null", data: `{"applicable":true,"vmid":202,"node":"pve1","last_success_at":null,"expected_within_seconds":86400}`},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			hostID := uuid.New()
-			batch := EvaluateSlow(slowInput(
-				slowCollectedAt,
-				reachableHost(hostID, "backup-incomplete", withSlowChecks(
-					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxBackupStale, check(finding.StatusOK, tc.data, ""),
-				)),
-			))
-
-			if len(batch.Observations) != 1 {
-				t.Fatalf("backup observations = %#v, want one unavailable observation", batch.Observations)
-			}
-			observation := batch.Observations[0]
-			if observation.Check != finding.CheckProxmoxBackupStale || observation.Subject != finding.UnavailableSubject || observation.Severity != finding.SeverityWarning {
-				t.Fatalf("backup observation = %#v, want unavailable warning", observation)
-			}
-			assertSlowCoverage(t, batch, slowCoveragePairsExcept(hostID, finding.CheckProxmoxBackupStale))
 		})
 	}
 }
@@ -560,27 +467,7 @@ func TestEvaluateSlowMalformedImageEntriesWithholdCoverageAndNeverFormSubjects(t
 	}
 }
 
-func TestEvaluateSlowBackupRejectsUnrepresentableWindow(t *testing.T) {
-	hostID := uuid.New()
-	batch := EvaluateSlow(slowInput(
-		slowCollectedAt,
-		reachableHost(hostID, "backup-overflow", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckProxmoxBackupStale, check(finding.StatusOK, `{"applicable":true,"vmid":202,"node":"pve1","last_success_at":"2026-08-29T02:00:00Z","expected_within_seconds":9223372037}`, ""),
-		)),
-	))
-
-	if len(batch.Observations) != 1 {
-		t.Fatalf("overflow backup observations = %#v, want one unavailable observation", batch.Observations)
-	}
-	observation := batch.Observations[0]
-	if observation.Check != finding.CheckProxmoxBackupStale || observation.Subject != finding.UnavailableSubject || observation.Severity != finding.SeverityWarning {
-		t.Fatalf("overflow backup observation = %#v, want unavailable warning", observation)
-	}
-	assertSlowCoverage(t, batch, slowCoveragePairsExcept(hostID, finding.CheckProxmoxBackupStale))
-}
-
-func TestEvaluateSlowInvalidStoragePercentagesWithholdCoverage(t *testing.T) {
+func TestEvaluateSlowInvalidPoolPercentagesWithholdCoverage(t *testing.T) {
 	tests := []struct {
 		name string
 		id   uuid.UUID
@@ -589,17 +476,12 @@ func TestEvaluateSlowInvalidStoragePercentagesWithholdCoverage(t *testing.T) {
 		{
 			name: "percentage above one hundred",
 			id:   uuid.MustParse("21000000-0000-0000-0000-000000000001"),
-			data: `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":101}]}`,
+			data: `{"applicable":true,"pools":[{"pool":"tank","health":"ONLINE","scrub_errors":0,"pct":101}]}`,
 		},
 		{
 			name: "negative percentage",
 			id:   uuid.MustParse("21000000-0000-0000-0000-000000000002"),
-			data: `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":-1}]}`,
-		},
-		{
-			name: "missing percentage",
-			id:   uuid.MustParse("21000000-0000-0000-0000-000000000003"),
-			data: `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm"}]}`,
+			data: `{"applicable":true,"pools":[{"pool":"tank","health":"ONLINE","scrub_errors":0,"pct":-1}]}`,
 		},
 	}
 
@@ -607,18 +489,18 @@ func TestEvaluateSlowInvalidStoragePercentagesWithholdCoverage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			batch := EvaluateSlow(slowInput(
 				slowCollectedAt,
-				reachableHost(tc.id, "invalid-storage", withSlowChecks(
+				reachableHost(tc.id, "invalid-pool", withSlowChecks(
 					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxStorage, check(finding.StatusOK, tc.data, ""),
+					finding.CheckZpoolHealth, check(finding.StatusOK, tc.data, ""),
 				)),
 			))
 
 			if len(batch.Observations) != 1 {
-				t.Fatalf("invalid storage data observations = %#v, want one unavailable observation", batch.Observations)
+				t.Fatalf("invalid pool data observations = %#v, want one unavailable observation", batch.Observations)
 			}
 			observation := batch.Observations[0]
-			if observation.Check != finding.CheckProxmoxStorage || observation.Subject != finding.UnavailableSubject || observation.Severity != finding.SeverityWarning {
-				t.Fatalf("invalid storage observation = %#v", observation)
+			if observation.Check != finding.CheckZpoolHealth || observation.Subject != finding.UnavailableSubject || observation.Severity != finding.SeverityWarning {
+				t.Fatalf("invalid pool observation = %#v", observation)
 			}
 			var unavailableEvidence struct {
 				Reason string `json:"reason"`
@@ -627,28 +509,11 @@ func TestEvaluateSlowInvalidStoragePercentagesWithholdCoverage(t *testing.T) {
 				t.Fatalf("decode unavailable evidence: %v", err)
 			}
 			if unavailableEvidence.Reason == "" {
-				t.Fatalf("invalid storage observation has no reason: %s", observation.Evidence)
+				t.Fatalf("invalid pool observation has no reason: %s", observation.Evidence)
 			}
-			assertSlowCoverage(t, batch, slowCoveragePairsExcept(tc.id, finding.CheckProxmoxStorage))
+			assertSlowCoverage(t, batch, slowCoveragePairsExcept(tc.id, finding.CheckZpoolHealth))
 		})
 	}
-}
-
-func TestEvaluateSlowProxmoxStorageUnavailableEvidenceWithholdsCoverage(t *testing.T) {
-	hostID := uuid.MustParse("21000000-0000-0000-0000-000000000005")
-
-	batch := EvaluateSlow(slowInput(
-		slowCollectedAt,
-		reachableHost(hostID, "partial-storage-box", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckProxmoxStorage, check(finding.StatusOK, `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":84}],"unavailable":[{"check":"proxmox_storage","node":"roguebox","storage":"mystery-store","reason":"proxmox storage node missing from inventory"}]}`, ""),
-		)),
-	))
-
-	assertSlowObservations(t, batch, []expectedSlowObservation{
-		{hostID: hostID, check: finding.CheckProxmoxStorage, subject: finding.UnavailableSubject, severity: finding.SeverityWarning, evidence: `{"unavailable":[{"check":"proxmox_storage","node":"roguebox","storage":"mystery-store","reason":"proxmox storage node missing from inventory"}]}`},
-	})
-	assertSlowCoverage(t, batch, slowCoveragePairsExcept(hostID, finding.CheckProxmoxStorage))
 }
 
 func TestEvaluateSlowSecurityUpdateEvidenceTruncatesAfterFirstHundred(t *testing.T) {
@@ -720,14 +585,12 @@ func slowInput(collectedAt time.Time, hosts ...finding.HostInput) finding.Input 
 
 func healthySlowChecks(osID, versionID, eol string) map[string]finding.CheckInput {
 	return map[string]finding.CheckInput{
-		finding.CheckOSEOL:              check(finding.StatusOK, fmt.Sprintf(`{"applicable":true,"os_id":%q,"version_id":%q,"eol":%q}`, osID, versionID, eol), ""),
-		finding.CheckSecurityUpdates:    check(finding.StatusOK, `{"applicable":true,"updates":[]}`, ""),
-		finding.CheckRebootRequired:     check(finding.StatusOK, `{"applicable":true,"required":false,"reasons":[]}`, ""),
-		finding.CheckImageStale:         check(finding.StatusOK, `{"applicable":true,"images":[],"unavailable":[]}`, ""),
-		finding.CheckImageCVE:           check(finding.StatusOK, `{"applicable":true,"images":[],"unavailable":[]}`, ""),
-		finding.CheckProxmoxBackupStale: check(finding.StatusOK, `{"applicable":true,"vmid":202,"node":"pve1","last_success_at":"2026-08-29T02:00:00Z","expected_within_seconds":93600}`, ""),
-		finding.CheckProxmoxStorage:     check(finding.StatusOK, `{"applicable":true,"datastores":[{"node":"pve1","storage":"local-lvm","pct":41}]}`, ""),
-		finding.CheckZpoolHealth:        check(finding.StatusOK, `{"applicable":true,"pools":[{"pool":"tank","health":"ONLINE","scrub_errors":0}]}`, ""),
+		finding.CheckOSEOL:           check(finding.StatusOK, fmt.Sprintf(`{"applicable":true,"os_id":%q,"version_id":%q,"eol":%q}`, osID, versionID, eol), ""),
+		finding.CheckSecurityUpdates: check(finding.StatusOK, `{"applicable":true,"updates":[]}`, ""),
+		finding.CheckRebootRequired:  check(finding.StatusOK, `{"applicable":true,"required":false,"reasons":[]}`, ""),
+		finding.CheckImageStale:      check(finding.StatusOK, `{"applicable":true,"images":[],"unavailable":[]}`, ""),
+		finding.CheckImageCVE:        check(finding.StatusOK, `{"applicable":true,"images":[],"unavailable":[]}`, ""),
+		finding.CheckZpoolHealth:     check(finding.StatusOK, `{"applicable":true,"pools":[{"pool":"tank","health":"ONLINE","scrub_errors":0}]}`, ""),
 	}
 }
 
@@ -912,61 +775,4 @@ func TestEvaluateSlowCappedImageCVEKeepsCoverageAndMarksTheImage(t *testing.T) {
 		{hostID: hostID, check: finding.CheckImageCVE, subject: "sha256:111", severity: finding.SeverityWarning, evidence: `{"reference":"ghcr.io/example/app:latest","digest":"sha256:111","critical":0,"high":1,"vulnerabilities":[{"id":"CVE-2099-0002","package":"glibc","severity":"high","fixed_version":"2.99"}]}`},
 	})
 	assertSlowCoverage(t, batch, slowCoveragePairs(hostID))
-}
-
-// A guest left out of vzdump on purpose is held to its alternate backup's
-// marker (localirs-grj): fresh is clean, stale warns, missing is critical,
-// and an alternate entry without its marker is unavailable.
-func TestEvaluateSlowBackupAlternateMarker(t *testing.T) {
-	freshID := uuid.MustParse("12000000-0000-0000-0000-000000000001")
-	staleID := uuid.MustParse("12000000-0000-0000-0000-000000000002")
-	missingID := uuid.MustParse("12000000-0000-0000-0000-000000000003")
-	alt := func(lastSuccess string) string {
-		return fmt.Sprintf(`{"applicable":true,"vmid":208,"node":"","source":"alternate","marker_host":"ancillabox","marker_path":"/var/backups/m","reason":"config export","last_success_at":%q,"expected_within_seconds":93600}`, lastSuccess)
-	}
-	batch := EvaluateSlow(slowInput(
-		slowCollectedAt,
-		reachableHost(freshID, "alt-fresh", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckProxmoxBackupStale, check(finding.StatusOK, alt("2026-08-29T12:00:00Z"), ""),
-		)),
-		reachableHost(staleID, "alt-stale", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckProxmoxBackupStale, check(finding.StatusOK, alt("2026-08-27T00:00:00Z"), ""),
-		)),
-		reachableHost(missingID, "alt-missing", withSlowChecks(
-			healthySlowChecks("debian", "12", "2028-06-10"),
-			finding.CheckProxmoxBackupStale, check(finding.StatusOK, alt(""), ""),
-		)),
-	))
-
-	evidenceFor := func(lastSuccess string) string {
-		return fmt.Sprintf(`{"applicable":true,"expected_within_seconds":93600,"last_success_at":%q,"marker_host":"ancillabox","marker_path":"/var/backups/m","node":"","reason":"config export","source":"alternate","vmid":208}`, lastSuccess)
-	}
-	assertSlowObservations(t, batch, []expectedSlowObservation{
-		{hostID: staleID, check: finding.CheckProxmoxBackupStale, subject: "vmid:208", severity: finding.SeverityWarning, evidence: evidenceFor("2026-08-27T00:00:00Z")},
-		{hostID: missingID, check: finding.CheckProxmoxBackupStale, subject: "vmid:208", severity: finding.SeverityCritical, evidence: evidenceFor("")},
-	})
-	assertSlowCoverage(t, batch, slowCoveragePairs(freshID, staleID, missingID))
-}
-
-func TestEvaluateSlowBackupAlternateNeedsMarker(t *testing.T) {
-	for name, data := range map[string]string{
-		"no marker":      `{"applicable":true,"vmid":208,"node":"","source":"alternate","last_success_at":"","expected_within_seconds":93600}`,
-		"unknown source": `{"applicable":true,"vmid":208,"node":"pve1","source":"tape","last_success_at":"","expected_within_seconds":93600}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			hostID := uuid.New()
-			batch := EvaluateSlow(slowInput(
-				slowCollectedAt,
-				reachableHost(hostID, "alt-bad", withSlowChecks(
-					healthySlowChecks("debian", "12", "2028-06-10"),
-					finding.CheckProxmoxBackupStale, check(finding.StatusOK, data, ""),
-				)),
-			))
-			if len(batch.Observations) != 1 || batch.Observations[0].Subject != finding.UnavailableSubject {
-				t.Fatalf("observations = %#v, want one unavailable observation", batch.Observations)
-			}
-		})
-	}
 }

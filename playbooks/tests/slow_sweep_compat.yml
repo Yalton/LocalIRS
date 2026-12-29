@@ -516,7 +516,7 @@
             path: "{{ fixture_dir }}"
             state: absent
 
-- name: Verify zpool_health normalizes JSON status output
+- name: Verify zpool_health reads health, scrub errors and capacity
   hosts: localhost
   connection: local
   gather_facts: false
@@ -527,7 +527,7 @@
   environment:
     PATH: "{{ tool_dir }}"
   tasks:
-    - name: Isolate fake zpool JSON output
+    - name: Isolate fake zpool output
       block:
         - name: Create the fixture tool directory
           ansible.builtin.file:
@@ -539,19 +539,19 @@
           ansible.builtin.copy:
             content: |
               #!/bin/sh
-              if [ "$#" -ne 2 ] || [ "$1" != "status" ] || [ "$2" != "-j" ]; then
-                printf '%s\n' 'zpool received unexpected arguments' >&2
-                exit 1
-              fi
-              printf '%s\n' '{"pools":{"tank":{"name":"tank","state":"DEGRADED","scan":{"function":"scrub","state":"finished"},"scan_stats":{"errors":"3"}}}}'
+              case "$*" in
+                "list -H -o name,health,capacity") printf 'tank\tDEGRADED\t86%%\n' ;;
+                "status tank") printf '%s\n' '  scan: scrub repaired 0B in 00:01:02 with 3 errors on Sun Sep 27 03:46:02 2026' ;;
+                *) printf '%s\n' 'zpool received unexpected arguments' >&2; exit 1 ;;
+              esac
             dest: "{{ tool_dir }}/zpool"
             mode: "0700"
 
-        - name: Run zpool_health against JSON fixture output
+        - name: Run zpool_health against the fixture output
           ansible.builtin.include_role:
             name: zpool_health
 
-        - name: Assert zpool JSON is normalized
+        - name: Assert the pool entry
           ansible.builtin.assert:
             that:
               - localirs_check_zpool_health.status == "ok"
@@ -560,6 +560,7 @@
               - localirs_check_zpool_health.data.pools[0].pool == "tank"
               - localirs_check_zpool_health.data.pools[0].health == "DEGRADED"
               - localirs_check_zpool_health.data.pools[0].scrub_errors == 3
+              - localirs_check_zpool_health.data.pools[0].pct == 86
       always:
         - name: Remove the fixture directory
           ansible.builtin.file:
@@ -602,7 +603,7 @@
           ansible.builtin.assert:
             that:
               - localirs_check_zpool_health.status == "unavailable"
-              - localirs_check_zpool_health.reason == "zpool status failed"
+              - localirs_check_zpool_health.reason == "zpool list failed"
       always:
         - name: Remove the fixture directory
           ansible.builtin.file:

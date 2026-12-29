@@ -55,19 +55,17 @@ func TestInputZeroValueLeavesSweepEmpty(t *testing.T) {
 
 func TestCheckVocabularyUsesTheExactWireNames(t *testing.T) {
 	tests := map[string]string{
-		"host_unreachable":     CheckHostUnreachable,
-		"disk_pressure":        CheckDiskPressure,
-		"container_state":      CheckContainerState,
-		"systemd_failed":       CheckSystemdFailed,
-		"oom_kill":             CheckOOMKill,
-		"os_eol":               CheckOSEOL,
-		"security_updates":     CheckSecurityUpdates,
-		"reboot_required":      CheckRebootRequired,
-		"image_stale":          CheckImageStale,
-		"image_cve":            CheckImageCVE,
-		"proxmox_backup_stale": CheckProxmoxBackupStale,
-		"proxmox_storage":      CheckProxmoxStorage,
-		"zpool_health":         CheckZpoolHealth,
+		"host_unreachable": CheckHostUnreachable,
+		"disk_pressure":    CheckDiskPressure,
+		"container_state":  CheckContainerState,
+		"systemd_failed":   CheckSystemdFailed,
+		"oom_kill":         CheckOOMKill,
+		"os_eol":           CheckOSEOL,
+		"security_updates": CheckSecurityUpdates,
+		"reboot_required":  CheckRebootRequired,
+		"image_stale":      CheckImageStale,
+		"image_cve":        CheckImageCVE,
+		"zpool_health":     CheckZpoolHealth,
 	}
 
 	for want, got := range tests {
@@ -84,8 +82,6 @@ func TestSlowCheckVocabularyListsAllSlowChecks(t *testing.T) {
 		CheckRebootRequired,
 		CheckImageStale,
 		CheckImageCVE,
-		CheckProxmoxBackupStale,
-		CheckProxmoxStorage,
 		CheckZpoolHealth,
 	}
 	want := []string{
@@ -94,8 +90,6 @@ func TestSlowCheckVocabularyListsAllSlowChecks(t *testing.T) {
 		"reboot_required",
 		"image_stale",
 		"image_cve",
-		"proxmox_backup_stale",
-		"proxmox_storage",
 		"zpool_health",
 	}
 

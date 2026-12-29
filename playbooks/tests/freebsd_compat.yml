@@ -57,7 +57,7 @@
               content: |
                 #!/bin/sh
                 if [ "$1" = list ]; then
-                  printf 'boot-pool\tONLINE\ndatavault\tDEGRADED\n'
+                  printf 'boot-pool\tONLINE\t4%%\ndatavault\tDEGRADED\t-\n'
                   exit 0
                 fi
                 case "$2" in
@@ -111,7 +111,9 @@
         - name: Run the FreeBSD slow collectors
           ansible.builtin.include_role:
             name: "{{ item }}"
-            tasks_from: freebsd
+            tasks_from: "{{ 'main' if item == 'zpool_health' else 'freebsd' }}"
+          vars:
+            localirs_zpool_health: true
           loop: [reboot_required, zpool_health]
 
         - name: Assert the collectors produced the sweep contract
@@ -141,8 +143,8 @@
                 ["installed kernel 13.1-RELEASE-p9 differs from running kernel 13.1-RELEASE-p7"]
               - >-
                 localirs_check_zpool_health.data.pools == [
-                {"pool": "boot-pool", "health": "ONLINE", "scrub_errors": 0},
-                {"pool": "datavault", "health": "DEGRADED", "scrub_errors": 3}]
+                {"pool": "boot-pool", "health": "ONLINE", "scrub_errors": 0, "pct": 4},
+                {"pool": "datavault", "health": "DEGRADED", "scrub_errors": 3, "pct": none}]
             fail_msg: "{{ {'os_eol': localirs_check_os_eol, 'disk': localirs_check_disk_pressure, 'containers': localirs_check_container_state, 'services': localirs_check_systemd_failed, 'oom': localirs_check_oom_kill, 'reboot': localirs_check_reboot_required, 'zpool': localirs_check_zpool_health} | to_json }}"
         # homelab-wnu: before the TrueNAS sudo rule exists, sudo -n refuses
         # and the check must stay unavailable with a reason that says why.

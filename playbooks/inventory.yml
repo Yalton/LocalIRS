@@ -27,6 +27,9 @@
 # (localirs-k2t), the ticket that also made the installer stop keeping the
 # host's copy. devBox leaves the offline list above: the live inventory has
 # been auditing it at VMID 250 since that date.
+#
+# localirs_vmid is the guest's Proxmox number. LocalIRS itself does not use it;
+# the operations map reads it from here to match machines with guests.
 all:
   vars:
     ansible_user: ansible_admin
@@ -52,16 +55,6 @@ all:
           ansible_remote_tmp: /tmp/.ansible-yalt
           localirs_platform: freebsd
           localirs_zpool_health: true
-          # The vzdump target, so the nexus job excludes it by design
-          # (homelab-idf). Its own backup is the nightly encrypted config
-          # export on ancillabox (homelab-stacks truenas-config-backup, 1:15
-          # AM), which touches this marker on success (localirs-grj).
-          localirs_proxmox_backup: false
-          localirs_proxmox_backup_alternate:
-            reason: nightly encrypted TrueNAS config export
-            marker_host: ancillabox
-            marker_path: /var/backups/truenas-config/.last-success-truenas-config
-            max_age_seconds: 93600
         botbox:
           localirs_vmid: 209
         gameServers:
@@ -70,16 +63,6 @@ all:
           localirs_vmid: 212
         mlbox:
           localirs_vmid: 220
-          # Left out of vzdump on purpose: its 1.1 TB disk is mostly
-          # re-downloadable models. Its outputs and configs get a nightly
-          # files snapshot to the NAS instead (homelab-stacks mlbox-backup,
-          # 1:15 AM, homelab-uioa), which rewrites this marker on success.
-          localirs_proxmox_backup: false
-          localirs_proxmox_backup_alternate:
-            reason: nightly files snapshot of outputs and configs to the NAS
-            marker_host: mlbox
-            marker_path: /mnt/nas-backups/mlbox/.last-success
-            max_age_seconds: 93600
         seedBox:
           localirs_vmid: 225
         ansibleBox:
@@ -92,16 +75,13 @@ all:
           localirs_vmid: 275
         ci-box:
           localirs_vmid: 280
-        # Keeps the TrueNAS config export marker that truenas's alternate
-        # backup names, so that reference resolves only from CIT-305 on
-        # (homelab record localirs-bxh).
         ancillabox:
           localirs_vmid: 285
     standalone:
       hosts:
-        # Physical inference box (homelab-y28): no Proxmox VMID, so no
-        # localirs_vmid and no vzdump backup check. ansibleBox's known_hosts
-        # has the agentbox.lan key, not the short name.
+        # Physical inference box (homelab-y28), so no localirs_vmid.
+        # ansibleBox's known_hosts has the agentbox.lan key, not the short
+        # name.
         agentbox:
           ansible_host: agentbox.lan
         # The Raspberry Pi that runs the VPN and the rack watcher. LocalIRS

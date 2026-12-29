@@ -38,10 +38,6 @@
         - name: Run zpool_health check
           ansible.builtin.include_role:
             name: zpool_health
-
-        - name: Stat alternate backup markers kept on this host
-          ansible.builtin.include_role:
-            name: backup_marker
       rescue:
         - name: Report host-local slow checks unavailable after privileged collection failed
           become: false
@@ -89,7 +85,6 @@
         - name: Run zpool_health check (FreeBSD)
           ansible.builtin.include_role:
             name: zpool_health
-            tasks_from: "{{ 'freebsd' if (localirs_zpool_health | default(false) | bool) else 'main' }}"
       rescue:
         - name: Report FreeBSD slow checks unavailable after collection failed
           vars:
@@ -135,8 +130,6 @@
       - reboot_required
       - image_stale
       - image_cve
-      - proxmox_backup_stale
-      - proxmox_storage
       - zpool_health
     localirs_target_hosts: "{{ groups['all'] | difference(['localhost']) }}"
     localirs_os_eol_cache_usable_flag: "{{ localirs_os_eol_cache_usable | default(false) | bool }}"
@@ -194,10 +187,6 @@
       ansible.builtin.include_role:
         name: image_cve
 
-    - name: Run proxmox_slow controller enrichment on localhost
-      ansible.builtin.include_role:
-        name: proxmox_slow
-
     - name: Seed every targeted host as unreachable with no checks
       ansible.builtin.set_fact:
         localirs_hosts: "{{ (localirs_hosts | default({})) | combine({ item: {'reachable': false, 'checks': {}} }) }}"
@@ -248,30 +237,7 @@
             }
           }}
 
-    - name: Join proxmox controller unavailable evidence for reachable node hosts
-      ansible.builtin.set_fact:
-        localirs_proxmox_storage_by_host: "{{ localirs_proxmox_storage_by_host | combine({ item: localirs_proxmox_storage_with_controller_unavailable }, recursive=true) }}"
-      loop: "{{ localirs_target_hosts }}"
-      when: >-
-        (localirs_proxmox_controller_unavailable | default([]) | length) > 0
-        and (localirs_hosts[item].reachable | default(false) | bool)
-        and ((localirs_proxmox_storage_by_host[item] | default({})).status | default('')) == 'ok'
-        and (((localirs_proxmox_storage_by_host[item] | default({})).data | default({})).applicable | default(false) | bool)
-      vars:
-        localirs_proxmox_storage_host_result: "{{ localirs_proxmox_storage_by_host[item] }}"
-        localirs_proxmox_storage_host_data: "{{ localirs_proxmox_storage_host_result.data | default({}) }}"
-        localirs_proxmox_storage_with_controller_unavailable: >-
-          {{
-            localirs_proxmox_storage_host_result
-            | combine({
-                'data': localirs_proxmox_storage_host_data
-                | combine({
-                    'unavailable': (localirs_proxmox_storage_host_data.unavailable | default([])) + (localirs_proxmox_controller_unavailable | default([]))
-                  }, recursive=true)
-              }, recursive=true)
-          }}
-
-    - name: Assemble the eight slow checks for each reachable host
+    - name: Assemble the slow checks for each reachable host
       ansible.builtin.set_fact:
         localirs_hosts: "{{ localirs_hosts | combine({ item: {'checks': localirs_host_checks} }, recursive=true) }}"
       loop: "{{ localirs_target_hosts }}"
@@ -283,8 +249,6 @@
           reboot_required: "{{ hostvars[item].localirs_check_reboot_required | default({'status': 'unavailable', 'reason': 'reboot required result unavailable'}) }}"
           image_stale: "{{ localirs_image_stale_by_host[item] | default({'status': 'unavailable', 'reason': 'image stale result unavailable'}) }}"
           image_cve: "{{ localirs_image_cve_by_host[item] | default({'status': 'unavailable', 'reason': 'image CVE result unavailable'}) }}"
-          proxmox_backup_stale: "{{ localirs_proxmox_backup_by_host[item] | default({'status': 'ok', 'data': {'applicable': false}}) }}"
-          proxmox_storage: "{{ localirs_proxmox_storage_by_host[item] | default({'status': 'ok', 'data': {'applicable': false}}) }}"
           zpool_health: "{{ hostvars[item].localirs_check_zpool_health | default({'status': 'unavailable', 'reason': 'zpool health result unavailable'}) }}"
 
     - name: Build the payload

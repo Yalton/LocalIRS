@@ -512,10 +512,6 @@ run_wrapper_tests() {
     cat <<EOF > "$env_file"
 LOCALIRS_SLOW_EOL_CACHE=$wrapper_dir/eol-cache.json
 LOCALIRS_SLOW_EOL_PRODUCTS=$wrapper_dir/eol-products.yml
-LOCALIRS_SLOW_PROXMOX_API_URL=https://pve.example/api2/json
-LOCALIRS_SLOW_PROXMOX_TOKEN_ID=localirs@pam!readonly
-LOCALIRS_SLOW_PROXMOX_TOKEN_SECRET=deployment-secret
-LOCALIRS_SLOW_PROXMOX_CA_FILE=/etc/ssl/certs/ca-certificates.crt
 LOCALIRS_SLOW_REGISTRY_AUTH_FILE=/etc/localirs/containers-auth.json
 EOF
   chmod 600 "$env_file"

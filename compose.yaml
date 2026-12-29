@@ -9,6 +9,13 @@ services:
       - "127.0.0.1:55433:5432"
     volumes:
       - localirs-postgres-data:/var/lib/postgresql/data
+    # Over TCP on purpose: while the image sets up a new data directory, a
+    # temporary server answers on the socket only and then stops again.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "localirs", "-d", "localirs"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
 
 volumes:
   localirs-postgres-data:

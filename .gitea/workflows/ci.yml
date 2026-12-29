@@ -8,6 +8,7 @@ jobs:
   # One job on purpose: the runners share one host with limited capacity.
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Reached from the job container by service name ("postgres"), not
     # localhost, as in Beelze's workflow. Credentials are made up and exist
     # only for this run.
@@ -81,3 +82,19 @@ jobs:
       # that substitution ever stops applying.
       - name: deploy shell tests
         run: python3 .gitea/reap.py sh playbooks/tests/run-deploy-shell-tests.sh
+
+      # Every image, registry and scanner here is a fake tool on PATH.
+      - name: image check tests
+        run: python3 .gitea/reap.py sh playbooks/tests/run-image-controller-fake-tool-tests.sh
+
+      # It reads the playbooks with PyYAML, which the runner image lacks.
+      - name: static check of the slow collectors
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends python3-yaml
+          /usr/bin/python3 playbooks/tests/check-slow-collectors-static.py
+
+      # The architecture map must name every package and draw every import.
+      - name: architecture map
+        run: python3 tests/test_architecture.py

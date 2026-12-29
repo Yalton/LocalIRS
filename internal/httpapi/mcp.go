@@ -157,7 +157,7 @@ type mcpFindingsArguments struct {
 var mcpToolDefs = []mcpToolDef{
 	{
 		Name:        "list_findings",
-		Description: "List the fleet's findings: what LocalIRS's sweeps have observed, with severity, state, first and last seen times and JSON evidence. Filters are optional and combine: status takes one or more of new, ongoing, resolved, acked, suppressed (comma-separated for several), host and check match exactly, severity is critical, warning or info. Returns the same JSON as GET /api/v1/findings without a limit.",
+		Description: "List the fleet's findings: what LocalIRS's sweeps have observed, with severity, state, first and last seen times and JSON evidence. Filters are optional and combine: status takes one or more of new, ongoing, resolved, acked, suppressed (comma-separated for several), host and check match exactly, severity is critical, warning or info. Findings about container images (vulnerabilities and outdated images) are not in the list unless check names them: image_cve or image_stale. For those, image_report is shorter. Returns the same JSON as GET /api/v1/findings without a limit.",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/findings",
 		Schema: mcpInputSchema{
@@ -165,10 +165,17 @@ var mcpToolDefs = []mcpToolDef{
 			Properties: map[string]any{
 				"status":   map[string]any{"type": "string", "description": "Only findings in this state: new, ongoing, resolved, acked or suppressed. Comma-separate several (new,ongoing)."},
 				"host":     map[string]any{"type": "string", "description": "Only findings on this host, by name."},
-				"check":    map[string]any{"type": "string", "description": "Only findings from this check, such as disk_pressure or oom_kill."},
+				"check":    map[string]any{"type": "string", "description": "Only findings from this check, such as disk_pressure or oom_kill. The image checks, image_cve and image_stale, are only listed when named here."},
 				"severity": map[string]any{"type": "string", "description": "Only findings at this severity: critical, warning or info."},
 			},
 		},
+	},
+	{
+		Name:        "image_report",
+		Description: "Report on the container images the fleet runs, one entry per image, worst first: how many known critical and high vulnerabilities it has, whether the registry has a newer build, which hosts run it and since when. not_checked lists what could not be looked at. For the single vulnerabilities, call list_findings with check image_cve and a host. Same JSON as GET /api/v1/reports/images.",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/reports/images",
+		Schema:      mcpInputSchema{Type: "object"},
 	},
 	{
 		Name:        "list_containers",

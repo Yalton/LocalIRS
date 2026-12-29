@@ -144,3 +144,28 @@ func TestAServiceTakenOffTheListIsStillCovered(t *testing.T) {
 		t.Fatalf("findings = %v, covered = %v: an old finding would stay open for ever", found, covered)
 	}
 }
+
+func TestAContainerStoppedOnPurposeIsNoFindingUntilItRuns(t *testing.T) {
+	service := NewService(fixedRestarts{}).WithStopped(map[string][]string{"web1": {"old", "sick"}, "web2": {"broken"}})
+	batch, err := service.Evaluate(context.Background(), finding.Input{Sweep: "fast", Hosts: []finding.HostInput{
+		reachableHost(webHost, "web1", map[string]finding.CheckInput{
+			finding.CheckContainerState: check(finding.StatusOK, `[
+				{"name":"old","state":"exited","exit_code":143,"health":"unhealthy"},
+				{"name":"sick","state":"running","health":"unhealthy"},
+				{"name":"broken","state":"exited","exit_code":1}
+			]`, ""),
+		}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, o := range batch.Observations {
+		if o.Check == finding.CheckContainerState {
+			got = append(got, o.Subject)
+		}
+	}
+	if want := []string{"sick:health", "broken:exit"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("findings = %v, want %v", got, want)
+	}
+}

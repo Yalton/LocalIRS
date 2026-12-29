@@ -90,7 +90,7 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	}
 
 	hostsSvc := host.NewService(store, nil, nil)
-	rulesSvc := rules.NewService(store).WithServices(alertsCfg.On())
+	rulesSvc := rules.NewService(store).WithServices(alertsCfg.On()).WithStopped(alertsCfg.Stopped)
 	sweepsSvc := sweep.NewService(store, store, nil, nil, logger).WithEvaluator(rulesSvc)
 	runner := collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes}
 	scheduler, err := collect.NewScheduler(SweepSpecs(cfg, alertsCfg.UnitsByMachine()), runner, sweepsSvc, store, collect.Options{Logger: logger, Retention: cfg.SweepRetention})

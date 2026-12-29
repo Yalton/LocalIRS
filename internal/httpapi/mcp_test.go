@@ -177,7 +177,7 @@ func TestMCPListsTheFourReadOnlyTools(t *testing.T) {
 			t.Errorf("tool %s schema = %+v, want a strict object schema", tool.Name, tool.InputSchema)
 		}
 	}
-	want := []string{"list_findings", "list_containers", "list_suppressions", "health"}
+	want := []string{"list_findings", "image_report", "list_containers", "list_suppressions", "health"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("tools = %v, want exactly %v -- anything else is a write route wearing a read tool's name", names, want)
 	}
@@ -195,6 +195,7 @@ func TestMCPReturnsTheSameDataAsTheHTTPRoutes(t *testing.T) {
 
 	for _, tc := range []struct{ tool, path string }{
 		{"list_findings", "/api/v1/findings"},
+		{"image_report", "/api/v1/reports/images"},
 		{"list_containers", "/api/v1/containers"},
 		{"list_suppressions", "/api/v1/suppressions"},
 		{"health", "/healthz"},
@@ -264,12 +265,12 @@ func TestMCPRefusesMissingOrWrongToken(t *testing.T) {
 }
 
 // TestReaderTokenReachesMCPButNotWriteRoutes is the bead's boundary check:
-// the read-only token drives all four tools, and the write routes still turn
+// the read-only token drives every tool, and the write routes still turn
 // it away with 401 or 403 while touching no state.
 func TestReaderTokenReachesMCPButNotWriteRoutes(t *testing.T) {
 	h, repo := mcpTestSetup(t)
 
-	for _, tool := range []string{"list_findings", "list_containers", "list_suppressions", "health"} {
+	for _, tool := range []string{"list_findings", "image_report", "list_containers", "list_suppressions", "health"} {
 		if text := mcpToolText(t, callMCPTool(t, h, "reader-token", tool, "")); text == "" {
 			t.Fatalf("reader token got empty data from %s", tool)
 		}
@@ -352,9 +353,9 @@ func TestMCPCallValidatesArguments(t *testing.T) {
 		}
 	}
 
-	// No arguments at all is the normal shape for the three argument-free
+	// No arguments at all is the normal shape for the argument-free
 	// tools, and {} is the normal shape everywhere.
-	for _, tool := range []string{"list_containers", "list_suppressions", "health"} {
+	for _, tool := range []string{"image_report", "list_containers", "list_suppressions", "health"} {
 		callMCPTool(t, h, "operator-token", tool, "")
 	}
 	callMCPTool(t, h, "operator-token", "list_findings", `{}`)

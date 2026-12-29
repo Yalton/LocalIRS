@@ -1,0 +1,27 @@
+---
+# Runs the real systemctl of the machine this test runs on:
+#   ANSIBLE_ROLES_PATH=playbooks/roles ansible-playbook playbooks/tests/service_units_compat.yml
+- name: Verify service_units reports running, missing and stopped units
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    localirs_watched_units:
+      localhost: [sysinit.target, localirs-no-such-unit.service, rescue.target]
+  tasks:
+    - name: Run service_units
+      ansible.builtin.include_role:
+        name: service_units
+
+    - name: Assert each unit is reported under the name asked for
+      ansible.builtin.assert:
+        that:
+          - localirs_check_service_units.status == "ok"
+          - localirs_check_service_units.data | length == 3
+          - localirs_check_service_units.data[0].unit == "sysinit.target"
+          - localirs_check_service_units.data[0].load == "loaded"
+          - localirs_check_service_units.data[0].active == "active"
+          - localirs_check_service_units.data[0].sub == "active"
+          - localirs_check_service_units.data[1].unit == "localirs-no-such-unit.service"
+          - localirs_check_service_units.data[1].load == "not-found"
+          - localirs_check_service_units.data[2].active == "inactive"

@@ -29,7 +29,14 @@ const (
 	CheckProxmoxBackupStale = "proxmox_backup_stale"
 	CheckProxmoxStorage     = "proxmox_storage"
 	CheckZpoolHealth        = "zpool_health"
-	UnavailableSubject      = "__unavailable__"
+	// CheckServiceDown is an important service (internal/alerts) that is not
+	// running. Its subject is the service's name; an UnavailableSubject
+	// finding means the services on that host could not be looked at.
+	CheckServiceDown = "service_down"
+	// CheckServiceUnits is the collector block behind it: the state of the
+	// systemd units the alerts file names.
+	CheckServiceUnits  = "service_units"
+	UnavailableSubject = "__unavailable__"
 
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
@@ -268,3 +275,24 @@ type Repository interface {
 	CreateSuppression(context.Context, SuppressionInput, time.Time) (Suppression, error)
 	DeleteSuppression(context.Context, uuid.UUID) error
 }
+
+// Alert is a finding the phone has been told about and not yet told is over,
+// with the finding's present state.
+type Alert struct {
+	FindingID       string
+	HostName        string
+	HostEnabled     bool
+	Check           string
+	Subject         string
+	Severity        string
+	LifecycleStatus LifecycleStatus
+	Evidence        json.RawMessage
+	ResolvedAt      *time.Time
+	// Since is when the problem started, LastSentAt when a message about it
+	// last went out.
+	Since      time.Time
+	LastSentAt time.Time
+}
+
+// HostCheckKey joins a host name and a check into one map key.
+func HostCheckKey(hostName, check string) string { return hostName + "\x00" + check }

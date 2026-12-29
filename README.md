@@ -24,8 +24,9 @@ was missed while LocalIRS was down is not replayed -- nothing collected it --
 but on start a sweep that is overdue runs at once, so a restart does not wait
 a whole interval before the fleet is looked at again.
 
-LocalIRS sends one kind of notification itself: an optional ntfy phone alert
-for severe problems (see "ntfy alerts" under Configuration). Everything else
+LocalIRS sends phone messages itself, through ntfy: when an important service
+or a machine dies, for a few other severe problems, and when it is over (see
+"Phone alerts" below). Everything else
 is left to readers of the findings API -- or of `POST /mcp`, the stateless
 read-only MCP endpoint described below -- which exposes a stable
 `episode_started_at` for each finding, including a reopened one, and updates
@@ -133,6 +134,11 @@ same list with working defaults):
   the deploy; a host without the file runs with the feature off and logs that
   verdict at startup. A file that exists but does not parse stops startup. See
   "Maintenance windows" below.
+- `LOCALIRS_ALERTS_PATH` -- the alerts file, read once at startup. Defaults to
+  `playbooks/alerts.yml`, which ships with the deploy. Without the file no
+  service is watched by name, and the start log says so. A file that does not
+  parse, or that names a machine the inventory does not have, stops startup.
+  See "Phone alerts" below.
 - `LOCALIRS_SWEEP_STALE_FACTOR` -- how many of a sweep's own interval may
   pass before its absence is reported by `/healthz`. Defaults to `2`: one
   missed fast sweep (5 minutes) is tolerated as a transient network blip,
@@ -146,41 +152,89 @@ same list with working defaults):
   row. Any other value, such as `30` with no unit, stops LocalIRS at startup
   with an error that names the setting. See "Sweep history retention" below.
 
-### ntfy alerts
+### Phone alerts
 
-Off unless both `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` are set (one
-alone logs a warning at start and stays off).
+**To change which services alert, edit `playbooks/alerts.yml`.** It is a
+commented list: service name, machine, what to look for, on or off, and what
+to do first. Merge the change; the deploy carries it to the server and
+restarts LocalIRS. No code changes. A typing mistake, or a machine that is not
+in `inventory.yml`, fails the checks on the pull request.
+
+What sends a message:
+
+- **An important service is down.** One of its containers or systemd units is
+  missing, stopped, failing its own health check, or restarting over and over.
+  Containers that Sablier has put to sleep are fine.
+- **A machine does not answer.** This holds for every machine in
+  `inventory.yml`. The message names the important services on it, and those
+  services send nothing of their own meanwhile.
+- **LocalIRS cannot look.** Docker or systemd on a machine did not answer for
+  `blind_after` (an hour), so its services may be fine or down.
+- **Other critical findings** of the checks in `LOCALIRS_NTFY_CHECKS`, such as
+  a full disk.
+
+Each message says what is wrong, since when, on which machine and what to do
+first. A second message says when it is over, and one reminder a day follows
+while it is not (`remind_every`). Checks that report an event and not a state
+(`oom_kill`, `proxmox_backup_stale`) have neither.
+
+What does not send a message:
+
+- **A short restart.** A service or machine must be found down by two sweeps
+  in a row and for `wait` (5 minutes).
+- **A planned restart.** Declare it in `playbooks/maintenance.yml`, or create
+  a suppression for the host. Either one silences `host_unreachable` and every
+  service on that host. What is still down when it ends is then sent.
+- An acknowledged or suppressed finding, and a warning.
+
+More than 5 messages in one cycle go out as one summary.
+
+LocalIRS compares the open findings with what it has sent
+(`notifier_alerts`, migration 009) once per `LOCALIRS_NTFY_INTERVAL`. So a
+restart repeats nothing, and a message that could not be delivered is sent
+later if the problem is still there.
+
+**What LocalIRS cannot tell you.** It cannot report the loss of something it
+needs itself: the machine it runs on (ansibleBox), the Proxmox server under
+that machine, the home network, the ntfy server or the internet connection
+that carries the message. Something outside has to watch LocalIRS; see
+"Watching LocalIRS" below. It also sees the VPN only from inside: it checks
+that the WireGuard service and its network interface are up on `node00`, not
+that a phone can connect from outside, which also needs the router and the
+internet connection.
+
+Settings, all off unless both `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` are
+set (one alone logs a warning at start):
 
 - `LOCALIRS_NTFY_URL` -- the ntfy server, such as `https://ntfy.example.lan`.
 - `LOCALIRS_NTFY_TOPIC` -- the topic to publish to.
 - `LOCALIRS_NTFY_TOKEN` -- optional access token, sent as
   `Authorization: Bearer`. Never logged.
-- `LOCALIRS_NTFY_CHECKS` -- comma-separated checks that may alert. Default:
+- `LOCALIRS_NTFY_CHECKS` -- comma-separated checks whose critical findings
+  alert. Default:
   `host_unreachable,disk_pressure,oom_kill,zpool_health,proxmox_storage,proxmox_backup_stale`.
-- `LOCALIRS_NTFY_INTERVAL` -- how often to look for new alerts, a Go duration
-  of at least `1s`. Default `60s`.
-- `LOCALIRS_NTFY_COOLDOWN` -- the least time between two alerts for the same
-  host and check. Default `6h`; `0` sends every finding.
+  Important services do not depend on it.
+- `LOCALIRS_NTFY_INTERVAL` -- how often to look, a Go duration of at least
+  `1s`. Default `60s`.
+- `LOCALIRS_NTFY_COOLDOWN` -- the least time between two messages for the same
+  host and check, so that 50 killed processes in an hour are one message.
+  Default `6h`; `0` sends every finding. What it holds back is sent, as one
+  message, when it ends. It never applies to a service or a machine that is
+  down.
 
-Only `critical` findings of the listed checks alert, and only while their
-status is `new` or `ongoing`: warnings, acknowledged, suppressed and resolved
-findings never do, and there is no resolution notice. Each message goes out
-with priority `urgent` and names the host, check, subject and a short piece of
-the evidence. More than 5 new alerts in one cycle are sent as one summary.
+### Watching LocalIRS
 
-One host and check alerts at most once per cooldown. An OOM storm (the
-live database has 53 kills on one host in one hour) wakes the phone once, and
-a later kill on that host alerts again only after the cooldown. Findings held
-back by the cooldown are not sent later; read them from the findings API. The
-cooldown is kept in memory, so a restart can repeat one alert per host and
-check.
+`GET /healthz/watch` answers `200` with `"ok": true` while LocalIRS does its
+job. It answers `503` with `"ok": false` and the reasons under `problems` when
+a sweep is overdue, the database cannot be read, or the ntfy server has not
+answered for 10 minutes. It needs no token and shows nothing about the fleet.
+`/healthz` keeps answering `200` in those cases, because a supervisor would
+otherwise restart a service that a restart does not help.
 
-Each new, reopened or severity-change event is alerted once. The highest
-`finding_events` id delivered is kept in the `notifier_watermarks` table
-(migration 008), so a restart resends nothing. It moves only after ntfy
-answers 2xx; on any failure the alert is retried next cycle. On the first run
-the currently open eligible findings are sent too. A finding acknowledged or
-unsuppressed later is not re-alerted unless it gets a new event.
+`watch_address` in `alerts.yml` serves this one route on a second address, so a
+watcher on another machine can reach it while the findings stay on
+`LOCALIRS_HTTP_ADDR`. The watcher should run on another machine and send its
+message by another way than the ntfy server LocalIRS uses.
 
 A setting from an earlier build that this one does not read (the
 `LOCALIRS_PAIMON_*` group) is ignored, so an old environment file still
@@ -369,7 +423,7 @@ Merges to `master` deploy themselves. Jenkins `stack-deploy` (target
    `-i` when it exists. See the header of `playbooks/inventory.yml`.
 3. The installer restarts `localirs` and waits up to 60 s for `/healthz`. If
    that fails, it restores the previous binary and the previous
-   `inventory.yml`.
+   `inventory.yml`, `alerts.yml` and `maintenance.yml`.
 
 `deploy/localirs-install.sh` updates itself (homelab-0r92): when the
 checkout's copy differs from `/usr/local/sbin/localirs-install`, the installer
@@ -389,6 +443,12 @@ under another name) into `/opt/localirs/playbooks/inventory.local.yml`
 first. The committed inventory carries no addresses, so without that file
 the next deploy drops them, and those hosts start reporting
 `host_unreachable`.
+
+### Rolling back past migration 009
+
+A build from before migration 009 still runs on the migrated schema. It reads
+`notifier_watermarks`, which newer builds leave as it was, so it sends again
+every critical finding that started after the upgrade and is still open.
 
 ### Rolling back to a build that collected through Paimon
 
@@ -499,6 +559,10 @@ Every reachable, enabled host is evaluated for these checks:
 - `systemd_failed` -- one warning per failed unit.
 - `oom_kill` -- one finding per observed event: critical when the host ran out of memory, warning when a process hit its own cgroup (container or unit) memory limit. Events from a collector that does not report the scope are critical.
 
+- `service_down` -- a critical finding for each important service in
+  `alerts.yml` that is not running, and one warning per host naming the
+  services that could not be looked at.
+
 Unreachable hosts produce a critical `host_unreachable` finding. Missing,
 unavailable, or malformed check data produces a warning blind-spot finding
 and withholds coverage, so the next sweep cannot falsely resolve the old
@@ -581,9 +645,9 @@ suppressed disposition -- exactly like a manual suppression rule, with the
 window's note on its events -- and the ntfy notifier skips it. Outside a
 window the same finding pages critical as always, and a host still down when
 a window closes pages again on the next sweep through the normal
-suppression-expiry lifecycle. Windows suppress `host_unreachable` only;
-every other check keeps its normal severity, and the finding itself is
-always preserved for the audit.
+suppression-expiry lifecycle. A window also covers the important services on
+the host (`service_down`), since they stop with it. Every other check keeps
+its normal severity, and the finding itself is always preserved for the audit.
 
 Each window declares a host glob (the same `*`/`?` semantics as suppression
 rules), the wall-clock time it opens in an IANA timezone, and when it
@@ -596,8 +660,9 @@ restart.
 
 ## Playbooks and the fleet inventory
 
-`playbooks/fast_sweep.yml` and its four roles (`disk_pressure`,
-`container_state`, `systemd_failed`, `oom_kill`) exist and are committed. They
+`playbooks/fast_sweep.yml` has four roles that run on every host
+(`disk_pressure`, `container_state`, `systemd_failed`, `oom_kill`) and one
+(`service_units`) that runs where `alerts.yml` names a systemd unit. The four
 were first executed against the real fleet from `ansibleBox` on 2026-08-30;
 the syntax check and fast-sweep payload gate passed there. The first gate they
 need to pass after any playbook change, on `ansibleBox` or wherever they will

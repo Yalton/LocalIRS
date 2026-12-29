@@ -32,6 +32,10 @@ type Config struct {
 	// of paging. Empty or a path with no file behind it keeps the feature
 	// off; a file that exists but does not parse stops startup.
 	MaintenancePath string
+	// AlertsPath is the alerts file: the important services and the waits
+	// before a message goes to the phone. A path with no file behind it means
+	// no important services; a file that does not parse stops startup.
+	AlertsPath string
 	// FastSweep and SlowSweep are the two sweeps LocalIRS runs itself.
 	FastSweep SweepConfig
 	SlowSweep SweepConfig
@@ -82,6 +86,9 @@ const DefaultInventoryPath = "playbooks/inventory.yml"
 // beside the playbooks. A host without the file runs with the feature off
 // and says so at startup.
 const DefaultMaintenancePath = "playbooks/maintenance.yml"
+
+// DefaultAlertsPath is the alerts file the deploy ships beside the playbooks.
+const DefaultAlertsPath = "playbooks/alerts.yml"
 const DefaultSweepStaleFactor = 2
 
 // DefaultSweepRetention keeps 30 days of sweep history: about 8,640 fast
@@ -160,6 +167,11 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		maintenancePath = DefaultMaintenancePath
 	}
 
+	alertsPath := strings.TrimSpace(getenv("LOCALIRS_ALERTS_PATH"))
+	if alertsPath == "" {
+		alertsPath = DefaultAlertsPath
+	}
+
 	fastSweep, err := loadSweepConfig(getenv, "FAST", SweepConfig{
 		Command: DefaultFastSweepCommand, Interval: DefaultFastSweepInterval, Timeout: DefaultFastSweepTimeout,
 	})
@@ -208,6 +220,7 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		ReadToken:           readToken,
 		InventoryPath:       inventoryPath,
 		MaintenancePath:     maintenancePath,
+		AlertsPath:          alertsPath,
 		FastSweep:           fastSweep,
 		SlowSweep:           slowSweep,
 		SweepMaxOutputBytes: maxOutputBytes,

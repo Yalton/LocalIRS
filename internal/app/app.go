@@ -1,11 +1,14 @@
 package app
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"localirs/internal/alerts"
 	"localirs/internal/auth"
 	"localirs/internal/collect"
 	"localirs/internal/host"
@@ -26,12 +29,25 @@ type Services struct {
 	Scheduler *collect.Scheduler
 	// Notifier is nil unless the ntfy settings are configured.
 	Notifier *notify.Notifier
+	// Alerts is the alerts file as read at startup.
+	Alerts alerts.Config
 }
 
-// SweepSpecs is the schedule the configuration asks for.
-func SweepSpecs(cfg Config) []collect.Spec {
+// WatchedUnitsEnv tells the fast sweep's command which systemd units to look
+// at: a JSON object from machine to unit names.
+const WatchedUnitsEnv = "LOCALIRS_WATCHED_UNITS"
+
+// SweepSpecs is the schedule the configuration asks for. units are the
+// systemd units the fast sweep looks at, by machine.
+func SweepSpecs(cfg Config, units map[string][]string) []collect.Spec {
+	var fastEnv []string
+	if len(units) > 0 {
+		// A map of strings always encodes.
+		encoded, _ := json.Marshal(units)
+		fastEnv = []string{WatchedUnitsEnv + "=" + string(encoded)}
+	}
 	return []collect.Spec{
-		{Sweep: "fast", Command: cfg.FastSweep.Command, Interval: cfg.FastSweep.Interval, Timeout: cfg.FastSweep.Timeout},
+		{Sweep: "fast", Command: cfg.FastSweep.Command, Interval: cfg.FastSweep.Interval, Timeout: cfg.FastSweep.Timeout, Env: fastEnv},
 		{Sweep: "slow", Command: cfg.SlowSweep.Command, Interval: cfg.SlowSweep.Interval, Timeout: cfg.SlowSweep.Timeout},
 	}
 }
@@ -61,11 +77,23 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 		}
 	}
 
+	alertsCfg, found, err := alerts.LoadFile(cfg.AlertsPath)
+	if err != nil {
+		return nil, Services{}, err
+	}
+	if logger != nil {
+		if !found {
+			logger.Warn("no alerts file", "path", cfg.AlertsPath, "detail", "no service is watched by name")
+		} else {
+			logger.Info("alerts file read", "path", cfg.AlertsPath, "services_on", len(alertsCfg.On()), "services_off", len(alertsCfg.Services)-len(alertsCfg.On()), "wait", alertsCfg.Wait)
+		}
+	}
+
 	hostsSvc := host.NewService(store, nil, nil)
-	rulesSvc := rules.NewService(store)
+	rulesSvc := rules.NewService(store).WithServices(alertsCfg.On())
 	sweepsSvc := sweep.NewService(store, store, nil, nil, logger).WithEvaluator(rulesSvc)
 	runner := collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes}
-	scheduler, err := collect.NewScheduler(SweepSpecs(cfg), runner, sweepsSvc, store, collect.Options{Logger: logger, Retention: cfg.SweepRetention})
+	scheduler, err := collect.NewScheduler(SweepSpecs(cfg, alertsCfg.UnitsByMachine()), runner, sweepsSvc, store, collect.Options{Logger: logger, Retention: cfg.SweepRetention})
 	if err != nil {
 		return nil, Services{}, err
 	}
@@ -86,6 +114,17 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 		reader = &v
 	}
 
+	var notifier *notify.Notifier
+	var phoneLastOK func() time.Time
+	if cfg.Ntfy.Enabled() {
+		notifier = notify.New(notify.Config{
+			URL: cfg.Ntfy.URL, Topic: cfg.Ntfy.Topic, Token: cfg.Ntfy.Token,
+			Checks: cfg.Ntfy.Checks, Interval: cfg.Ntfy.Interval, Cooldown: cfg.Ntfy.Cooldown,
+			Alerts: alertsCfg,
+		}, storage.NotifierStore{P: store, Name: "ntfy"}, nil, logger)
+		phoneLastOK = notifier.LastOK
+	}
+
 	handler := httpapi.NewHandler(httpapi.Dependencies{
 		Auth:           validator,
 		ReaderAuth:     reader,
@@ -95,15 +134,9 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 		Runs:           store,
 		SweepIntervals: cfg.SweepIntervals(),
 		StaleFactor:    cfg.SweepStaleFactor,
+		PhoneLastOK:    phoneLastOK,
 		Logger:         logger,
 	})
 
-	var notifier *notify.Notifier
-	if cfg.Ntfy.Enabled() {
-		notifier = notify.New(notify.Config{
-			URL: cfg.Ntfy.URL, Topic: cfg.Ntfy.Topic, Token: cfg.Ntfy.Token,
-			Checks: cfg.Ntfy.Checks, Interval: cfg.Ntfy.Interval, Cooldown: cfg.Ntfy.Cooldown,
-		}, store, storage.NotifierWatermarkStore{P: store, Name: "ntfy"}, nil, logger)
-	}
-	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Scheduler: scheduler, Notifier: notifier}, nil
+	return handler, Services{Hosts: hostsSvc, Sweeps: sweepsSvc, Scheduler: scheduler, Notifier: notifier, Alerts: alertsCfg}, nil
 }

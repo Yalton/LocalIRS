@@ -51,6 +51,14 @@
         - name: Run OOM kill check
           ansible.builtin.include_role:
             name: oom_kill
+
+        # Only on a host the alerts file names a unit for. If the block fails
+        # before this, the check is missing from the document and LocalIRS
+        # reports those services as not looked at.
+        - name: Run watched unit check
+          ansible.builtin.include_role:
+            name: service_units
+          when: (localirs_watched_units | default({})).get(inventory_hostname, []) | length > 0
       rescue:
         # A become failure occurs before the role task can produce its
         # registered result, so failed_when cannot turn it into an
@@ -127,13 +135,15 @@
   gather_facts: false
   connection: local
   vars:
-    # The four check names this sweep collects. Listed once here so the
+    # The check names this sweep collects; service_units only comes from hosts
+    # with a watched unit. Listed once here so the
     # assembly loop below and any future check both read from one place.
     localirs_check_names:
       - disk_pressure
       - container_state
       - systemd_failed
       - oom_kill
+      - service_units
     # groups['all'], not ansible_play_hosts_all: ansible_play_hosts_all is
     # scoped to the CURRENT play, and this play's `hosts:` is just
     # `localhost` -- so in this play that magic variable would only ever

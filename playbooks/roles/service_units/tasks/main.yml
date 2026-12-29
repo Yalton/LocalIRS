@@ -1,0 +1,41 @@
+---
+# The state of the systemd units the alerts file names for this host. LocalIRS
+# reads the file and hands the list over (localirs_watched_units, a map from
+# host to unit names), so a unit that merely stopped is seen too;
+# systemd_failed lists only units that failed.
+#
+# `systemctl show` answers for a unit that does not exist as well
+# (LoadState=not-found) and prints one block per unit, blocks separated by an
+# empty line, in the order asked.
+- name: Read the watched units
+  ansible.builtin.command:
+    argv: "{{ ['systemctl', 'show', '--no-pager', '--property=Id,LoadState,ActiveState,SubState', '--'] + localirs_watched_units[inventory_hostname] }}"
+  register: localirs_unit_states
+  changed_when: false
+  failed_when: false
+
+- name: Report service_units as unavailable
+  ansible.builtin.set_fact:
+    localirs_check_service_units:
+      status: unavailable
+      reason: "{{ (localirs_unit_states.stderr | default('') | trim) or 'systemctl show failed' }}"
+  when: (localirs_unit_states.rc | default(1)) != 0
+
+# The name asked for is reported, not Id: for an alias Id is the real unit's
+# name, and LocalIRS looks for the name the alerts file spells.
+- name: Report service_units
+  ansible.builtin.set_fact:
+    localirs_check_service_units:
+      status: ok
+      data: >-
+        {%- set result = [] -%}
+        {%- for block in (localirs_unit_states.stdout | trim).split('\n\n') -%}
+        {%- set _ = result.append({
+              'unit': localirs_watched_units[inventory_hostname][loop.index0],
+              'load': block | regex_search('(?m)^LoadState=(.*)$', '\\1') | default([''], true) | first,
+              'active': block | regex_search('(?m)^ActiveState=(.*)$', '\\1') | default([''], true) | first,
+              'sub': block | regex_search('(?m)^SubState=(.*)$', '\\1') | default([''], true) | first
+            }) -%}
+        {%- endfor -%}
+        {{ result }}
+  when: (localirs_unit_states.rc | default(1)) == 0

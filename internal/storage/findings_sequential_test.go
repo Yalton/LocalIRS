@@ -188,13 +188,13 @@ func (p *Postgres) applyObservationSequential(ctx context.Context, tx pgx.Tx, re
 		newDisposition = finding.DispositionSuppressed
 		newSuppressUntil = matched.ExpiresAt
 	}
-	if newLifecycle == finding.LifecycleNew && oldLifecycle == finding.LifecycleResolved {
+	if matched == nil && newLifecycle == finding.LifecycleNew && oldLifecycle == finding.LifecycleResolved {
 		newDisposition = finding.DispositionActive
 		newSuppressUntil = nil
 	}
 
 	flapping := false
-	if eventType == "reopened" {
+	if eventType == "reopened" && !neverFlapping(observation.Check) {
 		var resolutions int
 		if err := tx.QueryRow(ctx, `
 			SELECT count(*) FROM finding_events

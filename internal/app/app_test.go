@@ -137,7 +137,7 @@ func TestAScheduledSweepStoresFindingsWithNoPaimonConfigured(t *testing.T) {
 		store.hosts[name] = host.Host{ID: uuid.New(), Name: name, Kind: "guest", Enabled: true}
 	}
 	sweeps := sweep.NewService(store, store, nil, nil, nil).WithEvaluator(rules.NewService(store))
-	scheduler, err := collect.NewScheduler(SweepSpecs(cfg), collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes}, sweeps, store, collect.Options{})
+	scheduler, err := collect.NewScheduler(SweepSpecs(cfg, nil), collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes}, sweeps, store, collect.Options{})
 	if err != nil {
 		t.Fatalf("new scheduler: %v", err)
 	}

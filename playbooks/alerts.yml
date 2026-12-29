@@ -1,0 +1,108 @@
+# Which services send a message to the phone when they die.
+#
+# This is the list to edit. Change it here and merge: the deploy copies it to
+# the server and restarts LocalIRS. No code change is needed. A typing mistake
+# fails the pull request's checks instead of going live.
+#
+# Each service has:
+#   name:        what the message calls it.
+#   machine:     the machine it runs on, spelled as in inventory.yml.
+#   look_for:    what must be running there. One or more of
+#                  container NAME     a Docker container
+#                  unit NAME.service  a systemd unit
+#                The service counts as down when any of them is missing,
+#                stopped, failing its own health check, or restarting over
+#                and over.
+#   alert:       on or off.
+#   first_step:  what the message tells you to do first.
+#   wait:        optional; how long it must be down before a message is sent.
+#                Use it for a service that needs a long time to start.
+#
+# A machine that stops answering has its own message, for every machine in
+# inventory.yml, so it needs no entry here.
+
+# Times in the messages use this zone.
+timezone: America/Chicago
+
+# How long something must stay down before a message is sent. LocalIRS looks
+# every five minutes, so 5m means it was down two looks in a row. A deploy
+# that restarts a container for a minute sends nothing.
+wait: 5m
+
+# How long LocalIRS may be unable to look at a service below before it says so.
+blind_after: 1h
+
+# How often the message repeats while the problem stays.
+remind_every: 24h
+
+# Where a watcher on another machine can ask whether LocalIRS itself still
+# works: GET /healthz/watch. That route shows only times and yes or no, and
+# nothing else is served on this address.
+watch_address: 0.0.0.0:8091
+
+services:
+  - name: VPN
+    machine: node00
+    look_for:
+      - unit wg-quick@wg0.service
+      # The network interface itself, which can disappear on its own.
+      - unit sys-subsystem-net-devices-wg0.device
+    alert: on
+    first_step: On node00, run "sudo systemctl restart wg-quick@wg0". This needs the home network, because the VPN itself is down.
+
+  - name: Forgejo (your repos)
+    machine: webBox
+    look_for:
+      - container forgejo
+      - container forgejo-db
+    alert: on
+    first_step: Open Portainer, find the container on webBox and read the end of its log. Then start it.
+
+  # Off here because the rack watcher on node00 already sends "Vapula has
+  # stopped". Switch it on to hear it from both.
+  - name: Vapula
+    machine: devBox
+    look_for:
+      - unit vapula.service
+    alert: off
+    first_step: On devBox, run "sudo systemctl restart vapula".
+
+  - name: Paperclip
+    machine: ancillabox
+    look_for:
+      - container paperclip
+    alert: on
+    first_step: Open Portainer, find the container on ancillabox and read the end of its log. Then start it.
+
+  - name: Stolas
+    machine: ancillabox
+    look_for:
+      - container stolas-stolas-1
+    alert: on
+    first_step: Open Portainer, find the container on ancillabox and read the end of its log. Then start it.
+
+  - name: Waygate
+    machine: ancillabox
+    look_for:
+      - container waygate-waygate-1
+    alert: on
+    first_step: Open Portainer, find the container on ancillabox and read the end of its log. Then start it.
+
+  - name: Jellyfin (films and series)
+    machine: mediabox
+    look_for:
+      - container jellyfin
+    alert: on
+    first_step: Open Portainer, find the container on mediabox and read the end of its log. Then start it.
+
+  - name: Media requests and downloads
+    machine: seedBox
+    look_for:
+      - container vpn
+      - container qbittorrent
+      - container prowlarr
+      - container sonarr
+      - container radarr
+      - container ombi
+    alert: on
+    first_step: Open Portainer and look at seedBox. If the vpn container is down, start it first, because the downloads go through it.

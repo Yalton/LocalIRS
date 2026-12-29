@@ -15,10 +15,30 @@
 # installer never overwrites or removes the host's copy, and run-sweep.sh
 # merges it into every sweep when present. That file is where host-only
 # overrides live now that inventory.yml deploys on every merge.
+#
+# The installer updates itself (homelab-0r92): when the checkout's
+# deploy/localirs-install.sh differs from this file, it is syntax-checked,
+# installed over this file and run instead, before anything else happens. A
+# change to the installer then reaches the host with the deploy that carries
+# it, instead of waiting for someone to reinstall it by hand.
 set -eu
 SRC=/opt/deploy/LocalIRS
 DEST=/opt/localirs
+SELF=/usr/local/sbin/localirs-install
 HEALTH=http://127.0.0.1:8090/healthz
+
+NEW_SELF="$SRC/deploy/localirs-install.sh"
+if [ -f "$NEW_SELF" ] && ! cmp -s "$NEW_SELF" "$SELF"; then
+    sh -n "$NEW_SELF" || {
+        echo "localirs-install: $NEW_SELF has a syntax error; not installed, nothing deployed" >&2
+        exit 1
+    }
+    echo "localirs-install: updating $SELF from the checkout:" >&2
+    diff -u "$SELF" "$NEW_SELF" >&2 || true
+    install -m 755 -o root -g root "$NEW_SELF" "$SELF.new"
+    mv -f "$SELF.new" "$SELF"
+    exec /bin/sh "$SELF"
+fi
 
 [ -x "$SRC/build/localirs" ] || { echo "localirs-install: $SRC/build/localirs missing" >&2; exit 1; }
 [ -d "$SRC/playbooks" ] || { echo "localirs-install: $SRC/playbooks missing" >&2; exit 1; }

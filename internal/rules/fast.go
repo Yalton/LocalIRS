@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"localirs/internal/alerts"
 	"localirs/internal/finding"
 )
 
@@ -38,11 +39,18 @@ type StateRepository interface {
 }
 
 type Service struct {
-	state StateRepository
+	state    StateRepository
+	services []alerts.Service
 }
 
 func NewService(state StateRepository) *Service {
 	return &Service{state: state}
+}
+
+// WithServices sets the important services the fast sweep must find running.
+func (s *Service) WithServices(services []alerts.Service) *Service {
+	s.services = services
+	return s
 }
 
 func (s *Service) Evaluate(ctx context.Context, input finding.Input) (finding.Batch, error) {
@@ -68,7 +76,7 @@ func (s *Service) Evaluate(ctx context.Context, input finding.Input) (finding.Ba
 		if err != nil {
 			return finding.Batch{}, fmt.Errorf("load container restart state: %w", err)
 		}
-		return EvaluateWithPrevious(input, RestartCounts(previous)), nil
+		return evaluateServices(EvaluateWithPrevious(input, RestartCounts(previous)), input, s.services, RestartCounts(previous)), nil
 	case "slow":
 		return EvaluateSlow(input), nil
 	default:

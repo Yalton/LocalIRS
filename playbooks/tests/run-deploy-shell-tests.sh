@@ -498,6 +498,32 @@ run_overlay_tests() {
         "an unreadable overlay was not explained"
 }
 
+# A mistake in the alerts file or the maintenance windows stops LocalIRS from
+# starting, so both must come back with the previous binary.
+run_installer_rolls_back_startup_files() {
+    dir="$(sandbox startup-files)"
+    : > "$dir/commands.log"
+    for name in alerts.yml maintenance.yml; do
+        printf 'old\n' > "$dir/opt/playbooks/$name"
+        printf 'broken\n' > "$dir/src/playbooks/$name"
+    done
+    if run_installer "$dir" LOCALIRS_TEST_HEALTHY=0; then
+        fail "an unhealthy deploy reported success"
+    fi
+    for name in alerts.yml maintenance.yml; do
+        [ "$(cat "$dir/opt/playbooks/$name")" = old ] || fail "a failed deploy left the new $name in place"
+    done
+}
+
+run_watched_units_tests() {
+    dir="$(run_overlay_case units-set "$run_sweep" LOCALIRS_WATCHED_UNITS='{"pi":["wg-quick@wg0.service"]}')"
+    [ "$(cat "$dir/wrapper-status")" -eq 0 ] || fail "watched-units case failed: $(cat "$dir/stderr.txt")"
+    grep -qxF -- '{"localirs_watched_units": {"pi":["wg-quick@wg0.service"]}}' "$dir/ansible-args.txt" ||
+        fail "the watched units were not passed to ansible"
+    dir="$(run_overlay_case units-unset "$run_sweep")"
+    assert_not_contains "$dir/ansible-args.txt" watched_units "a run with no watched units passed some"
+}
+
 run_installer_healthy_deploy
 run_installer_identical_deploy
 run_installer_fresh_host_deploy
@@ -506,6 +532,8 @@ run_installer_refuses_committed_local_inventory
 run_installer_updates_itself
 run_installer_refuses_broken_update
 run_overlay_tests
+run_installer_rolls_back_startup_files
+run_watched_units_tests
 
 sh -n "$installer"
 sh -n "$run_sweep"

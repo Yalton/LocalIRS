@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -134,10 +136,35 @@ func TestLoadConfigReadsTheSweepSettings(t *testing.T) {
 	if cfg.FastSweep != wantFast || cfg.SlowSweep != wantSlow || cfg.SweepMaxOutputBytes != 1048576 {
 		t.Fatalf("cfg = %#v", cfg)
 	}
-	specs := SweepSpecs(cfg)
+	specs := SweepSpecs(cfg, nil)
 	if len(specs) != 2 || specs[0].Sweep != "fast" || specs[0].Command != wantFast.Command || specs[0].Interval != wantFast.Interval || specs[0].Timeout != wantFast.Timeout ||
 		specs[1].Sweep != "slow" || specs[1].Command != wantSlow.Command || specs[1].Interval != wantSlow.Interval || specs[1].Timeout != wantSlow.Timeout {
 		t.Fatalf("SweepSpecs = %#v", specs)
+	}
+	if len(specs[0].Env) != 0 {
+		t.Fatalf("no units are watched, yet the sweep gets %q", specs[0].Env)
+	}
+	specs = SweepSpecs(cfg, map[string][]string{"node00": {"wg-quick@wg0.service"}})
+	if want := `LOCALIRS_WATCHED_UNITS={"node00":["wg-quick@wg0.service"]}`; len(specs[0].Env) != 1 || specs[0].Env[0] != want || len(specs[1].Env) != 0 {
+		t.Fatalf("sweep settings = %q and %q, want %q for the fast sweep only", specs[0].Env, specs[1].Env, want)
+	}
+}
+
+func TestAlertsPath(t *testing.T) {
+	pairs := minimalEnv()
+	cfg, err := LoadConfigFrom(env(pairs))
+	if err != nil || cfg.AlertsPath != DefaultAlertsPath {
+		t.Fatalf("default path = %q, %v", cfg.AlertsPath, err)
+	}
+	pairs["LOCALIRS_ALERTS_PATH"] = filepath.Join(t.TempDir(), "alerts.yml")
+	if err := os.WriteFile(pairs["LOCALIRS_ALERTS_PATH"], []byte("servces: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = LoadConfigFrom(env(pairs)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NewHandlerAndServices(cfg, nil, nil); err == nil || !strings.Contains(err.Error(), "servces") {
+		t.Fatalf("a typing mistake in the alerts file must stop the start and be named, got %v", err)
 	}
 }
 

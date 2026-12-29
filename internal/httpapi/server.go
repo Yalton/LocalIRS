@@ -29,9 +29,12 @@ type Dependencies struct {
 	StaleFactor    int
 	// Runs reads how each sweep's last command run ended, for /healthz. Nil
 	// leaves that out of the reply.
-	Runs   RunReader
-	Now    func() time.Time
-	Logger *slog.Logger
+	Runs RunReader
+	// PhoneLastOK is when phone alerts last worked, for /healthz/watch. Nil
+	// means they are not configured.
+	PhoneLastOK func() time.Time
+	Now         func() time.Time
+	Logger      *slog.Logger
 }
 
 // RunReader is the part of storage /healthz uses to show a sweep's last run.
@@ -56,6 +59,7 @@ func NewHandler(deps Dependencies) http.Handler {
 
 	h := &handler{deps: deps, logger: logger, mux: http.NewServeMux()}
 	h.mux.HandleFunc("GET /healthz", h.handleHealthz)
+	h.mux.HandleFunc("GET "+WatchPath, h.handleWatch)
 	h.registerFindingRoutes()
 	h.mux.HandleFunc("GET /api/v1/containers", h.handleContainersList)
 	// The MCP endpoint is the read-only skin on the routes above; see mcp.go.
@@ -100,9 +104,30 @@ type healthResponse struct {
 // it useless exactly when it is needed. It exposes no fleet data -- only
 // whether sweeps are arriving.
 func (h *handler) handleHealthz(w http.ResponseWriter, r *http.Request) {
-	now := h.deps.Now().UTC()
-	response := healthResponse{Status: "ok", Sweeps: make([]sweepHealth, 0, len(h.deps.SweepIntervals))}
+	response := healthResponse{Status: "ok"}
+	var err error
+	if response.Sweeps, err = h.sweepHealth(r.Context()); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	for _, item := range response.Sweeps {
+		if item.Stale {
+			response.Status = "degraded"
+		}
+	}
 
+	// 200 even when degraded: the body carries the verdict, and a non-200
+	// would make a supervisor restart a service whose only problem is that
+	// its sweep command is failing.
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+// sweepHealth reads how fresh each configured sweep is.
+func (h *handler) sweepHealth(ctx context.Context) ([]sweepHealth, error) {
+	now := h.deps.Now().UTC()
+	items := make([]sweepHealth, 0, len(h.deps.SweepIntervals))
 	names := make([]string, 0, len(h.deps.SweepIntervals))
 	for name := range h.deps.SweepIntervals {
 		names = append(names, name)
@@ -111,11 +136,10 @@ func (h *handler) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 	for _, name := range names {
 		item := sweepHealth{Sweep: name}
-		receivedAt, ever, err := h.deps.Sweeps.LastReceivedAt(r.Context(), name)
+		receivedAt, ever, err := h.deps.Sweeps.LastReceivedAt(ctx, name)
 		if err != nil {
 			h.logger.Error("health check failed", "error_class", "persistence", "sweep", name, "error", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 		if ever {
 			stamp := receivedAt
@@ -128,19 +152,10 @@ func (h *handler) handleHealthz(w http.ResponseWriter, r *http.Request) {
 			// this service exists to prevent.
 			item.Stale = true
 		}
-		item.LastRun = h.lastRun(r.Context(), name)
-		if item.Stale {
-			response.Status = "degraded"
-		}
-		response.Sweeps = append(response.Sweeps, item)
+		item.LastRun = h.lastRun(ctx, name)
+		items = append(items, item)
 	}
-
-	// 200 even when degraded: the body carries the verdict, and a non-200
-	// would make a supervisor restart a service whose only problem is that
-	// its sweep command is failing.
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(response)
+	return items, nil
 }
 
 // lastRun reads the sweep's last command run. A read failure is logged and

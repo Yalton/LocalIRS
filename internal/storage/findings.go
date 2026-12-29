@@ -450,7 +450,7 @@ func applyObservations(ctx context.Context, tx pgx.Tx, runID uuid.UUID, observat
 			newDisposition = finding.DispositionSuppressed
 			newSuppressUntil = matched.ExpiresAt
 		}
-		if newLifecycle == finding.LifecycleNew && oldLifecycle == finding.LifecycleResolved {
+		if matched == nil && newLifecycle == finding.LifecycleNew && oldLifecycle == finding.LifecycleResolved {
 			newDisposition = finding.DispositionActive
 			newSuppressUntil = nil
 		}
@@ -459,7 +459,7 @@ func applyObservations(ctx context.Context, tx pgx.Tx, runID uuid.UUID, observat
 		// The first resolution precedes the first reopen. Three prior
 		// resolutions therefore means this is the third reopen; the fourth
 		// reopen is the flapping threshold.
-		if eventType == "reopened" && resolutions[findingID] >= 4 {
+		if eventType == "reopened" && resolutions[findingID] >= 4 && !neverFlapping(observation.Check) {
 			flappingUntil := eventAt.Add(24 * time.Hour)
 			newDisposition = finding.DispositionSuppressed
 			newSuppressUntil = &flappingUntil
@@ -591,11 +591,27 @@ func resolveCovered(ctx context.Context, tx pgx.Tx, coverage []finding.Coverage,
 func matchingSuppression(items []finding.Suppression, hostName, checkName, subject string) *finding.Suppression {
 	for i := range items {
 		item := &items[i]
-		if globMatch(item.HostPattern, hostName) && globMatch(item.CheckPattern, checkName) && globMatch(item.SubjectPattern, subject) {
+		if !globMatch(item.HostPattern, hostName) {
+			continue
+		}
+		if globMatch(item.CheckPattern, checkName) && globMatch(item.SubjectPattern, subject) {
+			return item
+		}
+		// A host that is expected to be away takes its services with it: a
+		// planned restart is declared once, for the host.
+		if checkName == finding.CheckServiceDown &&
+			globMatch(item.CheckPattern, finding.CheckHostUnreachable) && globMatch(item.SubjectPattern, hostName) {
 			return item
 		}
 	}
 	return nil
+}
+
+// neverFlapping names the checks that repeated reopening must not silence for
+// a day: a service or host that keeps dying is exactly what the owner wants
+// to hear about, and the notifier already limits how often it speaks.
+func neverFlapping(checkName string) bool {
+	return checkName == finding.CheckServiceDown || checkName == finding.CheckHostUnreachable
 }
 
 // globMatch intentionally treats '*' as matching '/' too. Finding subjects

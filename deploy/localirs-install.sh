@@ -7,8 +7,8 @@
 #
 # Copies build/localirs and playbooks/ into /opt/localirs -- inventory.yml
 # included, so a merge to master is what changes the audited fleet -- restarts
-# localirs, waits for /healthz, and puts the previous binary and inventory back
-# if the new one is not healthy within 60 s.
+# localirs, waits for /healthz, and puts the previous binary, inventory, alerts
+# file and maintenance windows back if the new one is not healthy within 60 s.
 #
 # playbooks/inventory.local.yml is host-owned: it never comes from the checkout
 # (a checkout that carries one is refused before anything is touched), the
@@ -73,8 +73,16 @@ if [ -f "$DEST/playbooks/inventory.yml" ]; then
     echo "localirs-install: replacing the host's playbooks/inventory.yml with the deployed one; local-only changes are being dropped (anything permanent belongs in playbooks/inventory.local.yml):" >&2
     diff -u "$DEST/playbooks/inventory.yml" "$SRC/playbooks/inventory.yml" >&2 || true
   fi
-  cp -p "$DEST/playbooks/inventory.yml" "$DEST/playbooks/inventory.yml.prev"
 fi
+# The files LocalIRS reads at startup. A mistake in any of them stops it from
+# starting, so all of them roll back with the binary.
+STARTUP_FILES="inventory.yml alerts.yml maintenance.yml"
+for name in $STARTUP_FILES; do
+  rm -f "$DEST/playbooks/$name.prev"
+  if [ -f "$DEST/playbooks/$name" ]; then
+    cp -p "$DEST/playbooks/$name" "$DEST/playbooks/$name.prev"
+  fi
+done
 tar -C "$SRC/playbooks" --exclude=./inventory.local.yml -cf - . | tar -C "$DEST/playbooks" --no-same-owner -xf -
 
 systemctl restart localirs
@@ -84,9 +92,11 @@ if healthy; then
 fi
 echo "localirs-install: not healthy within 60 s, rolling back" >&2
 mv -f "$DEST/localirs.prev" "$DEST/localirs"
-if [ -f "$DEST/playbooks/inventory.yml.prev" ]; then
-  mv -f "$DEST/playbooks/inventory.yml.prev" "$DEST/playbooks/inventory.yml"
-fi
+for name in $STARTUP_FILES; do
+  if [ -f "$DEST/playbooks/$name.prev" ]; then
+    mv -f "$DEST/playbooks/$name.prev" "$DEST/playbooks/$name"
+  fi
+done
 systemctl restart localirs
 healthy && echo "localirs-install: previous binary restored and healthy" >&2
 exit 1

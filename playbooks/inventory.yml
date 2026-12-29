@@ -18,7 +18,7 @@
 # godmachine, and nexus are Proxmox hosts outside the SSH sweep scope. All of
 # them are intentionally absent from this production inventory. truenas is
 # TrueNAS CORE (FreeBSD) and runs the unprivileged FreeBSD collectors.
-# agentbox is a physical host (not a Proxmox guest), so it sits under
+# agentbox and node00 are physical hosts (not Proxmox guests), so they sit under
 # standalone.
 #
 # devBox, seedBox, ci-box, and ancillabox went straight into the live inventory
@@ -104,3 +104,11 @@ all:
         # has the agentbox.lan key, not the short name.
         agentbox:
           ansible_host: agentbox.lan
+        # The Raspberry Pi that runs the VPN and the rack watcher. LocalIRS
+        # watches the Pi, and the Pi watches LocalIRS (/healthz/watch), so
+        # either one's death is noticed. ansibleBox's known_hosts has the
+        # .local name. Ansible stages its files in memory to spare the SD
+        # card.
+        node00:
+          ansible_host: node00.local
+          ansible_remote_tmp: /dev/shm/.ansible-localirs

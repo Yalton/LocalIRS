@@ -19,6 +19,7 @@ import (
 
 	"localirs/internal/app"
 	"localirs/internal/collect"
+	"localirs/internal/httpapi"
 	"localirs/internal/inventory"
 	"localirs/internal/storage"
 )
@@ -73,6 +74,16 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("parse inventory %s: %w", cfg.InventoryPath, err)
 	}
 
+	machines := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		machines = append(machines, entry.Name)
+	}
+	// A service on a machine LocalIRS never looks at would be silently
+	// unwatched, so it stops the start (and the installer rolls back).
+	if err := services.Alerts.CheckMachines(machines); err != nil {
+		return fmt.Errorf("alerts file %s: %w", cfg.AlertsPath, err)
+	}
+
 	// Inventory drift is an event an operator should see once, at the moment
 	// it takes effect, not something they have to discover by diffing the
 	// hosts table later.
@@ -115,11 +126,31 @@ func run(logger *slog.Logger) error {
 		serveErrors <- nil
 	}()
 
+	// The watch route is also served on its own address, alone, so a watcher
+	// on another machine can reach it while the findings stay on this one. A
+	// port that cannot be opened is logged and does not stop the service: the
+	// watcher then reports LocalIRS as unreachable, which is what it is.
+	if services.Alerts.WatchAddress != "" {
+		watchMux := http.NewServeMux()
+		watchMux.Handle("GET "+httpapi.WatchPath, handler)
+		watchServer := &http.Server{
+			Addr: services.Alerts.WatchAddress, Handler: watchMux,
+			ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout, WriteTimeout: writeTimeout,
+		}
+		defer watchServer.Close()
+		go func() {
+			logger.Info("watch route listening", "addr", services.Alerts.WatchAddress, "path", httpapi.WatchPath)
+			if err := watchServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("watch route is not served", "addr", services.Alerts.WatchAddress, "error", err)
+			}
+		}()
+	}
+
 	// The sweeps run beside the listener, not before it: a slow sweep takes
 	// up to half an hour, and the findings already stored are readable the
 	// whole time. A sweep that fails is recorded and retried at its next
 	// interval; it never stops the service.
-	for _, spec := range app.SweepSpecs(cfg) {
+	for _, spec := range app.SweepSpecs(cfg, services.Alerts.UnitsByMachine()) {
 		logger.Info("sweep configured", "sweep", spec.Sweep, "interval", spec.Interval, "timeout", spec.Timeout)
 	}
 	if cfg.SweepRetention > 0 {

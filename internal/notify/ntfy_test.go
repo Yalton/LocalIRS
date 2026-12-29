@@ -4,42 +4,96 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"localirs/internal/alerts"
 	"localirs/internal/finding"
 )
 
-type fakeSource struct{ items []finding.Finding }
-
-func (s *fakeSource) ListAlertCandidates(_ context.Context, _ []string, _ int64, _ time.Time) ([]finding.Finding, error) {
-	return s.items, nil
-}
-
+// memStore keeps findings and sent alerts the way the database does.
 type memStore struct {
-	mu  sync.Mutex
-	id  int64
-	err error
+	findings map[string]finding.Finding
+	disabled map[string]bool
+	alerts   map[string]memAlert
+	saveErr  error
 }
 
-func (m *memStore) Watermark(context.Context) (int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.id, nil
+type memAlert struct {
+	since, lastSent time.Time
+	closed          bool
 }
 
-func (m *memStore) SetWatermark(_ context.Context, id int64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.err != nil {
-		return m.err
+func (m *memStore) ordered() []finding.Finding {
+	items := make([]finding.Finding, 0, len(m.findings))
+	for _, f := range m.findings {
+		items = append(items, f)
 	}
-	if id > m.id {
-		m.id = id
+	sort.Slice(items, func(i, j int) bool { return items[i].FindingID < items[j].FindingID })
+	return items
+}
+
+func (m *memStore) ListOpenProblems(_ context.Context, checks []string) ([]finding.Finding, error) {
+	var out []finding.Finding
+	for _, f := range m.ordered() {
+		wanted := f.Check == finding.CheckServiceDown
+		for _, c := range checks {
+			wanted = wanted || c == f.Check && f.Severity == finding.SeverityCritical
+		}
+		if wanted && f.LifecycleStatus != finding.LifecycleResolved && !m.disabled[f.HostName] {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) ListAlerts(context.Context) ([]finding.Alert, error) {
+	var out []finding.Alert
+	for _, f := range m.ordered() {
+		if a, ok := m.alerts[f.FindingID]; ok && !a.closed {
+			out = append(out, finding.Alert{FindingID: f.FindingID, HostName: f.HostName, HostEnabled: !m.disabled[f.HostName],
+				Check: f.Check, Subject: f.Subject, Severity: f.Severity, LifecycleStatus: f.LifecycleStatus, Evidence: f.Evidence,
+				ResolvedAt: f.ResolvedAt, Since: a.since, LastSentAt: a.lastSent})
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) LastSent(_ context.Context, since time.Time) (map[string]time.Time, error) {
+	out := map[string]time.Time{}
+	for id, a := range m.alerts {
+		f := m.findings[id]
+		if key := finding.HostCheckKey(f.HostName, f.Check); a.lastSent.After(since) && a.lastSent.After(out[key]) {
+			out[key] = a.lastSent
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) SaveSent(_ context.Context, since map[string]time.Time, at time.Time) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	for id, start := range since {
+		if a, ok := m.alerts[id]; ok && !a.closed {
+			start = a.since
+		}
+		m.alerts[id] = memAlert{since: start, lastSent: at}
+	}
+	return nil
+}
+
+func (m *memStore) CloseAlerts(_ context.Context, ids []string, _ time.Time) error {
+	for _, id := range ids {
+		a := m.alerts[id]
+		a.closed = true
+		m.alerts[id] = a
 	}
 	return nil
 }
@@ -50,290 +104,394 @@ type sent struct {
 
 type fakeNtfy struct {
 	*httptest.Server
-	mu     sync.Mutex
-	msgs   []sent
-	status int
+	mu        sync.Mutex
+	msgs      []sent
+	status    int
+	failAfter int // when above zero, posts past this many fail
+	health    int
 }
 
 func newFakeNtfy(t *testing.T) *fakeNtfy {
-	f := &fakeNtfy{status: 200}
+	f := &fakeNtfy{status: 200, health: 200}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		buf := new(strings.Builder)
-		_, _ = fmt.Fprint(buf, readAll(r))
+		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if f.status >= 300 {
-			w.WriteHeader(f.status)
+		if r.Method == http.MethodGet {
+			w.WriteHeader(f.health)
 			return
 		}
-		f.msgs = append(f.msgs, sent{r.Header.Get("Title"), r.Header.Get("Priority"), r.Header.Get("Tags"), r.Header.Get("Authorization"), r.URL.Path, buf.String()})
-		w.WriteHeader(200)
+		if f.status >= 300 || f.failAfter > 0 && len(f.msgs) >= f.failAfter {
+			w.WriteHeader(503)
+			return
+		}
+		f.msgs = append(f.msgs, sent{r.Header.Get("Title"), r.Header.Get("Priority"), r.Header.Get("Tags"), r.Header.Get("Authorization"), r.URL.Path, string(body)})
 	}))
 	t.Cleanup(f.Close)
 	return f
 }
 
-func readAll(r *http.Request) string {
-	var b strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, err := r.Body.Read(buf)
-		b.Write(buf[:n])
-		if err != nil {
-			return b.String()
-		}
+// world is a notifier with a fake phone, a fake database and a clock that
+// only moves when told to.
+type world struct {
+	t     *testing.T
+	n     *Notifier
+	phone *fakeNtfy
+	store *memStore
+	clock time.Time
+	read  int
+}
+
+var chicago = func() *time.Location {
+	loc, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		panic(err)
+	}
+	return loc
+}()
+
+func newWorld(t *testing.T, change ...func(*Config)) *world {
+	phone := newFakeNtfy(t)
+	store := &memStore{findings: map[string]finding.Finding{}, disabled: map[string]bool{}, alerts: map[string]memAlert{}}
+	watched := alerts.Default()
+	watched.Timezone = chicago
+	watched.Services = []alerts.Service{
+		{Name: "Forgejo", Machine: "web1", Containers: []string{"forgejo"}, Alert: true, FirstStep: "Start the container."},
+		{Name: "Slow Starter", Machine: "web1", Containers: []string{"slow"}, Alert: true, Wait: 20 * time.Minute},
+		{Name: "Muted", Machine: "web1", Containers: []string{"muted"}, Alert: false},
+	}
+	cfg := Config{URL: phone.URL + "/", Topic: "alerts", Token: "s3cret", Interval: time.Minute, Cooldown: 6 * time.Hour, Alerts: watched,
+		Checks: []string{"host_unreachable", "disk_pressure", "oom_kill", "proxmox_backup_stale"}}
+	for _, c := range change {
+		c(&cfg)
+	}
+	w := &world{t: t, n: New(cfg, store, nil, nil), phone: phone, store: store, clock: time.Date(2026, 12, 6, 21, 0, 0, 0, time.UTC)}
+	w.n.now = func() time.Time { return w.clock }
+	return w
+}
+
+// open adds a finding that starts now, seen by one sweep.
+func (w *world) open(host, check, subject string) string {
+	id := host + "/" + check + "/" + subject
+	severity := finding.SeverityCritical
+	if subject == finding.UnavailableSubject {
+		severity = finding.SeverityWarning
+	}
+	w.store.findings[id] = finding.Finding{FindingID: id, HostName: host, Check: check, Subject: subject, Severity: severity,
+		LifecycleStatus: finding.LifecycleNew, Disposition: finding.DispositionActive, EpisodeStartedAt: w.clock, Evidence: []byte(`{}`)}
+	return id
+}
+
+func (w *world) change(id string, edit func(*finding.Finding)) {
+	f := w.store.findings[id]
+	edit(&f)
+	w.store.findings[id] = f
+}
+
+func (w *world) seenAgain(id string) {
+	w.change(id, func(f *finding.Finding) { f.LifecycleStatus = finding.LifecycleOngoing })
+}
+
+func (w *world) resolve(id string) {
+	at := w.clock
+	w.change(id, func(f *finding.Finding) { f.LifecycleStatus, f.ResolvedAt = finding.LifecycleResolved, &at })
+}
+
+// cycle moves the clock, runs one cycle and returns the messages it sent.
+func (w *world) cycle(after time.Duration) []sent {
+	w.t.Helper()
+	w.clock = w.clock.Add(after)
+	if err := w.n.Cycle(context.Background()); err != nil {
+		w.t.Fatal(err)
+	}
+	return w.fresh()
+}
+
+func (w *world) fresh() []sent {
+	w.phone.mu.Lock()
+	defer w.phone.mu.Unlock()
+	out := append([]sent(nil), w.phone.msgs[w.read:]...)
+	w.read = len(w.phone.msgs)
+	return out
+}
+
+func (w *world) wantTitles(got []sent, titles ...string) {
+	w.t.Helper()
+	have := []string{}
+	for _, m := range got {
+		have = append(have, m.Title)
+	}
+	if fmt.Sprintf("%q", have) != fmt.Sprintf("%q", append([]string{}, titles...)) {
+		w.t.Fatalf("messages = %q, want %q", have, titles)
 	}
 }
 
-func (f *fakeNtfy) messages() []sent {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]sent(nil), f.msgs...)
-}
-
-func (f *fakeNtfy) setStatus(s int) {
-	f.mu.Lock()
-	f.status = s
-	f.mu.Unlock()
-}
-
-var defaultChecks = []string{"host_unreachable", "disk_pressure", "oom_kill"}
-
-func crit(id int64, check, host string) finding.Finding {
-	return finding.Finding{
-		HostName: host, Check: check, Subject: "subj-" + fmt.Sprint(id), Severity: finding.SeverityCritical,
-		LifecycleStatus: finding.LifecycleNew, Disposition: finding.DispositionActive,
-		AlertStateEventID: id, Evidence: []byte(`{"used_percent": 97}`),
+func TestADeadServiceIsToldOnceThenRemindedThenOver(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("web1", finding.CheckServiceDown, "Forgejo")
+	w.change(id, func(f *finding.Finding) {
+		f.Evidence = []byte(`{"problems":[{"look_for":"container forgejo","state":"has stopped (exit code 1)"}]}`)
+	})
+	w.wantTitles(w.cycle(time.Minute))
+	w.seenAgain(id)
+	got := w.cycle(4 * time.Minute)
+	w.wantTitles(got, "Forgejo is down")
+	m := got[0]
+	want := "Forgejo has been down since 3:00 PM CST, on the machine web1.\nThe container forgejo has stopped (exit code 1).\nFirst: Start the container."
+	if m.Body != want {
+		t.Fatalf("body = %q, want %q", m.Body, want)
 	}
-}
-
-func setup(t *testing.T, items ...finding.Finding) (*Notifier, *fakeNtfy, *memStore, *fakeSource) {
-	f := newFakeNtfy(t)
-	src := &fakeSource{items: items}
-	store := &memStore{}
-	n := New(Config{URL: f.URL + "/", Topic: "alerts", Token: "s3cret", Checks: defaultChecks, Interval: time.Minute}, src, store, nil, nil)
-	return n, f, store, src
-}
-
-func TestSendsCriticalAllowlistedOpenFinding(t *testing.T) {
-	n, f, store, _ := setup(t, crit(7, "disk_pressure", "pve1"))
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	msgs := f.messages()
-	if len(msgs) != 1 {
-		t.Fatalf("got %d messages", len(msgs))
-	}
-	m := msgs[0]
-	if m.Path != "/alerts" || m.Priority != "urgent" || m.Auth != "Bearer s3cret" || !strings.Contains(m.Tags, "disk_pressure") {
+	if m.Path != "/alerts" || m.Priority != "urgent" || m.Auth != "Bearer s3cret" {
 		t.Fatalf("bad request: %+v", m)
 	}
-	for _, want := range []string{"pve1", "disk_pressure", "subj-7", "97"} {
-		if !strings.Contains(m.Title+m.Body, want) {
-			t.Fatalf("message missing %q: %+v", want, m)
-		}
+	w.wantTitles(w.cycle(time.Hour))
+	got = w.cycle(23 * time.Hour)
+	w.wantTitles(got, "Still: Forgejo is down")
+	if !strings.Contains(got[0].Body, "since 3:00 PM CST on Sun Dec 6") {
+		t.Fatalf("a reminder a day later must name the day: %q", got[0].Body)
 	}
-	if store.id != 7 {
-		t.Fatalf("watermark = %d", store.id)
+	w.wantTitles(w.cycle(time.Hour))
+	w.resolve(id)
+	got = w.cycle(time.Minute)
+	w.wantTitles(got, "Forgejo is running again")
+	if got[0].Priority != "default" || !strings.Contains(got[0].Body, "It lasted about 25 hours.") {
+		t.Fatalf("over message = %+v", got[0])
+	}
+	w.wantTitles(w.cycle(time.Hour))
+}
+
+func TestARestartSendsNothing(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("web1", finding.CheckServiceDown, "Forgejo")
+	host := w.open("nas", finding.CheckHostUnreachable, "nas")
+	// Old enough, but seen by one sweep only.
+	w.wantTitles(w.cycle(6 * time.Minute))
+	w.resolve(id)
+	w.resolve(host)
+	w.wantTitles(w.cycle(time.Minute))
+}
+
+func TestAServiceMayHaveItsOwnWait(t *testing.T) {
+	w := newWorld(t)
+	w.seenAgain(w.open("web1", finding.CheckServiceDown, "Slow Starter"))
+	w.wantTitles(w.cycle(19 * time.Minute))
+	got := w.cycle(time.Minute)
+	w.wantTitles(got, "Slow Starter is down")
+	if !strings.Contains(got[0].Body, "First: Read the end of its log on web1") {
+		t.Fatalf("no standard first step: %q", got[0].Body)
 	}
 }
 
-func TestIgnoresIneligibleFindings(t *testing.T) {
-	warn := crit(1, "disk_pressure", "a")
-	warn.Severity = finding.SeverityWarning
-	other := crit(2, "image_cve", "a")
-	acked := crit(3, "disk_pressure", "a")
-	acked.Disposition = finding.DispositionAcked
-	supp := crit(4, "disk_pressure", "a")
-	supp.Disposition = finding.DispositionSuppressed
-	resolved := crit(5, "disk_pressure", "a")
-	resolved.LifecycleStatus = finding.LifecycleResolved
-	n, f, store, _ := setup(t, warn, other, acked, supp, resolved)
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
+func TestADeadHostSpeaksForItsServices(t *testing.T) {
+	w := newWorld(t)
+	service := w.open("web1", finding.CheckServiceDown, "Forgejo")
+	w.seenAgain(service)
+	host := w.open("web1", finding.CheckHostUnreachable, "web1")
+	w.wantTitles(w.cycle(5*time.Minute + time.Second))
+	w.seenAgain(host)
+	got := w.cycle(time.Minute)
+	w.wantTitles(got, "web1 is not answering")
+	if !strings.Contains(got[0].Body, "Important on it: Forgejo, Slow Starter.") {
+		t.Fatalf("body = %q", got[0].Body)
 	}
-	if len(f.messages()) != 0 || store.id != 0 {
-		t.Fatalf("sent %d, watermark %d", len(f.messages()), store.id)
-	}
+	// The machine is back and the service is still down: both are said.
+	w.resolve(host)
+	w.wantTitles(w.cycle(time.Minute), "Forgejo is down", "web1 is answering again")
 }
 
-func TestExpiredSuppressionStillAlerts(t *testing.T) {
-	past := time.Now().Add(-time.Hour)
-	s := crit(9, "oom_kill", "a")
-	s.Disposition = finding.DispositionSuppressed
-	s.SuppressUntil = &past
-	n, f, _, _ := setup(t, s)
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.messages()) != 1 {
-		t.Fatal("expired suppression should alert")
-	}
-}
-
-func TestDoesNotResendAfterWatermark(t *testing.T) {
-	n, f, store, src := setup(t, crit(7, "disk_pressure", "a"))
-	for i := 0; i < 2; i++ {
-		if err := n.Cycle(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(f.messages()) != 1 {
-		t.Fatalf("resent: %d", len(f.messages()))
-	}
-	// A source that ignores the watermark must still not cause a resend, and
-	// a new event past it must.
-	src.items = append(src.items, crit(8, "oom_kill", "b"))
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.messages()) != 2 || store.id != 8 {
-		t.Fatalf("messages %d watermark %d", len(f.messages()), store.id)
-	}
-}
-
-func TestRetriesAfterNtfyFailure(t *testing.T) {
-	n, f, store, _ := setup(t, crit(7, "disk_pressure", "a"))
-	f.setStatus(500)
-	if err := n.Cycle(context.Background()); err == nil {
-		t.Fatal("want error on 500")
-	}
-	if store.id != 0 {
-		t.Fatalf("watermark advanced to %d after failure", store.id)
-	}
-	f.setStatus(200)
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.messages()) != 1 || store.id != 7 {
-		t.Fatalf("messages %d watermark %d", len(f.messages()), store.id)
-	}
-}
-
-func TestWatermarkPersistFailureIsReported(t *testing.T) {
-	n, _, store, _ := setup(t, crit(7, "disk_pressure", "a"))
-	store.err = errors.New("db down")
-	if err := n.Cycle(context.Background()); err == nil {
-		t.Fatal("want error")
-	}
-}
-
-func TestSummaryWhenMoreThanFive(t *testing.T) {
-	var items []finding.Finding
-	for i := int64(1); i <= 6; i++ {
-		items = append(items, crit(i, "host_unreachable", fmt.Sprintf("host%d", i)))
-	}
-	n, f, store, _ := setup(t, items...)
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	msgs := f.messages()
-	if len(msgs) != 1 || !strings.Contains(msgs[0].Title, "6") || !strings.Contains(msgs[0].Body, "host6") {
-		t.Fatalf("bad summary: %+v", msgs)
-	}
-	if store.id != 6 {
-		t.Fatalf("watermark %d", store.id)
-	}
-}
-
-func TestFiveAreSentIndividually(t *testing.T) {
-	var items []finding.Finding
-	for i := int64(1); i <= 5; i++ {
-		items = append(items, crit(i, "host_unreachable", fmt.Sprintf("host%d", i)))
-	}
-	n, f, _, _ := setup(t, items...)
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.messages()) != 5 {
-		t.Fatalf("got %d", len(f.messages()))
-	}
-}
-
-func TestPartialFailureAdvancesOnlyPastDelivered(t *testing.T) {
-	n, f, store, _ := setup(t, crit(1, "oom_kill", "a"), crit(2, "oom_kill", "b"))
-	var mu sync.Mutex
-	calls := 0
-	f.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		calls++
-		c := calls
-		mu.Unlock()
-		if c == 2 {
-			w.WriteHeader(503)
-			return
-		}
-		w.WriteHeader(200)
+func TestBeingBlindIsSaidAfterAnHour(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("web1", finding.CheckServiceDown, finding.UnavailableSubject)
+	w.change(id, func(f *finding.Finding) {
+		f.LifecycleStatus = finding.LifecycleOngoing
+		f.Evidence = []byte(`{"reason":"docker timed out","services":["Forgejo","Slow Starter"]}`)
 	})
-	if err := n.Cycle(context.Background()); err == nil {
-		t.Fatal("want error")
+	w.wantTitles(w.cycle(59 * time.Minute))
+	got := w.cycle(time.Minute)
+	w.wantTitles(got, "Cannot check services on web1")
+	for _, want := range []string{"Forgejo, Slow Starter", "They may be fine or down", "docker timed out"} {
+		if !strings.Contains(got[0].Body, want) {
+			t.Fatalf("body lacks %q: %q", want, got[0].Body)
+		}
 	}
-	if store.id != 1 {
-		t.Fatalf("watermark %d, want 1", store.id)
+	w.resolve(id)
+	w.wantTitles(w.cycle(time.Minute), "Services on web1 can be checked again")
+}
+
+func TestSilencedProblemsWaitAndAreNotLost(t *testing.T) {
+	w := newWorld(t)
+	until := w.clock.Add(time.Hour)
+	suppressed := w.open("web1", finding.CheckServiceDown, "Forgejo")
+	w.change(suppressed, func(f *finding.Finding) {
+		f.LifecycleStatus, f.Disposition, f.SuppressUntil = finding.LifecycleOngoing, finding.DispositionSuppressed, &until
+	})
+	acked := w.open("nas", finding.CheckDiskPressure, "/")
+	w.change(acked, func(f *finding.Finding) { f.Disposition = finding.DispositionAcked })
+	w.wantTitles(w.cycle(30 * time.Minute))
+	w.wantTitles(w.cycle(31*time.Minute), "Forgejo is down")
+	// Silenced after it was told: no reminders, but the end is still said.
+	w.change(suppressed, func(f *finding.Finding) { f.SuppressUntil = nil })
+	w.wantTitles(w.cycle(48 * time.Hour))
+	w.resolve(suppressed)
+	w.wantTitles(w.cycle(time.Minute), "Forgejo is running again")
+}
+
+func TestOnlyConfiguredCriticalFindingsAreSent(t *testing.T) {
+	w := newWorld(t)
+	w.open("nas", "image_cve", "nginx")
+	w.change(w.open("nas", finding.CheckDiskPressure, "/"), func(f *finding.Finding) { f.Severity = finding.SeverityWarning })
+	w.seenAgain(w.open("web1", finding.CheckServiceDown, "Muted"))
+	w.wantTitles(w.cycle(time.Hour))
+}
+
+func TestAServiceTakenOffTheListClosesSilently(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("web1", finding.CheckServiceDown, "Forgejo")
+	w.seenAgain(id)
+	w.wantTitles(w.cycle(5*time.Minute), "Forgejo is down")
+	delete(w.n.services, "Forgejo")
+	w.resolve(id)
+	w.wantTitles(w.cycle(time.Minute))
+	if !w.store.alerts[id].closed {
+		t.Fatal("the alert stayed open")
 	}
 }
 
-func TestEvidenceIsTruncated(t *testing.T) {
-	f := crit(1, "oom_kill", "a")
-	f.Evidence = []byte(`{"x":"` + strings.Repeat("y", 5000) + `"}`)
-	body := findingBody(f)
-	if len(body) > 600 {
-		t.Fatalf("body too long: %d", len(body))
+func TestARemovedMachineClosesSilently(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("nas", finding.CheckHostUnreachable, "nas")
+	w.seenAgain(id)
+	w.wantTitles(w.cycle(5*time.Minute), "nas is not answering")
+	w.store.disabled["nas"] = true
+	w.wantTitles(w.cycle(48 * time.Hour))
+	if !w.store.alerts[id].closed {
+		t.Fatal("the alert stayed open")
 	}
 }
 
-func TestCooldownHoldsStormToOneAlert(t *testing.T) {
-	n, f, store, src := setup(t)
-	n.cfg.Cooldown = 6 * time.Hour
-	clock := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	n.now = func() time.Time { return clock }
+func TestDroppingBelowCriticalIsOver(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("nas", finding.CheckDiskPressure, "/")
+	w.change(id, func(f *finding.Finding) { f.Evidence = []byte(`{"mount":"/","pct":96}`) })
+	w.wantTitles(w.cycle(0), "A disk on nas is 96% full")
+	w.change(id, func(f *finding.Finding) { f.Severity = finding.SeverityWarning })
+	w.wantTitles(w.cycle(time.Minute), "A disk on nas has room again")
+}
 
-	// A storm in one cycle: 8 OOM kills on one host, one on another.
-	for i := int64(1); i <= 8; i++ {
-		src.items = append(src.items, crit(i, "oom_kill", "gameServers"))
+func TestAStormIsOneMessageAndTheRestFollowsTheCooldown(t *testing.T) {
+	w := newWorld(t)
+	for i := 0; i < 8; i++ {
+		w.open("games", finding.CheckOOMKill, fmt.Sprintf("java@%d", i))
 	}
-	src.items = append(src.items, crit(9, "oom_kill", "mediabox"))
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
+	w.open("nas", finding.CheckOOMKill, "smbd@1")
+	got := w.cycle(0)
+	w.wantTitles(got, "games ran out of memory", "nas ran out of memory")
+	if !strings.Contains(got[0].Body, "There are 7 more like this on games.") {
+		t.Fatalf("body = %q", got[0].Body)
 	}
-	if got := len(f.messages()); got != 2 {
-		t.Fatalf("storm sent %d messages, want 2 (one per host)", got)
+	w.clock = w.clock.Add(time.Hour)
+	w.open("games", finding.CheckOOMKill, "java@9")
+	w.wantTitles(w.cycle(0))
+	w.wantTitles(w.cycle(4 * time.Hour))
+	w.wantTitles(w.cycle(time.Hour), "games ran out of memory")
+	// A killed process has no "over" and no reminder.
+	for id := range w.store.findings {
+		w.resolve(id)
 	}
-	if store.id != 9 {
-		t.Fatalf("watermark %d, want 9", store.id)
-	}
+	w.wantTitles(w.cycle(48 * time.Hour))
+}
 
-	// More kills an hour later stay quiet, but the watermark moves past them.
-	clock = clock.Add(time.Hour)
-	src.items = []finding.Finding{crit(10, "oom_kill", "gameServers"), crit(11, "disk_pressure", "gameServers")}
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	msgs := f.messages()
-	if len(msgs) != 3 || !strings.Contains(msgs[2].Tags, "disk_pressure") {
-		t.Fatalf("want only the disk_pressure alert, got %+v", msgs)
-	}
-	if store.id != 11 {
-		t.Fatalf("watermark %d, want 11", store.id)
-	}
-
-	// After the cooldown the same host and check alerts again.
-	clock = clock.Add(6 * time.Hour)
-	src.items = []finding.Finding{crit(12, "oom_kill", "gameServers")}
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(f.messages()); got != 4 {
-		t.Fatalf("after cooldown got %d messages, want 4", got)
+func TestTheCooldownNeverHoldsADeadService(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("web1", finding.CheckServiceDown, "Forgejo")
+	for i := 0; i < 2; i++ {
+		w.change(id, func(f *finding.Finding) {
+			f.LifecycleStatus, f.EpisodeStartedAt = finding.LifecycleOngoing, w.clock
+		})
+		w.wantTitles(w.cycle(5*time.Minute), "Forgejo is down")
+		w.resolve(id)
+		w.wantTitles(w.cycle(time.Minute), "Forgejo is running again")
 	}
 }
 
-func TestZeroCooldownSendsEveryFinding(t *testing.T) {
-	n, f, _, _ := setup(t, crit(1, "oom_kill", "a"), crit(2, "oom_kill", "a"))
-	if err := n.Cycle(context.Background()); err != nil {
-		t.Fatal(err)
+func TestManyAtOnceIsOneSummaryBothWays(t *testing.T) {
+	w := newWorld(t)
+	var ids []string
+	for i := 1; i <= 6; i++ {
+		ids = append(ids, w.open(fmt.Sprintf("host%d", i), finding.CheckHostUnreachable, fmt.Sprintf("host%d", i)))
+		w.seenAgain(ids[i-1])
 	}
-	if got := len(f.messages()); got != 2 {
-		t.Fatalf("got %d, want 2", got)
+	got := w.cycle(5 * time.Minute)
+	w.wantTitles(got, "6 problems at once")
+	if !strings.Contains(got[0].Body, "host6 is not answering") {
+		t.Fatalf("body = %q", got[0].Body)
+	}
+	w.wantTitles(w.cycle(24*time.Hour), "Still open: 6 problems")
+	for _, id := range ids {
+		w.resolve(id)
+	}
+	w.wantTitles(w.cycle(time.Minute), "6 problems are over")
+}
+
+func TestAnNtfyOutageLosesNothing(t *testing.T) {
+	w := newWorld(t)
+	w.open("nas", finding.CheckDiskPressure, "/")
+	w.open("web1", finding.CheckDiskPressure, "/")
+	w.phone.failAfter = 1
+	if err := w.n.Cycle(context.Background()); err == nil {
+		t.Fatal("want an error when ntfy refuses a message")
+	}
+	if len(w.fresh()) != 1 {
+		t.Fatal("the first message should have gone out")
+	}
+	w.phone.failAfter = 0
+	if got := w.cycle(time.Minute); len(got) != 1 || !strings.Contains(got[0].Title, "web1") {
+		t.Fatalf("want only the message that failed, got %+v", got)
+	}
+}
+
+func TestADatabaseFailureAfterSendingIsReported(t *testing.T) {
+	w := newWorld(t)
+	w.open("nas", finding.CheckDiskPressure, "/")
+	w.store.saveErr = errors.New("db down")
+	if err := w.n.Cycle(context.Background()); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+func TestLastOKStandsStillWhileNtfyIsDown(t *testing.T) {
+	w := newWorld(t)
+	w.cycle(0)
+	good := w.n.LastOK()
+	if !good.Equal(w.clock) {
+		t.Fatalf("LastOK = %v, want %v", good, w.clock)
+	}
+	w.phone.health = 503
+	w.clock = w.clock.Add(time.Hour)
+	if err := w.n.Cycle(context.Background()); err == nil {
+		t.Fatal("want an error when ntfy says it is unhealthy")
+	}
+	if !w.n.LastOK().Equal(good) {
+		t.Fatal("LastOK moved although ntfy was down")
+	}
+	// A server without the health route still delivers.
+	w.phone.health = 404
+	w.cycle(time.Minute)
+	if !w.n.LastOK().Equal(w.clock) {
+		t.Fatal("LastOK did not move after ntfy answered")
+	}
+}
+
+func TestLongOrOddTextStaysWithinLimits(t *testing.T) {
+	w := newWorld(t)
+	id := w.open("nas", "proxmox_backup_stale", "vm\u00e9\n1")
+	w.change(id, func(f *finding.Finding) { f.Evidence = []byte(`{"x":"` + strings.Repeat("y", 5000) + `"}`) })
+	got := w.cycle(0)
+	w.wantTitles(got, "nas: proxmox backup stale")
+	if len(got[0].Body) > 600 {
+		t.Fatalf("body too long: %d", len(got[0].Body))
+	}
+	if headerSafe("a\nb\u00e9") != "a?b?" {
+		t.Fatalf("header not cleaned: %q", headerSafe("a\nb\u00e9"))
 	}
 }

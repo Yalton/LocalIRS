@@ -133,6 +133,12 @@ if [ "$sweep" = "slow" ]; then
     set -- "$@" -e "localirs_os_eol_cache_usable=$localirs_slow_eol_cache_usable"
 fi
 
+# LocalIRS passes the systemd units its alerts file names, as a JSON object
+# from host to unit names. Unset (a run by hand) watches none.
+if [ "$sweep" = "fast" ] && [ -n "${LOCALIRS_WATCHED_UNITS:-}" ]; then
+    set -- "$@" -e "{\"localirs_watched_units\": $LOCALIRS_WATCHED_UNITS}"
+fi
+
 set -- "$@" "$playbook_dir/${sweep}_sweep.yml"
 
 # Bound the playbook below the caller's own timeout (LocalIRS's defaults are

@@ -80,16 +80,14 @@ func TestHostUnreachableInsideMaintenanceWindowIsSuppressed(t *testing.T) {
 		t.Fatalf("effective status = %q, want suppressed", status)
 	}
 
-	// The notifier's own question: a suppressed finding is not an alert
-	// candidate, so the phone stays quiet during the wave.
-	candidates, err := store.ListAlertCandidates(ctx, []string{finding.CheckHostUnreachable}, 0, inside.Add(time.Minute))
-	if err != nil {
-		t.Fatalf("list alert candidates: %v", err)
+	// The notifier asks for open problems and skips the suppressed ones, so
+	// the phone stays quiet during the wave.
+	problems, err := storage.NotifierStore{P: store, Name: "ntfy"}.ListOpenProblems(ctx, []string{finding.CheckHostUnreachable})
+	if err != nil || len(problems) != 1 {
+		t.Fatalf("open problems = %d, err %v", len(problems), err)
 	}
-	for _, candidate := range candidates {
-		if status := candidate.EffectiveStatus(inside.Add(time.Minute)); status == string(finding.LifecycleNew) || status == string(finding.LifecycleOngoing) {
-			t.Fatalf("suppressed finding is an alert candidate: %q", status)
-		}
+	if status := problems[0].EffectiveStatus(inside.Add(time.Minute)); status != string(finding.DispositionSuppressed) {
+		t.Fatalf("the notifier sees %q, want suppressed", status)
 	}
 
 	// The window closes and the host never came back: the next sweep

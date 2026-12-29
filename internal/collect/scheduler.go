@@ -74,6 +74,8 @@ type Spec struct {
 	Command string
 	// Interval is the time from one run's start to the next run's start.
 	Interval time.Duration
+	// Env holds extra NAME=value settings for the command.
+	Env []string
 	// Timeout is how long one run of the command may take.
 	Timeout time.Duration
 }
@@ -411,6 +413,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, spec Spec) (run sweep.RunRecord
 
 	commandCtx, cancel := context.WithTimeout(ctx, spec.Timeout)
 	env := []string{WrapperTimeoutEnv + "=" + strconv.Itoa(WrapperTimeoutSeconds(spec.Timeout))}
+	env = append(env, spec.Env...)
 	output, err := s.runner.Run(commandCtx, spec.Command, env)
 	timedOut := errors.Is(commandCtx.Err(), context.DeadlineExceeded)
 	cancel()

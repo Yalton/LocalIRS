@@ -133,7 +133,7 @@ func testConfig(t *testing.T) app.Config {
 
 func specFor(t *testing.T, cfg app.Config, name string) collect.Spec {
 	t.Helper()
-	for _, spec := range app.SweepSpecs(cfg) {
+	for _, spec := range app.SweepSpecs(cfg, nil) {
 		if spec.Sweep == name {
 			return spec
 		}
@@ -456,7 +456,7 @@ func TestPhase1CollectionSlowFixtureFindingsLinkToTheirRun(t *testing.T) {
 	// The fixture's backup times are judged against the time the sweep was
 	// collected, so this scheduler runs on a fixed clock one day after them.
 	collectedAt := time.Date(2026, time.August, 30, 0, 0, 0, 0, time.UTC)
-	scheduler, err := collect.NewScheduler(app.SweepSpecs(cfg), collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes},
+	scheduler, err := collect.NewScheduler(app.SweepSpecs(cfg, nil), collect.ExecRunner{MaxOutputBytes: cfg.SweepMaxOutputBytes},
 		services.Sweeps, store, collect.Options{Now: func() time.Time { return collectedAt }})
 	if err != nil {
 		t.Fatalf("build scheduler: %v", err)

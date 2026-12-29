@@ -371,8 +371,13 @@ Merges to `master` deploy themselves. Jenkins `stack-deploy` (target
    that fails, it restores the previous binary and the previous
    `inventory.yml`.
 
-`deploy/localirs-install.sh` is not updated by a deploy. After changing it,
-reinstall it as root: `install -m 755 -o root -g root
+`deploy/localirs-install.sh` updates itself (homelab-0r92): when the
+checkout's copy differs from `/usr/local/sbin/localirs-install`, the installer
+checks it with `sh -n`, prints the diff, installs it as root over itself and
+runs it in its place, so a change to the installer takes effect with the
+deploy that carries it. A copy with a syntax error is refused and nothing is
+deployed. Installers older than this change cannot update themselves; install
+the first one by hand as root: `install -m 755 -o root -g root
 deploy/localirs-install.sh /usr/local/sbin/localirs-install`. Sudo allows
 the `deploy` user that exact path and nothing else
 (`/etc/sudoers.d/deploy-localirs`).

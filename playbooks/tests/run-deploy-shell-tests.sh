@@ -120,6 +120,15 @@ EOF
     chmod +x "$bin_dir/install" "$bin_dir/systemctl" "$bin_dir/curl" "$bin_dir/sleep"
 }
 
+# sandboxed_installer DIR FILE: FILE with the installer's fixed paths pointed
+# at sandbox DIR. SELF is the sandbox's own copy, so a self-update replaces
+# that copy and never /usr/local/sbin.
+sandboxed_installer() {
+    sed -e "s|^SRC=/opt/deploy/LocalIRS$|SRC=$1/src|" \
+        -e "s|^DEST=/opt/localirs$|DEST=$1/opt|" \
+        -e "s|^SELF=/usr/local/sbin/localirs-install$|SELF=$1/install-test.sh|" "$2"
+}
+
 # sandbox NAME: a fresh checkout/DEST pair. The checkout mirrors what Jenkins
 # leaves at /opt/deploy/LocalIRS; DEST mirrors the deployed /opt/localirs tree,
 # including the old binary and (by default) a host inventory that differs from
@@ -147,10 +156,10 @@ sandbox() {
     # Point the installer's fixed constants at the sandbox. The grep guards
     # matter: if these substitutions ever stop matching, running the copy would
     # operate on the real /opt paths, so a failed substitution must fail here.
-    sed -e "s|^SRC=/opt/deploy/LocalIRS$|SRC=$dir/src|" \
-        -e "s|^DEST=/opt/localirs$|DEST=$dir/opt|" "$installer" > "$dir/install-test.sh"
+    sandboxed_installer "$dir" "$installer" > "$dir/install-test.sh"
     grep -q "^SRC=$dir/src$" "$dir/install-test.sh" || fail "$name: SRC substitution did not apply"
     grep -q "^DEST=$dir/opt$" "$dir/install-test.sh" || fail "$name: DEST substitution did not apply"
+    grep -q "^SELF=$dir/install-test.sh$" "$dir/install-test.sh" || fail "$name: SELF substitution did not apply"
 
     printf '%s' "$dir"
 }
@@ -278,6 +287,57 @@ run_installer_refuses_committed_local_inventory() {
 # ---------------------------------------------------------------------------
 # run-sweep.sh overlay
 # ---------------------------------------------------------------------------
+
+# homelab-0r92: a changed installer in the checkout replaces the installed one
+# and runs in its place, so the deploy that carries it also uses it.
+run_installer_updates_itself() {
+    dir="$(sandbox self-update)"
+    : > "$dir/commands.log"
+    mkdir -p "$dir/src/deploy"
+    # The checkout's installer as it will be installed (real paths), and the
+    # same file pointed at this sandbox, which is what this test can run.
+    sed 's|^set -eu$|set -eu\necho "localirs-install: new installer running"|' "$installer" > "$dir/new-installer.sh"
+    grep -q 'new installer running' "$dir/new-installer.sh" || fail "self-update: could not mark the new installer"
+    sandboxed_installer "$dir" "$dir/new-installer.sh" > "$dir/src/deploy/localirs-install.sh"
+
+    if ! run_installer "$dir" LOCALIRS_TEST_HEALTHY=1; then
+        cat "$dir/stderr.txt" >&2
+        fail "a deploy with a changed installer failed"
+    fi
+    cmp -s "$dir/src/deploy/localirs-install.sh" "$dir/install-test.sh" ||
+        fail "the changed installer was not installed"
+    assert_contains "$dir/stderr.txt" "updating $dir/install-test.sh from the checkout" \
+        "the installer update was not announced"
+    assert_contains "$dir/stdout.txt" "new installer running" "the new installer did not run after the update"
+    assert_contains "$dir/stdout.txt" "localirs-install: healthy" "the updated installer did not finish the deploy"
+    [ "$(grep -c '^systemctl restart localirs$' "$dir/commands.log")" = 1 ] ||
+        fail "the deploy after a self-update did not restart localirs exactly once"
+
+    # The second run finds them equal and deploys without updating again.
+    : > "$dir/commands.log"
+    run_installer "$dir" LOCALIRS_TEST_HEALTHY=1 || fail "a deploy after the self-update failed"
+    if grep -q "updating" "$dir/stderr.txt"; then
+        fail "an installer equal to the checkout's updated itself again"
+    fi
+}
+
+# A broken installer in the checkout is refused before anything is touched.
+run_installer_refuses_broken_update() {
+    dir="$(sandbox self-update-broken)"
+    : > "$dir/commands.log"
+    mkdir -p "$dir/src/deploy"
+    printf '#!/bin/sh\nif then\n' > "$dir/src/deploy/localirs-install.sh"
+    cp -p "$dir/install-test.sh" "$dir/installer-before.sh"
+
+    if run_installer "$dir" LOCALIRS_TEST_HEALTHY=1; then
+        fail "a checkout with a broken installer was deployed"
+    fi
+    assert_contains "$dir/stderr.txt" "has a syntax error; not installed, nothing deployed" \
+        "a broken installer was refused without saying why"
+    cmp -s "$dir/installer-before.sh" "$dir/install-test.sh" || fail "a broken installer replaced the installed one"
+    [ ! -s "$dir/commands.log" ] || fail "a refused installer update still ran commands (see commands.log)"
+    grep -q old-binary "$dir/opt/localirs" || fail "a refused installer update replaced the binary anyway"
+}
 
 write_fake_ansible() {
     bin_dir="$1"
@@ -443,6 +503,8 @@ run_installer_identical_deploy
 run_installer_fresh_host_deploy
 run_installer_rollback
 run_installer_refuses_committed_local_inventory
+run_installer_updates_itself
+run_installer_refuses_broken_update
 run_overlay_tests
 
 sh -n "$installer"

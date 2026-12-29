@@ -106,11 +106,3 @@ services:
       - container ombi
     alert: on
     first_step: Open Portainer and look at seedBox. If the vpn container is down, start it first, because the downloads go through it.
-
-  # Temporary: a rehearsal on the live system. Removed again right after it.
-  - name: LocalIRS test (ignore)
-    machine: devBox
-    look_for:
-      - container localirs-rehearsal
-    alert: on
-    first_step: Nothing. This is a test of the phone messages.

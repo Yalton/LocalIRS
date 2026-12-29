@@ -108,7 +108,7 @@ all:
         # watches the Pi, and the Pi watches LocalIRS (/healthz/watch), so
         # either one's death is noticed. ansibleBox's known_hosts has the
         # .local name. Ansible stages its files in memory to spare the SD
-        # card.
+        # card, one folder per account, because the first to log in owns it.
         node00:
           ansible_host: node00.local
-          ansible_remote_tmp: /dev/shm/.ansible-localirs
+          ansible_remote_tmp: "/dev/shm/.ansible-{{ ansible_user }}"

@@ -704,9 +704,9 @@ func (p *Postgres) ListFindings(ctx context.Context, query finding.Query, now ti
 		FROM findings f
 		JOIN hosts h ON h.id = f.host_id
 		WHERE ($1 = '' OR h.name = $1)
-		  AND ($2 = '' OR f.check_name = $2)
+		  AND (f.check_name = $2 OR ($2 = '' AND f.check_name <> ALL($4)))
 		  AND ($3 = '' OR f.severity = $3)
-	`, query.Host, query.Check, query.Severity)
+	`, query.Host, query.Check, query.Severity, finding.ImageChecks)
 	if err != nil {
 		return nil, err
 	}

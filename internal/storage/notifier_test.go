@@ -304,3 +304,68 @@ func TestRetiredChecksCloseWithoutAMessage(t *testing.T) {
 		t.Fatalf("resolved events = %d, %v; want 2", events, err)
 	}
 }
+
+// TestGroupedMemoryKillsAreNotSentAgain runs migration 011 on a database with
+// one finding per kill, as the version before it left them.
+func TestGroupedMemoryKillsAreNotSentAgain(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	phone := storage.NotifierStore{P: store, Name: "ntfy"}
+	seeded := seedHost(t, ctx, store, "games")
+	covered := []string{finding.CheckOOMKill}
+	sweepOf(t, ctx, store, seeded, noon, covered,
+		observe(seeded, finding.CheckOOMKill, "java@1", finding.SeverityCritical),
+		observe(seeded, finding.CheckOOMKill, "java@2", finding.SeverityCritical),
+		observe(seeded, finding.CheckOOMKill, "untold@3", finding.SeverityCritical),
+		observe(seeded, finding.CheckOOMKill, "dotnet@4", finding.SeverityWarning))
+	sent := noon.Add(time.Minute)
+	if err := phone.SaveSent(ctx, map[string]time.Time{
+		finding.IDFor(seeded.ID, finding.CheckOOMKill, "java@1"): noon,
+		finding.IDFor(seeded.ID, finding.CheckOOMKill, "java@2"): noon,
+	}, sent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM localirs_schema_migrations WHERE name = '011_group_oom_kills.sql'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.ApplyMigrations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	// The next sweep finds the same kills, grouped.
+	sweepOf(t, ctx, store, seeded, noon.Add(5*time.Minute), covered,
+		observe(seeded, finding.CheckOOMKill, "java", finding.SeverityCritical),
+		observe(seeded, finding.CheckOOMKill, "dotnet:cgroup", finding.SeverityWarning))
+	problems, err := phone.ListOpenProblems(ctx, []string{finding.CheckOOMKill})
+	if err != nil || !reflect.DeepEqual(subjects(problems), []string{"java"}) {
+		t.Fatalf("open problems = %v, %v; want java once", subjects(problems), err)
+	}
+	alerts, err := phone.ListAlerts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told := false
+	for _, a := range alerts {
+		told = told || a.FindingID == problems[0].FindingID && a.LastSentAt.Equal(sent)
+	}
+	if !told {
+		t.Fatalf("alerts = %+v; the grouped finding must count as told at %s", alerts, sent)
+	}
+}
+
+// TestImageFindingsAreListedOnlyByName keeps the everyday list free of image
+// findings.
+func TestImageFindingsAreListedOnlyByName(t *testing.T) {
+	ctx, pool := newTestPool(t)
+	store := storage.NewPostgres(pool)
+	seeded := seedHost(t, ctx, store, "web1")
+	sweepOf(t, ctx, store, seeded, noon, finding.ImageChecks,
+		observe(seeded, finding.CheckImageCVE, "sha256:a", finding.SeverityCritical),
+		observe(seeded, finding.CheckImageStale, "app:1", finding.SeverityWarning),
+		observe(seeded, finding.CheckDiskPressure, "/", finding.SeverityCritical))
+	for check, want := range map[string][]string{"": {"/"}, finding.CheckImageCVE: {"sha256:a"}, finding.CheckImageStale: {"app:1"}} {
+		items, err := store.ListFindings(ctx, finding.Query{Check: check}, noon)
+		if err != nil || !reflect.DeepEqual(subjects(items), want) {
+			t.Errorf("check %q lists %v, %v; want %v", check, subjects(items), err, want)
+		}
+	}
+}

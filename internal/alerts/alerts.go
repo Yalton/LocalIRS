@@ -63,6 +63,8 @@ type Config struct {
 	// watcher on another machine. Empty keeps it on the main address only.
 	WatchAddress string
 	Services     []Service
+	// Stopped names the containers that are stopped on purpose, by machine.
+	Stopped map[string][]string
 }
 
 // Default is the configuration of a LocalIRS without an alerts file: no
@@ -78,6 +80,12 @@ type file struct {
 	RemindEvery  string         `yaml:"remind_every"`
 	WatchAddress string         `yaml:"watch_address"`
 	Services     []serviceEntry `yaml:"services"`
+	Stopped      []stoppedEntry `yaml:"stopped_on_purpose"`
+}
+
+type stoppedEntry struct {
+	Machine    string   `yaml:"machine"`
+	Containers []string `yaml:"containers"`
 }
 
 type serviceEntry struct {
@@ -142,7 +150,40 @@ func Parse(data []byte) (Config, error) {
 		seen[service.Name] = true
 		cfg.Services = append(cfg.Services, service)
 	}
+	if err := cfg.readStopped(f.Stopped); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// readStopped fills Stopped. A container that must run for an important
+// service cannot also be stopped on purpose.
+func (c *Config) readStopped(entries []stoppedEntry) error {
+	needed := map[[2]string]string{}
+	for _, s := range c.On() {
+		for _, name := range s.Containers {
+			needed[[2]string{s.Machine, name}] = s.Name
+		}
+	}
+	for i, entry := range entries {
+		machine := strings.TrimSpace(entry.Machine)
+		if machine == "" {
+			return fmt.Errorf("%w: stopped_on_purpose[%d] has no machine", ErrInvalid, i)
+		}
+		for _, name := range entry.Containers {
+			if name = strings.TrimSpace(name); !containerName.MatchString(name) {
+				return fmt.Errorf("%w: stopped_on_purpose on %s: %q is not a container name", ErrInvalid, machine, name)
+			}
+			if service, ok := needed[[2]string{machine, name}]; ok {
+				return fmt.Errorf("%w: container %s on %s is stopped_on_purpose, but the service %q needs it", ErrInvalid, name, machine, service)
+			}
+			if c.Stopped == nil {
+				c.Stopped = map[string][]string{}
+			}
+			c.Stopped[machine] = append(c.Stopped[machine], name)
+		}
+	}
+	return nil
 }
 
 func parseDuration(name, value string, target *time.Duration) error {
@@ -210,7 +251,7 @@ func LoadFile(path string) (cfg Config, found bool, err error) {
 	return cfg, true, nil
 }
 
-// CheckMachines reports services whose machine is not in the inventory:
+// CheckMachines reports entries whose machine is not in the inventory:
 // nothing would ever look at them.
 func (c Config) CheckMachines(machines []string) error {
 	known := make(map[string]bool, len(machines))
@@ -220,6 +261,11 @@ func (c Config) CheckMachines(machines []string) error {
 	for _, s := range c.Services {
 		if s.Alert && !known[s.Machine] {
 			return fmt.Errorf("%w: service %q is on machine %q, which is not in the inventory (names are case-sensitive)", ErrInvalid, s.Name, s.Machine)
+		}
+	}
+	for machine := range c.Stopped {
+		if !known[machine] {
+			return fmt.Errorf("%w: stopped_on_purpose names machine %q, which is not in the inventory (names are case-sensitive)", ErrInvalid, machine)
 		}
 	}
 	return nil

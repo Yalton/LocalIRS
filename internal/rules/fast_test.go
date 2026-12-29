@@ -63,14 +63,13 @@ func TestEvaluateFastChecksUsesTheDocumentedThresholdsAndSubjects(t *testing.T) 
 	batch := EvaluateWithPrevious(input, RestartCounts{hostID: {"web": 3, "db": 4}})
 	wantObservations := []string{
 		finding.CheckContainerState + "|web:exit|" + finding.SeverityWarning,
-		finding.CheckContainerState + "|web:health|" + finding.SeverityWarning,
 		finding.CheckContainerState + "|web:restarts|" + finding.SeverityWarning,
 		finding.CheckDiskPressure + "|/|" + finding.SeverityWarning,
 		finding.CheckDiskPressure + "|/:inode|" + finding.SeverityCritical,
 		finding.CheckDiskPressure + "|/var|" + finding.SeverityCritical,
-		finding.CheckOOMKill + "|java@123|" + finding.SeverityCritical,
-		finding.CheckOOMKill + "|opencode@125|" + finding.SeverityCritical,
-		finding.CheckOOMKill + "|tail@124|" + finding.SeverityWarning,
+		finding.CheckOOMKill + "|java|" + finding.SeverityCritical,
+		finding.CheckOOMKill + "|opencode|" + finding.SeverityCritical,
+		finding.CheckOOMKill + "|tail:cgroup|" + finding.SeverityWarning,
 		finding.CheckSystemdFailed + "|foo.service|" + finding.SeverityWarning,
 	}
 	sort.Strings(wantObservations)
@@ -379,7 +378,6 @@ func TestStoppedSablierContainerIsNotAFinding(t *testing.T) {
 	batch := EvaluateWithPrevious(input, nil)
 	want := []string{
 		finding.CheckContainerState + "|plain:exit|" + finding.SeverityWarning,
-		finding.CheckContainerState + "|plain:health|" + finding.SeverityWarning,
 		finding.CheckContainerState + "|speaker-inference:health|" + finding.SeverityWarning,
 	}
 	if got := observationKeys(batch); !reflect.DeepEqual(got, want) {
@@ -447,5 +445,31 @@ func TestContainerStateNotApplicableIsCoveredWithoutFindings(t *testing.T) {
 		if len(malformed.Inventories) != 0 {
 			t.Fatalf("data %s: malformed data must not replace the inventory: %#v", data, malformed.Inventories)
 		}
+	}
+}
+
+func TestMemoryKillsAreOneFindingPerProgram(t *testing.T) {
+	observations, err := evaluateOOM(uuid.New(), []byte(`[
+		{"process":"java","at":"1798532491840181","scope":"cgroup"},
+		{"process":"java","at":"1798503575651766","scope":"cgroup"},
+		{"process":"java","at":"1798546553993239","scope":"system"},
+		{"process":"java","at":"1798507533399728","scope":"cgroup"},
+		{"process":"smbd","at":"boot 2026-12-01T00:00:00Z"},
+		{"process":"smbd","at":"boot 2026-12-01T00:00:00Z"}
+	]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, o := range observations {
+		got = append(got, o.Subject+" "+o.Severity+" "+string(o.Evidence))
+	}
+	want := []string{
+		`java:cgroup warning {"process":"java","scope":"cgroup","count":3,"first":"2026-12-29T00:19:35.651766Z","last":"2026-12-29T08:21:31.840181Z"}`,
+		`java critical {"process":"java","scope":"system","count":1,"first":"2026-12-29T12:15:53.993239Z","last":"2026-12-29T12:15:53.993239Z"}`,
+		`smbd critical {"process":"smbd","count":2}`,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("observations = %q\nwant %q", got, want)
 	}
 }

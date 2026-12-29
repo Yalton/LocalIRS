@@ -15,6 +15,12 @@ model {
     metadata { source 'playbooks/roles/image_stale/files/localirs-image-stale.py:65-75' }
   }
 
+  ntfy = external 'ntfy server' {
+    #outside_repo
+    description 'Delivers the messages to the phone.'
+    metadata { source 'internal/notify/ntfy.go' }
+  }
+
   extend ansiblebox.localirs {
     api = container 'LocalIRS service' {
       description 'Go HTTP service with an in-process scheduler and shared PostgreSQL-backed services.'
@@ -45,7 +51,7 @@ model {
         }
       }
       http = component 'HTTP API' {
-        description 'Serves health, findings, suppression, and container inventory endpoints with token-based access.'
+        description 'Serves health, findings, the image report, suppression, and container inventory endpoints with token-based access, and the same data over MCP.'
         metadata {
           source 'internal/httpapi'
           entry 'internal/httpapi/server.go:NewHandler'
@@ -93,6 +99,27 @@ model {
           entry 'internal/inventory/inventory.go:Parse'
         }
       }
+      alerts = component 'Alerts file' {
+        description 'Reads playbooks/alerts.yml: the services that must reach the phone, and the containers stopped on purpose.'
+        metadata {
+          source 'internal/alerts'
+          entry 'internal/alerts/alerts.go:Parse'
+        }
+      }
+      notify = component 'Phone messages' {
+        description 'Compares open findings with what the phone was told, and sends the difference to ntfy.'
+        metadata {
+          source 'internal/notify'
+          entry 'internal/notify/ntfy.go:Notifier.Run'
+        }
+      }
+      maintenance = component 'Maintenance windows' {
+        description 'Reads playbooks/maintenance.yml: planned restarts that must not send a message.'
+        metadata {
+          source 'internal/maintenance'
+          entry 'internal/maintenance/maintenance.go:Parse'
+        }
+      }
       storage = component 'PostgreSQL storage' {
         description 'Applies embedded SQL migrations and persists hosts, sweep runs, findings, and containers.'
         metadata {
@@ -128,91 +155,110 @@ model {
     }
 
 
-    // Cross-component import relations
-    api.entrypoint -> api.app 'Loads config and assembles services' {
-      metadata { source 'cmd/localirs/main.go:20' }
+    // Cross-component import relations; tests/test_architecture.py compares
+    // them with the imports in the code.
+    api.app -> api.alerts 'Reads the alerts file' {
+      metadata { source 'internal/app/app.go' }
     }
-    api.entrypoint -> api.collect 'Starts sweep scheduler and reads prune interval' {
-      metadata { source 'cmd/localirs/main.go:21' }
-    }
-    api.entrypoint -> api.inventory 'Parses Ansible inventory at startup' {
-      metadata { source 'cmd/localirs/main.go:22' }
-    }
-    api.entrypoint -> api.storage 'Applies embedded database migrations' {
-      metadata { source 'cmd/localirs/main.go:23' }
-    }
-
     api.app -> api.auth 'Constructs bearer token validators' {
-      metadata { source 'internal/app/app.go:9' }
+      metadata { source 'internal/app/app.go' }
     }
     api.app -> api.collect 'Wires ExecRunner and Scheduler' {
-      metadata { source 'internal/app/app.go:10' }
+      metadata { source 'internal/app/app.go' }
     }
     api.app -> api.host 'Wires host registry service' {
-      metadata { source 'internal/app/app.go:11' }
+      metadata { source 'internal/app/app.go' }
     }
     api.app -> api.http 'Wires HTTP API handler' {
-      metadata { source 'internal/app/app.go:12' }
+      metadata { source 'internal/app/app.go' }
+    }
+    api.app -> api.maintenance 'Reads the maintenance windows' {
+      metadata { source 'internal/app/app.go' }
+    }
+    api.app -> api.notify 'Wires the phone messages' {
+      metadata { source 'internal/app/app.go' }
     }
     api.app -> api.rules 'Wires rules evaluator service' {
-      metadata { source 'internal/app/app.go:13' }
+      metadata { source 'internal/app/app.go' }
     }
     api.app -> api.storage 'Wires Postgres storage repository' {
-      metadata { source 'internal/app/app.go:14' }
+      metadata { source 'internal/app/app.go' }
     }
     api.app -> api.sweep 'Wires sweep ingestion service' {
-      metadata { source 'internal/app/app.go:15' }
+      metadata { source 'internal/app/app.go' }
     }
-
+    api.collect -> api.sweep 'Submits sweep command output for ingestion' {
+      metadata { source 'internal/collect/scheduler.go' }
+    }
+    api.entrypoint -> api.app 'Loads config and assembles services' {
+      metadata { source 'cmd/localirs/main.go' }
+    }
+    api.entrypoint -> api.collect 'Starts sweep scheduler and reads prune interval' {
+      metadata { source 'cmd/localirs/main.go' }
+    }
+    api.entrypoint -> api.http 'Serves the watch route' {
+      metadata { source 'cmd/localirs/main.go' }
+    }
+    api.entrypoint -> api.inventory 'Parses Ansible inventory at startup' {
+      metadata { source 'cmd/localirs/main.go' }
+    }
+    api.entrypoint -> api.storage 'Applies embedded database migrations' {
+      metadata { source 'cmd/localirs/main.go' }
+    }
+    api.finding -> api.host 'References host models in evaluation inputs' {
+      metadata { source 'internal/finding/model.go' }
+    }
+    api.host -> api.inventory 'Reconciles parsed inventory entries' {
+      metadata { source 'internal/host/service.go' }
+    }
     api.http -> api.auth 'Validates operator and reader Bearer tokens' {
-      metadata { source 'internal/httpapi/server.go:12' }
+      metadata { source 'internal/httpapi/server.go' }
     }
     api.http -> api.finding 'Queries findings and container inventory' {
-      metadata { source 'internal/httpapi/server.go:13' }
+      metadata { source 'internal/httpapi/containers.go' }
     }
     api.http -> api.sweep 'Ingests sweep payloads and reads last run status' {
-      metadata { source 'internal/httpapi/server.go:14' }
+      metadata { source 'internal/httpapi/server.go' }
     }
-
-    api.collect -> api.sweep 'Submits sweep command output for ingestion' {
-      metadata { source 'internal/collect/scheduler.go:19' }
+    api.maintenance -> api.finding 'Matches findings against the open windows' {
+      metadata { source 'internal/maintenance/maintenance.go' }
     }
-
-    api.sweep -> api.finding 'Builds observations and finding batches' {
-      metadata { source 'internal/sweep/service.go:16' }
+    api.notify -> api.alerts 'Learns the services, waits and first steps' {
+      metadata { source 'internal/notify/ntfy.go' }
     }
-    api.sweep -> api.host 'Looks up and reconciles reported hosts' {
-      metadata { source 'internal/sweep/service.go:17' }
+    api.notify -> api.finding 'Reads open problems and sent alerts' {
+      metadata { source 'internal/notify/ntfy.go' }
     }
-
+    api.rules -> api.alerts 'Learns which services and containers to judge' {
+      metadata { source 'internal/rules/fast.go' }
+    }
     api.rules -> api.finding 'Produces observations and coverage batches' {
-      metadata { source 'internal/rules/fast.go:15' }
+      metadata { source 'internal/rules/fast.go' }
     }
-
-    api.finding -> api.host 'References host models in evaluation inputs' {
-      metadata { source 'internal/finding/model.go:15' }
-    }
-
-    api.host -> api.inventory 'Reconciles parsed inventory entries' {
-      metadata { source 'internal/host/service.go:10' }
-    }
-
     api.storage -> api.finding 'Persists and queries findings and container state' {
-      metadata { source 'internal/storage/findings.go:17' }
+      metadata { source 'internal/storage/notifier.go' }
     }
     api.storage -> api.host 'Persists and reconciles host registry rows' {
-      metadata { source 'internal/storage/hosts.go:10' }
+      metadata { source 'internal/storage/hosts.go' }
+    }
+    api.storage -> api.maintenance 'Records findings in a window as suppressed' {
+      metadata { source 'internal/storage/postgres.go' }
     }
     api.storage -> api.sweep 'Persists sweep records and run history' {
-      metadata { source 'internal/storage/sweeps.go:12' }
+      metadata { source 'internal/storage/postgres.go' }
     }
-
+    api.sweep -> api.finding 'Builds observations and finding batches' {
+      metadata { source 'internal/sweep/service.go' }
+    }
+    api.sweep -> api.host 'Looks up and reconciles reported hosts' {
+      metadata { source 'internal/sweep/service.go' }
+    }
 
     // Runtime-only and outside-dependency relations
     api.entrypoint -> api.host 'Reconciles host registry at startup' {
       metadata {
         runtime 'yes'
-        source 'cmd/localirs/main.go:79'
+        source 'cmd/localirs/main.go'
       }
     }
     api.collect -> sweeps 'Runs configured sweep wrapper via sh -c' {
@@ -225,6 +271,12 @@ model {
       metadata {
         runtime 'yes'
         source 'internal/storage/postgres.go:14-23'
+      }
+    }
+    api.notify -> ntfy 'Sends messages over HTTP' {
+      metadata {
+        runtime 'yes'
+        source 'internal/notify/ntfy.go'
       }
     }
     sweeps -> audited_hosts 'Collects evidence over Ansible' {
@@ -264,13 +316,13 @@ views {
   view localirs_architecture of ansiblebox.localirs {
     title 'LocalIRS — Container Overview'
     description 'C3 container overview of LocalIRS Go API, Ansible sweep playbooks, PostgreSQL, and external hosts/registries.'
-    include ansiblebox.localirs.*, audited_hosts, registries
+    include ansiblebox.localirs.*, audited_hosts, registries, ntfy
     autoLayout LeftRight
   }
   view localirs_api of ansiblebox.localirs.api {
     title 'LocalIRS Go Service — Ingestion & Query Pipeline'
     description 'HTTP API, auth, sweep collector/ingestion, rules evaluator, findings, host registry, inventory, and PostgreSQL storage.'
-    include ansiblebox.localirs.api.http, ansiblebox.localirs.api.auth, ansiblebox.localirs.api.collect, ansiblebox.localirs.api.sweep, ansiblebox.localirs.api.rules, ansiblebox.localirs.api.finding, ansiblebox.localirs.api.host, ansiblebox.localirs.api.inventory, ansiblebox.localirs.api.storage
+    include ansiblebox.localirs.api.http, ansiblebox.localirs.api.auth, ansiblebox.localirs.api.collect, ansiblebox.localirs.api.sweep, ansiblebox.localirs.api.rules, ansiblebox.localirs.api.finding, ansiblebox.localirs.api.host, ansiblebox.localirs.api.inventory, ansiblebox.localirs.api.alerts, ansiblebox.localirs.api.notify, ansiblebox.localirs.api.maintenance, ntfy, ansiblebox.localirs.api.storage
     autoLayout TopBottom
   }
   view localirs_sweeps of ansiblebox.localirs.sweeps {

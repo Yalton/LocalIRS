@@ -232,12 +232,19 @@ func IDFor(hostID uuid.UUID, check, subject string) string {
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
+// Query filters the findings list. The image checks are left out unless Check
+// names one: they have a report of their own (ImageReport), and there are far
+// more of them than of everything else together.
 type Query struct {
 	Host     string
 	Check    string
 	Status   string
 	Severity string
 }
+
+// ImageChecks are the checks about container images that the image report
+// covers.
+var ImageChecks = []string{CheckImageCVE, CheckImageStale}
 
 type Suppression struct {
 	ID             uuid.UUID

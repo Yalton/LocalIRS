@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -41,6 +43,8 @@ type StateRepository interface {
 type Service struct {
 	state    StateRepository
 	services []alerts.Service
+	// stopped names the containers that are stopped on purpose, by machine.
+	stopped map[string][]string
 }
 
 func NewService(state StateRepository) *Service {
@@ -50,6 +54,14 @@ func NewService(state StateRepository) *Service {
 // WithServices sets the important services the fast sweep must find running.
 func (s *Service) WithServices(services []alerts.Service) *Service {
 	s.services = services
+	return s
+}
+
+// WithStopped sets the containers that are stopped on purpose, by machine.
+// They are no finding while they are stopped; a running one is checked like
+// any other.
+func (s *Service) WithStopped(byMachine map[string][]string) *Service {
+	s.stopped = byMachine
 	return s
 }
 
@@ -76,12 +88,36 @@ func (s *Service) Evaluate(ctx context.Context, input finding.Input) (finding.Ba
 		if err != nil {
 			return finding.Batch{}, fmt.Errorf("load container restart state: %w", err)
 		}
-		return evaluateServices(EvaluateWithPrevious(input, RestartCounts(previous)), input, s.services, RestartCounts(previous)), nil
+		batch := leaveOutStopped(EvaluateWithPrevious(input, RestartCounts(previous)), input, s.stopped)
+		return evaluateServices(batch, input, s.services, RestartCounts(previous)), nil
 	case "slow":
 		return EvaluateSlow(input), nil
 	default:
 		return finding.Batch{}, fmt.Errorf("%w: %q", ErrUnknownSweep, input.Sweep)
 	}
+}
+
+// leaveOutStopped drops the findings about containers that exited and are
+// named as stopped on purpose.
+func leaveOutStopped(batch finding.Batch, input finding.Input, stopped map[string][]string) finding.Batch {
+	expected := map[uuid.UUID]map[string]bool{}
+	for _, item := range input.Hosts {
+		for _, name := range stopped[item.Host.Name] {
+			if expected[item.Host.ID] == nil {
+				expected[item.Host.ID] = map[string]bool{}
+			}
+			expected[item.Host.ID][name+":exit"] = true
+		}
+	}
+	kept := make([]finding.Observation, 0, len(batch.Observations))
+	for _, o := range batch.Observations {
+		if o.Check == finding.CheckContainerState && expected[o.HostID][o.Subject] {
+			continue
+		}
+		kept = append(kept, o)
+	}
+	batch.Observations = kept
+	return batch
 }
 
 // Evaluate applies the fast rule pack with an empty previous state. It is the
@@ -318,13 +354,16 @@ func evaluateContainers(hostID uuid.UUID, raw json.RawMessage, previous map[stri
 		})
 		// Sablier stops idle on-demand containers itself, so a stopped one is
 		// expected: its exit code is Sablier's stop (137 after the stop
-		// timeout) and its health status is left over from before the stop.
+		// timeout).
 		// A running one is checked like any other container.
-		sablierStopped := entry.Sablier && !strings.EqualFold(entry.State, "running")
+		running := strings.EqualFold(entry.State, "running")
+		sablierStopped := entry.Sablier && !running
 		if strings.EqualFold(entry.State, "exited") && entry.ExitCode != 0 && !sablierStopped {
 			observations = append(observations, containerObservation(hostID, name+":exit", entry))
 		}
-		if strings.EqualFold(entry.Health, "unhealthy") && !sablierStopped {
+		// Docker keeps the last health status of a stopped container, so only
+		// a running one can be unhealthy.
+		if strings.EqualFold(entry.Health, "unhealthy") && running {
 			observations = append(observations, containerObservation(hostID, name+":health", entry))
 		}
 		previousCount, hadPrevious := previous[name]
@@ -379,19 +418,67 @@ func evaluateOOM(hostID uuid.UUID, raw json.RawMessage) ([]finding.Observation, 
 	if err := decodeArray(raw, &entries); err != nil {
 		return nil, err
 	}
-	var observations []finding.Observation
+	kills := map[string]*oomKills{}
+	var order []string
 	for _, entry := range entries {
 		process := strings.TrimSpace(entry.Process)
 		at := strings.TrimSpace(entry.At)
 		if process == "" || at == "" {
 			return nil, fmt.Errorf("oom event must include process and at")
 		}
+		severity := oomSeverity(entry.Scope)
+		subject := process
+		if severity != finding.SeverityCritical {
+			subject += ":cgroup"
+		}
+		group := kills[subject]
+		if group == nil {
+			group = &oomKills{Process: process, Scope: strings.TrimSpace(entry.Scope), severity: severity}
+			kills[subject] = group
+			order = append(order, subject)
+		}
+		group.Count++
+		if killed, ok := oomTime(at); ok {
+			if group.First == nil || killed.Before(*group.First) {
+				group.First = &killed
+			}
+			if group.Last == nil || killed.After(*group.Last) {
+				group.Last = &killed
+			}
+		}
+	}
+	var observations []finding.Observation
+	for _, subject := range order {
 		observations = append(observations, finding.Observation{
-			HostID: hostID, Check: finding.CheckOOMKill, Subject: process + "@" + at,
-			Severity: oomSeverity(entry.Scope), Evidence: evidence(entry),
+			HostID: hostID, Check: finding.CheckOOMKill, Subject: subject,
+			Severity: kills[subject].severity, Evidence: evidence(kills[subject]),
 		})
 	}
 	return observations, nil
+}
+
+// oomKills is one finding: every kill of one program on one host in the last
+// day. Kills at a container's own limit are counted apart from kills because
+// the host ran out, since only the second kind is critical.
+type oomKills struct {
+	Process string `json:"process"`
+	Scope   string `json:"scope,omitempty"`
+	Count   int    `json:"count"`
+	// First and Last are missing when the collector knows no times: FreeBSD
+	// logs only that a kill happened since the last boot.
+	First *time.Time `json:"first,omitempty"`
+	Last  *time.Time `json:"last,omitempty"`
+
+	severity string
+}
+
+// oomTime reads journald's timestamp: microseconds since 1970.
+func oomTime(at string) (time.Time, bool) {
+	micros, err := strconv.ParseInt(at, 10, 64)
+	if err != nil || micros <= 0 {
+		return time.Time{}, false
+	}
+	return time.UnixMicro(micros).UTC(), true
 }
 
 // oomSeverity rates a kill inside a memory-limited cgroup (a container at its

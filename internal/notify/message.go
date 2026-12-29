@@ -97,10 +97,15 @@ func (n *Notifier) problemMessage(group []finding.Finding, now time.Time) messag
 			first = "Look at the pool's disks on " + f.HostName + " before you restart anything."
 		}
 	case f.Check == finding.CheckOOMKill:
-		process, _, _ := strings.Cut(f.Subject, "@")
+		if last := lastKill(f); last != nil {
+			since = n.clock(*last, now)
+		}
 		title = f.HostName + " ran out of memory"
-		body = fmt.Sprintf("%s ran out of memory at %s, so the system stopped the program %s.", f.HostName, since, process)
-		first = "Check that " + process + " is running again."
+		body = fmt.Sprintf("%s ran out of memory at %s, so the system stopped the program %s.", f.HostName, since, f.Subject)
+		if count := oomEvidence(f).Count; count > 1 {
+			body += fmt.Sprintf(" That happened %d times in the last day.", count)
+		}
+		first = "Check that " + f.Subject + " is running again."
 	default:
 		title = fmt.Sprintf("%s: %s", f.HostName, strings.ReplaceAll(f.Check, "_", " "))
 		body = fmt.Sprintf("%s on %s, since %s.", f.Subject, f.HostName, since)
@@ -113,6 +118,25 @@ func (n *Notifier) problemMessage(group []finding.Finding, now time.Time) messag
 		body += fmt.Sprintf("\nThere are %d more like this on %s.", extra, f.HostName)
 	}
 	return message{title: title, body: body + "\nFirst: " + first, priority: "urgent", tags: "rotating_light"}
+}
+
+type oomKills struct {
+	Count int        `json:"count"`
+	Last  *time.Time `json:"last"`
+}
+
+func oomEvidence(f finding.Finding) (ev oomKills) {
+	_ = json.Unmarshal(f.Evidence, &ev)
+	return ev
+}
+
+// lastKill is when an oom_kill finding's program was last killed, or nil when
+// that is not known.
+func lastKill(f finding.Finding) *time.Time {
+	if f.Check != finding.CheckOOMKill {
+		return nil
+	}
+	return oomEvidence(f).Last
 }
 
 // overMessage says that a problem the phone was told about has ended.

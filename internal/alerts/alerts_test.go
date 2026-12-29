@@ -105,3 +105,34 @@ func TestShippedAlertsFileMatchesTheShippedInventory(t *testing.T) {
 		}
 	}
 }
+
+func TestStoppedOnPurpose(t *testing.T) {
+	const services = `
+services:
+  - {name: Forge, machine: web, look_for: [container forge]}
+  - {name: Off, machine: web, look_for: [container spare], alert: off}
+`
+	cfg, err := Parse([]byte(services + `
+stopped_on_purpose:
+  - {machine: web, containers: [spare, old-one]}
+  - {machine: pi, containers: [forge]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Stopped; len(got) != 2 || strings.Join(got["web"], ",") != "spare,old-one" || strings.Join(got["pi"], ",") != "forge" {
+		t.Fatalf("stopped = %v", got)
+	}
+	if err := cfg.CheckMachines([]string{"web"}); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `"pi"`) {
+		t.Fatalf("err = %v, want the unknown machine named", err)
+	}
+	for name, entry := range map[string]string{
+		"needed by a service": "{machine: web, containers: [forge]}",
+		"no machine":          "{containers: [old-one]}",
+		"not a name":          "{machine: web, containers: [\"old one\"]}",
+	} {
+		if _, err := Parse([]byte(services + "stopped_on_purpose:\n  - " + entry + "\n")); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+}

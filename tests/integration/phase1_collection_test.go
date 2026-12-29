@@ -477,6 +477,14 @@ func TestPhase1CollectionSlowFixtureFindingsLinkToTheirRun(t *testing.T) {
 		t.Fatalf("list slow findings: %v", err)
 	}
 
+	for _, check := range finding.ImageChecks {
+		images, err := store.ListFindings(ctx, finding.Query{Check: check}, collectedAt.Add(time.Hour))
+		if err != nil {
+			t.Fatalf("list %s findings: %v", check, err)
+		}
+		findings = append(findings, images...)
+	}
+
 	counts := map[string]int{}
 	for _, item := range findings {
 		if item.DatasetID != slowRun.ID {

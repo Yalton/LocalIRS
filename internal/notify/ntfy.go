@@ -210,10 +210,18 @@ func lasting(check string) bool {
 	return check != finding.CheckOOMKill
 }
 
+// killedSince reports whether a program was killed for lack of memory again
+// after the last message about it. All its kills of a day are one finding, and
+// a new kill is news.
+func killedSince(f finding.Finding, sent time.Time) bool {
+	last := lastKill(f)
+	return last != nil && last.After(sent)
+}
+
 func (n *Notifier) sendNew(ctx context.Context, now time.Time, problems []finding.Finding, sentAlerts []finding.Alert) error {
-	told := make(map[string]bool, len(sentAlerts))
+	told := make(map[string]time.Time, len(sentAlerts))
 	for _, a := range sentAlerts {
-		told[a.FindingID] = true
+		told[a.FindingID] = a.LastSentAt
 	}
 	lastSent := map[string]time.Time{}
 	if n.cfg.Cooldown > 0 {
@@ -229,7 +237,10 @@ func (n *Notifier) sendNew(ctx context.Context, now time.Time, problems []findin
 	var groups [][]finding.Finding
 	index := map[string]int{}
 	for _, f := range problems {
-		if told[f.FindingID] || !n.speaksFor(f.Check, f.Subject) || !n.audible(f, now, hostsDown) || !n.confirmed(f, now) {
+		if at, ok := told[f.FindingID]; ok && !killedSince(f, at) {
+			continue
+		}
+		if !n.speaksFor(f.Check, f.Subject) || !n.audible(f, now, hostsDown) || !n.confirmed(f, now) {
 			continue
 		}
 		if n.cfg.Cooldown > 0 && !isDown(f.Check) {

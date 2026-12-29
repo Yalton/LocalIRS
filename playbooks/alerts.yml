@@ -20,6 +20,9 @@
 #
 # A machine that stops answering has its own message, for every machine in
 # inventory.yml, so it needs no entry here.
+#
+# At the end of this file, stopped_on_purpose names containers that are meant
+# to be stopped, so they do not fill the findings list.
 
 # Times in the messages use this zone.
 timezone: America/Chicago
@@ -106,3 +109,28 @@ services:
       - container ombi
     alert: on
     first_step: Open Portainer and look at seedBox. If the vpn container is down, start it first, because the downloads go through it.
+
+# Containers that are meant to be stopped. While they are stopped they are no
+# finding; a running one is checked like any other. Take a name off this list
+# when the container should run again.
+stopped_on_purpose:
+  - machine: databox
+    containers:
+      # Switched off on 2026-12-29.
+      - hoard-share-app-1
+
+  - machine: mlbox
+    containers:
+      # The GPU scheduler starts these when they are needed and stops them
+      # again, and stopping them ends with an error code.
+      - acestep
+      - acestep-ui
+      - kokoro-tts
+      - wan22-comfyui
+      # A distrobox, started by hand.
+      - gamescope-box
+      # Trials that ended on 2026-10-03.
+      - advbot-team-slate-canary-v1-20261002
+      - advbot-team-slate-canary-v1-startupfix-20261002
+      - advbot-team-slate-canary-v1-replayfix-20261002
+      - advbot-team-slate-canary-v2-transport-20261002

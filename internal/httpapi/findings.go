@@ -80,6 +80,7 @@ type suppressionResponse struct {
 
 func (h *handler) registerFindingRoutes() {
 	h.mux.HandleFunc("GET /api/v1/findings", h.handleFindingsList)
+	h.mux.HandleFunc("GET /api/v1/reports/images", h.handleImageReport)
 	h.mux.HandleFunc("POST /api/v1/findings/{id}/ack", h.handleFindingAck)
 	h.mux.HandleFunc("POST /api/v1/findings/{id}/suppress", h.handleFindingSuppress)
 	h.mux.HandleFunc("GET /api/v1/suppressions", h.handleSuppressionsList)

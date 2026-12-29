@@ -394,6 +394,22 @@ func TestAStormIsOneMessageAndTheRestFollowsTheCooldown(t *testing.T) {
 	w.wantTitles(w.cycle(0))
 	w.wantTitles(w.cycle(4 * time.Hour))
 	w.wantTitles(w.cycle(time.Hour), "games ran out of memory")
+	// A program that was already reported is news only when it is killed again.
+	java := w.open("games", finding.CheckOOMKill, "dotnet")
+	kill := func(count int) {
+		w.change(java, func(f *finding.Finding) {
+			f.Evidence = []byte(fmt.Sprintf(`{"process":"dotnet","count":%d,"last":%q}`, count, w.clock.Format(time.RFC3339)))
+		})
+	}
+	kill(1)
+	w.wantTitles(w.cycle(7*time.Hour), "games ran out of memory")
+	w.wantTitles(w.cycle(7 * time.Hour))
+	kill(2)
+	again := w.cycle(time.Minute)
+	w.wantTitles(again, "games ran out of memory")
+	if !strings.Contains(again[0].Body, "stopped the program dotnet. That happened 2 times in the last day.") {
+		t.Fatalf("body = %q", again[0].Body)
+	}
 	// A killed process has no "over" and no reminder.
 	for id := range w.store.findings {
 		w.resolve(id)

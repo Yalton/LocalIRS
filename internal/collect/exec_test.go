@@ -215,7 +215,7 @@ func TestExecRunnerSettingsForTheRunReplaceInheritedOnes(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	environment := string(output.Stdout)
-	if !strings.Contains(environment, "LOCALIRS_SWEEP_TIMEOUT_SECONDS=220\n") || strings.Contains(environment, "999") {
+	if !strings.Contains(environment, "LOCALIRS_SWEEP_TIMEOUT_SECONDS=220\n") || strings.Contains(environment, "LOCALIRS_SWEEP_TIMEOUT_SECONDS=999") {
 		t.Fatalf("the run's own setting did not replace the inherited one:\n%s", environment)
 	}
 	if strings.Count(environment, "LOCALIRS_SWEEP_TIMEOUT_SECONDS=") != 1 {

@@ -14,7 +14,8 @@
 #
 # debian-template (300) is deliberately absent: it is a template, not a running
 # guest, so nothing sweeps it and its absence must never look like a failure.
-# pi-one, pi-two, kasm, and proxbox are offline, while proxlink,
+# pi-one, pi-two, kasm, and proxbox are offline, and botbox (209) was switched
+# off by the owner on 2026-12-29 (homelab-lhv3), while proxlink,
 # godmachine, and nexus are Proxmox hosts outside the SSH sweep scope. All of
 # them are intentionally absent from this production inventory. truenas is
 # TrueNAS CORE (FreeBSD) and runs the unprivileged FreeBSD collectors.
@@ -55,8 +56,6 @@ all:
           ansible_remote_tmp: /tmp/.ansible-yalt
           localirs_platform: freebsd
           localirs_zpool_health: true
-        botbox:
-          localirs_vmid: 209
         gameServers:
           localirs_vmid: 210
         webBox:

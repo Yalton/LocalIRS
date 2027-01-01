@@ -176,9 +176,17 @@ func run(logger *slog.Logger) error {
 	if cfg.Ntfy.Partial() {
 		logger.Warn("ntfy notifier is off: LOCALIRS_NTFY_URL and LOCALIRS_NTFY_TOPIC must both be set")
 	}
+	if names := services.Alerts.ToAgent(); len(names) > 0 && !(cfg.Ntfy.Enabled() && cfg.Mail.Enabled()) {
+		logger.Warn("messages to an agent are off: LOCALIRS_MAIL_URL, LOCALIRS_MAIL_MAILBOX and LOCALIRS_MAIL_TOKEN must be set, and the ntfy notifier must be on; the phone is told instead", "services", names)
+	} else if cfg.Mail.Partial() {
+		logger.Warn("messages to an agent are off: LOCALIRS_MAIL_URL, LOCALIRS_MAIL_MAILBOX and LOCALIRS_MAIL_TOKEN must all be set")
+	}
 	stopNotifier := func() {}
 	if services.Notifier != nil {
 		logger.Info("ntfy notifier configured", "url", cfg.Ntfy.URL, "topic", cfg.Ntfy.Topic, "checks", cfg.Ntfy.Checks, "interval", cfg.Ntfy.Interval, "cooldown", cfg.Ntfy.Cooldown)
+		if cfg.Mail.Enabled() {
+			logger.Info("messages to an agent configured", "url", cfg.Mail.URL, "mailbox", cfg.Mail.Mailbox, "services", services.Alerts.ToAgent())
+		}
 		notifierCtx, cancelNotifier := context.WithCancel(stop)
 		notifierDone := make(chan struct{})
 		go func() {

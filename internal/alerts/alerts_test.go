@@ -20,6 +20,7 @@ services:
     look_for: [container forge, container forge-db]
     alert: on
     wait: 15m
+    send_to: both
     first_step: Look at it.
   - name: Tunnel
     machine: pi
@@ -42,6 +43,9 @@ services:
 	if on[0].Wait != 15*time.Minute || len(on[0].Containers) != 2 || on[0].FirstStep != "Look at it." {
 		t.Fatalf("first service = %+v", on[0])
 	}
+	if on[1].SendTo != SendToPhone || !on[0].SendTo.Phone() || !on[0].SendTo.Agent() || strings.Join(cfg.ToAgent(), ",") != "Forge" {
+		t.Fatalf("send_to = %q and %q: the phone is the default", on[0].SendTo, on[1].SendTo)
+	}
 	units := cfg.UnitsByMachine()
 	if len(units) != 1 || len(units["pi"]) != 1 {
 		t.Fatalf("units = %v: only machines with a watched unit belong here", units)
@@ -58,6 +62,7 @@ func TestParseRefusesMistakes(t *testing.T) {
 	const good = "services:\n  - name: A\n    machine: m\n    look_for: [container a]\n"
 	for name, text := range map[string]string{
 		"unknown key":       good + "    alrt: off\n",
+		"unknown reader":    good + "    send_to: pager\n",
 		"no machine":        "services:\n  - name: A\n    look_for: [container a]\n",
 		"nothing to look":   "services:\n  - name: A\n    machine: m\n",
 		"bare name":         "services:\n  - name: A\n    machine: m\n    look_for: [a]\n",

@@ -4,15 +4,17 @@ LocalIRS watches the machines of a homelab. Every five minutes it looks at each
 machine over Ansible, and once a day it looks more closely. What is wrong
 becomes a *finding*, which agents and tools read over an API. When something
 important dies, LocalIRS sends a message to the phone through
-[ntfy](https://ntfy.sh), and another one when it is over.
+[ntfy](https://ntfy.sh) or to an agent's mailbox, and another one when it is
+over.
 
 It is one Go program with a PostgreSQL database and a set of Ansible playbooks.
 
-## Phone messages
+## Messages
 
 **To change which services send a message, edit
 [`playbooks/alerts.yml`](playbooks/alerts.yml).** It is a commented list: the
-service's name, its machine, what to look for, on or off, and what to do first.
+service's name, its machine, what to look for, on or off, who is told, and what
+to do first.
 Merge the change; the deploy carries it to the server and restarts LocalIRS. No
 code changes. A typing mistake, or a machine that is not in the inventory,
 fails the checks on the pull request.
@@ -34,6 +36,16 @@ first. A second message says when it is over. While it is not, one reminder a
 day follows. A program that was stopped because the memory ran out is an event
 and not a state, so it has neither. More than five messages at once go out as
 one summary.
+
+### Phone or agent
+
+`send_to` on a service says who is told: `phone` (the default), `agent` or
+`both`. Only services have this choice. Everything else goes to the phone: a
+machine that does not answer, or one LocalIRS cannot look at, may have taken the
+agent or its mail with it. When a message cannot be mailed, the phone gets it
+instead, and the agent gets it once its mail works again. Whoever was told that
+something is wrong is also told when it is over. The settings are in
+[docs/configuration.md](docs/configuration.md).
 
 What never sends a message:
 
@@ -69,7 +81,8 @@ LocalIRS cannot report the loss of something it needs itself.
 |---|---|
 | The machine LocalIRS runs on (ansibleBox), or the Proxmox server under it | Nothing from LocalIRS |
 | The home network, the internet connection, or the whole rack | Nothing from LocalIRS |
-| The ntfy server | Nothing until it is back; then what is still wrong is sent |
+| The ntfy server | Nothing on the phone until it is back; then what is still wrong is sent |
+| The agent's mail service | The phone gets those messages |
 | LocalIRS itself, or its database | Nothing from LocalIRS |
 
 So something on another machine has to watch LocalIRS, and send its message
@@ -145,7 +158,8 @@ owns them.
 2. Put your services in `playbooks/alerts.yml`, and your regular restarts in
    `playbooks/maintenance.yml`.
 3. Copy `.env.example`, set `LOCALIRS_AUTH_TOKEN` to a long random value, and
-   set `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` for the messages.
+   set `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` for the messages. The
+   `LOCALIRS_MAIL_` settings are for messages to an agent.
 4. Set up the service and the settings of the daily sweep as
    [docs/operations.md](docs/operations.md) describes.
 5. Let something on another machine watch `/healthz/watch`.

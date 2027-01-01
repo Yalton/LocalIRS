@@ -2,8 +2,11 @@ package notify
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,14 +21,29 @@ const (
 	maxBodyBytes     = 3500
 )
 
-type message struct {
-	title, body, priority, tags string
+// priorityOver marks the message that a problem has ended.
+const priorityOver = "default"
+
+// Message is one message, in the terms of ntfy: Priority and Tags are its
+// names. Ref is the same when the same message is sent a second time.
+type Message struct {
+	Title, Body, Priority, Tags string
+	Ref                         string
+}
+
+// reference makes a message's Ref from its text, from the problems it is about
+// and from what the caller already put there.
+func reference(m Message, ids []string) string {
+	ids = append([]string(nil), ids...)
+	sort.Strings(ids)
+	sum := sha256.Sum256([]byte(strings.Join(append(ids, m.Title, m.Body, m.Ref), "\x00")))
+	return "localirs-" + hex.EncodeToString(sum[:16])
 }
 
 // problemMessage says in plain words what is wrong, since when, on which
 // machine, and what to do first. The findings share one host and check; the
 // first is described and the rest are counted.
-func (n *Notifier) problemMessage(group []finding.Finding, now time.Time) message {
+func (n *Notifier) problemMessage(group []finding.Finding, now time.Time) Message {
 	f := group[0]
 	since := n.clock(f.EpisodeStartedAt, now)
 	var title, body, first string
@@ -117,7 +135,7 @@ func (n *Notifier) problemMessage(group []finding.Finding, now time.Time) messag
 	if extra := len(group) - 1; extra > 0 {
 		body += fmt.Sprintf("\nThere are %d more like this on %s.", extra, f.HostName)
 	}
-	return message{title: title, body: body + "\nFirst: " + first, priority: "urgent", tags: "rotating_light"}
+	return Message{Title: title, Body: body + "\nFirst: " + first, Priority: "urgent", Tags: "rotating_light"}
 }
 
 type oomKills struct {
@@ -139,8 +157,8 @@ func lastKill(f finding.Finding) *time.Time {
 	return oomEvidence(f).Last
 }
 
-// overMessage says that a problem the phone was told about has ended.
-func (n *Notifier) overMessage(a finding.Alert, now time.Time) message {
+// overMessage says that a problem someone was told about has ended.
+func (n *Notifier) overMessage(a finding.Alert, now time.Time) Message {
 	end := now
 	if a.ResolvedAt != nil && a.LifecycleStatus == finding.LifecycleResolved {
 		end = *a.ResolvedAt
@@ -172,7 +190,7 @@ func (n *Notifier) overMessage(a finding.Alert, now time.Time) message {
 		title = fmt.Sprintf("Over: %s, %s", a.HostName, strings.ReplaceAll(a.Check, "_", " "))
 		body = fmt.Sprintf("%s on %s is in order again.", a.Subject, a.HostName)
 	}
-	return message{title: title, body: body + " " + lasted + " Nothing needs doing.", priority: "default", tags: "white_check_mark"}
+	return Message{Title: title, Body: body + " " + lasted + " Nothing needs doing.", Priority: priorityOver, Tags: "white_check_mark"}
 }
 
 func (n *Notifier) servicesOn(machine string) []string {

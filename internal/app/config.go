@@ -50,6 +50,8 @@ type Config struct {
 	SweepRetention time.Duration
 	// Ntfy configures the severe-findings phone alert; see NtfyConfig.Enabled.
 	Ntfy NtfyConfig
+	// Mail configures the messages to an agent; see MailConfig.
+	Mail MailConfig
 }
 
 // NtfyConfig is the optional ntfy notifier. It is off unless both URL and
@@ -68,6 +70,21 @@ func (n NtfyConfig) Enabled() bool { return n.URL != "" && n.Topic != "" }
 // Partial reports exactly one of URL and Topic set, which is almost surely a
 // mistake the operator should hear about.
 func (n NtfyConfig) Partial() bool { return (n.URL != "") != (n.Topic != "") }
+
+// MailConfig is how the messages of services with "send_to: agent" or "both"
+// reach an agent: through Vapula's mail service. Token is a secret and is
+// never logged. It adds to Ntfy and does not work without it, because the phone
+// gets what cannot be mailed.
+type MailConfig struct {
+	URL     string
+	Mailbox string
+	Token   string
+}
+
+func (m MailConfig) Enabled() bool { return m.URL != "" && m.Mailbox != "" && m.Token != "" }
+
+// Partial reports that some settings are there and others are not.
+func (m MailConfig) Partial() bool { return m != MailConfig{} && !m.Enabled() }
 
 const DefaultNtfyInterval = 60 * time.Second
 
@@ -212,6 +229,10 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	mail, err := loadMailConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
 		HTTPAddr:            httpAddr,
@@ -227,7 +248,23 @@ func LoadConfigFrom(getenv func(string) string) (Config, error) {
 		SweepStaleFactor:    staleFactor,
 		SweepRetention:      retention,
 		Ntfy:                ntfy,
+		Mail:                mail,
 	}, nil
+}
+
+func loadMailConfig(getenv func(string) string) (MailConfig, error) {
+	cfg := MailConfig{
+		URL:     strings.TrimSpace(getenv("LOCALIRS_MAIL_URL")),
+		Mailbox: strings.TrimSpace(getenv("LOCALIRS_MAIL_MAILBOX")),
+		Token:   strings.TrimSpace(getenv("LOCALIRS_MAIL_TOKEN")),
+	}
+	if cfg.URL != "" {
+		u, err := url.Parse(cfg.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return MailConfig{}, fmt.Errorf("LOCALIRS_MAIL_URL must be an http or https URL")
+		}
+	}
+	return cfg, nil
 }
 
 func loadNtfyConfig(getenv func(string) string) (NtfyConfig, error) {

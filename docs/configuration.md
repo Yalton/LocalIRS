@@ -49,7 +49,7 @@ same list with working defaults):
   `playbooks/alerts.yml`, which ships with the deploy. Without the file no
   service is watched by name, and the start log says so. A file that does not
   parse, or that names a machine the inventory does not have, stops startup.
-  See "Phone messages" in the README.
+  See "Messages" in the README.
 - `LOCALIRS_SWEEP_STALE_FACTOR` -- how many of a sweep's own interval may
   pass before its absence is reported by `/healthz`. Defaults to `2`: one
   missed fast sweep (5 minutes) is tolerated as a transient network blip,
@@ -83,6 +83,26 @@ set (one alone logs a warning at start):
   Default `6h`; `0` sends every finding. What it holds back is sent, as one
   message, when it ends. It never applies to a service or a machine that is
   down.
+
+## Messages to an agent
+
+A service in `playbooks/alerts.yml` with `send_to: agent` or `send_to: both`
+tells an agent through the mail service of Vapula. Settings, off unless all
+three are set (some of them, or none while a service asks for an agent, logs a
+warning at start):
+
+- `LOCALIRS_MAIL_URL` -- the mail service's MCP address, such as
+  `http://vapula.example.lan:8800/mail-mcp`.
+- `LOCALIRS_MAIL_MAILBOX` -- the mailbox that receives the messages.
+- `LOCALIRS_MAIL_TOKEN` -- the token of a Vapula client of its own, which needs
+  one standing mailbox and no other rights. Never logged. To make one, run
+  `vapula client-token localirs --repo localirs/none` on the Vapula server and
+  add the client `localirs` to its `api-clients.json`.
+
+The ntfy settings above must be there too, because the phone is told when a
+message cannot be mailed. To reach an agent another way, write another
+`notify.Sender` (`internal/notify/notifier.go`); Vapula's is in
+`internal/notify/vapula.go`.
 
 ## Maintenance windows
 

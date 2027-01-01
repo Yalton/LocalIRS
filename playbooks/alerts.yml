@@ -1,4 +1,4 @@
-# Which services send a message to the phone when they die.
+# Which services send a message when they die, and to whom.
 #
 # This is the list to edit. Change it here and merge: the deploy copies it to
 # the server and restarts LocalIRS. No code change is needed. A typing mistake
@@ -14,12 +14,18 @@
 #                stopped, failing its own health check, or restarting over
 #                and over.
 #   alert:       on or off.
-#   first_step:  what the message tells you to do first.
+#   send_to:     optional; who is told.
+#                  phone  the phone (this is what happens without the line)
+#                  agent  an agent's mailbox, and the phone stays quiet
+#                  both
+#                A message that cannot be mailed goes to the phone. Leave a
+#                service on the phone when the agent or its mail needs it.
+#   first_step:  what the message tells the reader to do first.
 #   wait:        optional; how long it must be down before a message is sent.
 #                Use it for a service that needs a long time to start.
 #
 # A machine that stops answering has its own message, for every machine in
-# inventory.yml, so it needs no entry here.
+# inventory.yml, so it needs no entry here. That one always goes to the phone.
 #
 # At the end of this file, stopped_on_purpose names containers that are meant
 # to be stopped, so they do not fill the findings list.
@@ -90,6 +96,23 @@ services:
       - container waygate-waygate-1
     alert: on
     first_step: Open Portainer, find the container on ancillabox and read the end of its log. Then start it.
+
+  - name: Vikunja board service
+    machine: ancillabox
+    look_for:
+      - container vikunja-board-board-1
+    alert: on
+    send_to: agent
+    first_step: Read the end of its log on ancillabox with "docker logs --tail 100 vikunja-board-board-1". It is deployed from the repository ancilla/vikunja-board, whose docs/deploy/README.md says how to start it or go back a version.
+
+  # Trial of the mail to an agent (homelab-nlqz), removed right after it.
+  - name: Mail trial
+    machine: ancillabox
+    look_for:
+      - container localirs-mail-trial
+    alert: on
+    send_to: agent
+    first_step: Nothing. This is a trial with a throwaway container, and it ends by itself.
 
   - name: Jellyfin (films and series)
     machine: mediabox

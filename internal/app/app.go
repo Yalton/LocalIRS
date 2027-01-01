@@ -117,11 +117,20 @@ func NewHandlerAndServices(cfg Config, pool *pgxpool.Pool, logger *slog.Logger) 
 	var notifier *notify.Notifier
 	var phoneLastOK func() time.Time
 	if cfg.Ntfy.Enabled() {
+		phone := notify.Channel{
+			Sender: notify.Ntfy{URL: cfg.Ntfy.URL, Topic: cfg.Ntfy.Topic, Token: cfg.Ntfy.Token},
+			Store:  storage.NotifierStore{P: store, Name: "ntfy"},
+		}
+		var agent *notify.Channel
+		if cfg.Mail.Enabled() {
+			agent = &notify.Channel{
+				Sender: notify.VapulaMail{URL: cfg.Mail.URL, Mailbox: cfg.Mail.Mailbox, Token: cfg.Mail.Token},
+				Store:  storage.NotifierStore{P: store, Name: "mail"},
+			}
+		}
 		notifier = notify.New(notify.Config{
-			URL: cfg.Ntfy.URL, Topic: cfg.Ntfy.Topic, Token: cfg.Ntfy.Token,
-			Checks: cfg.Ntfy.Checks, Interval: cfg.Ntfy.Interval, Cooldown: cfg.Ntfy.Cooldown,
-			Alerts: alertsCfg,
-		}, storage.NotifierStore{P: store, Name: "ntfy"}, nil, logger)
+			Checks: cfg.Ntfy.Checks, Interval: cfg.Ntfy.Interval, Cooldown: cfg.Ntfy.Cooldown, Alerts: alertsCfg,
+		}, phone, agent, logger)
 		phoneLastOK = notifier.LastOK
 	}
 

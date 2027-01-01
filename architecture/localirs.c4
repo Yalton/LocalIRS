@@ -105,7 +105,7 @@ model {
         }
       }
       alerts = component 'Alerts file' {
-        description 'Reads playbooks/alerts.yml: the services that must reach the phone, and the containers stopped on purpose.'
+        description 'Reads playbooks/alerts.yml: the services that send a message and to whom, and the containers stopped on purpose.'
         metadata {
           source 'internal/alerts'
           entry 'internal/alerts/alerts.go:Parse'

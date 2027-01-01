@@ -312,3 +312,27 @@ func TestNtfyConfigParsing(t *testing.T) {
 		}
 	}
 }
+
+func TestMailConfig(t *testing.T) {
+	pairs := minimalEnv()
+	load := func() (MailConfig, error) {
+		cfg, err := LoadConfigFrom(env(pairs))
+		return cfg.Mail, err
+	}
+	if m, err := load(); err != nil || m.Enabled() || m.Partial() {
+		t.Fatalf("mail should be off: %v", err)
+	}
+	pairs["LOCALIRS_MAIL_URL"] = "http://mail.lan:8800/mail-mcp"
+	pairs["LOCALIRS_MAIL_MAILBOX"] = "desk"
+	if m, err := load(); err != nil || m.Enabled() || !m.Partial() {
+		t.Fatalf("mail without a token must be off and flagged partial: %v", err)
+	}
+	pairs["LOCALIRS_MAIL_TOKEN"] = "t0k"
+	if m, err := load(); err != nil || !m.Enabled() || m.Partial() {
+		t.Fatalf("mail should be on: %v", err)
+	}
+	pairs["LOCALIRS_MAIL_URL"] = "mail.lan"
+	if _, err := load(); err == nil {
+		t.Fatal("a URL without http was accepted")
+	}
+}

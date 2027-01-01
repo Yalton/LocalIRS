@@ -98,6 +98,10 @@ func (m *memStore) CloseAlerts(_ context.Context, ids []string, _ time.Time) err
 	return nil
 }
 
+func newMemStore() *memStore {
+	return &memStore{findings: map[string]finding.Finding{}, disabled: map[string]bool{}, alerts: map[string]memAlert{}}
+}
+
 type sent struct {
 	Title, Priority, Tags, Auth, Path, Body string
 }
@@ -152,7 +156,7 @@ var chicago = func() *time.Location {
 
 func newWorld(t *testing.T, change ...func(*Config)) *world {
 	phone := newFakeNtfy(t)
-	store := &memStore{findings: map[string]finding.Finding{}, disabled: map[string]bool{}, alerts: map[string]memAlert{}}
+	store := newMemStore()
 	watched := alerts.Default()
 	watched.Timezone = chicago
 	watched.Services = []alerts.Service{
@@ -160,12 +164,12 @@ func newWorld(t *testing.T, change ...func(*Config)) *world {
 		{Name: "Slow Starter", Machine: "web1", Containers: []string{"slow"}, Alert: true, Wait: 20 * time.Minute},
 		{Name: "Muted", Machine: "web1", Containers: []string{"muted"}, Alert: false},
 	}
-	cfg := Config{URL: phone.URL + "/", Topic: "alerts", Token: "s3cret", Interval: time.Minute, Cooldown: 6 * time.Hour, Alerts: watched,
+	cfg := Config{Interval: time.Minute, Cooldown: 6 * time.Hour, Alerts: watched,
 		Checks: []string{"host_unreachable", "disk_pressure", "oom_kill", "zpool_health", "reboot_required"}}
 	for _, c := range change {
 		c(&cfg)
 	}
-	w := &world{t: t, n: New(cfg, store, nil, nil), phone: phone, store: store, clock: time.Date(2026, 12, 6, 21, 0, 0, 0, time.UTC)}
+	w := &world{t: t, n: New(cfg, Channel{Sender: Ntfy{URL: phone.URL + "/", Topic: "alerts", Token: "s3cret"}, Store: store}, nil, nil), phone: phone, store: store, clock: time.Date(2026, 12, 6, 21, 0, 0, 0, time.UTC)}
 	w.n.now = func() time.Time { return w.clock }
 	return w
 }

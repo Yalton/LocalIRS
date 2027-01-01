@@ -20,6 +20,11 @@ model {
     description 'Delivers the messages to the phone.'
     metadata { source 'internal/notify/ntfy.go' }
   }
+  agent_mail = external 'Vapula mail service' {
+    #outside_repo
+    description 'Delivers the messages for services that an agent looks after.'
+    metadata { source 'internal/notify/vapula.go' }
+  }
 
   extend ansiblebox.localirs {
     api = container 'LocalIRS service' {
@@ -106,11 +111,11 @@ model {
           entry 'internal/alerts/alerts.go:Parse'
         }
       }
-      notify = component 'Phone messages' {
-        description 'Compares open findings with what the phone was told, and sends the difference to ntfy.'
+      notify = component 'Messages' {
+        description 'Compares open findings with what the phone and the agent were told, and sends each the difference.'
         metadata {
           source 'internal/notify'
-          entry 'internal/notify/ntfy.go:Notifier.Run'
+          entry 'internal/notify/notifier.go:Notifier.Run'
         }
       }
       maintenance = component 'Maintenance windows' {
@@ -224,10 +229,10 @@ model {
       metadata { source 'internal/maintenance/maintenance.go' }
     }
     api.notify -> api.alerts 'Learns the services, waits and first steps' {
-      metadata { source 'internal/notify/ntfy.go' }
+      metadata { source 'internal/notify/notifier.go' }
     }
     api.notify -> api.finding 'Reads open problems and sent alerts' {
-      metadata { source 'internal/notify/ntfy.go' }
+      metadata { source 'internal/notify/notifier.go' }
     }
     api.rules -> api.alerts 'Learns which services and containers to judge' {
       metadata { source 'internal/rules/fast.go' }
@@ -279,6 +284,12 @@ model {
         source 'internal/notify/ntfy.go'
       }
     }
+    api.notify -> agent_mail 'Sends messages over HTTP (MCP tool send)' {
+      metadata {
+        runtime 'yes'
+        source 'internal/notify/vapula.go'
+      }
+    }
     sweeps -> audited_hosts 'Collects evidence over Ansible' {
       metadata {
         runtime 'yes'
@@ -316,13 +327,13 @@ views {
   view localirs_architecture of ansiblebox.localirs {
     title 'LocalIRS — Container Overview'
     description 'C3 container overview of LocalIRS Go API, Ansible sweep playbooks, PostgreSQL, and external hosts/registries.'
-    include ansiblebox.localirs.*, audited_hosts, registries, ntfy
+    include ansiblebox.localirs.*, audited_hosts, registries, ntfy, agent_mail
     autoLayout LeftRight
   }
   view localirs_api of ansiblebox.localirs.api {
     title 'LocalIRS Go Service — Ingestion & Query Pipeline'
     description 'HTTP API, auth, sweep collector/ingestion, rules evaluator, findings, host registry, inventory, and PostgreSQL storage.'
-    include ansiblebox.localirs.api.http, ansiblebox.localirs.api.auth, ansiblebox.localirs.api.collect, ansiblebox.localirs.api.sweep, ansiblebox.localirs.api.rules, ansiblebox.localirs.api.finding, ansiblebox.localirs.api.host, ansiblebox.localirs.api.inventory, ansiblebox.localirs.api.alerts, ansiblebox.localirs.api.notify, ansiblebox.localirs.api.maintenance, ntfy, ansiblebox.localirs.api.storage
+    include ansiblebox.localirs.api.http, ansiblebox.localirs.api.auth, ansiblebox.localirs.api.collect, ansiblebox.localirs.api.sweep, ansiblebox.localirs.api.rules, ansiblebox.localirs.api.finding, ansiblebox.localirs.api.host, ansiblebox.localirs.api.inventory, ansiblebox.localirs.api.alerts, ansiblebox.localirs.api.notify, ansiblebox.localirs.api.maintenance, ntfy, agent_mail, ansiblebox.localirs.api.storage
     autoLayout TopBottom
   }
   view localirs_sweeps of ansiblebox.localirs.sweeps {

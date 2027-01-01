@@ -1,5 +1,5 @@
-// Package alerts reads the alerts file: which services must reach the phone
-// when they die, and how long LocalIRS waits before it sends. The file is
+// Package alerts reads the alerts file: which services send a message
+// when they die and to whom, and how long LocalIRS waits before it sends. The file is
 // plain YAML that ships beside the inventory (playbooks/alerts.yml), so
 // changing what is watched never needs a code change.
 package alerts
@@ -37,6 +37,19 @@ const (
 
 var ErrInvalid = errors.New("invalid alerts config")
 
+// SendTo is who hears about a service that is down. The zero value is the
+// phone.
+type SendTo string
+
+const (
+	SendToPhone SendTo = "phone"
+	SendToAgent SendTo = "agent"
+	SendToBoth  SendTo = "both"
+)
+
+func (s SendTo) Phone() bool { return s != SendToAgent }
+func (s SendTo) Agent() bool { return s == SendToAgent || s == SendToBoth }
+
 // Service is one important service: the containers and systemd units that
 // must run on one machine for it to work.
 type Service struct {
@@ -47,7 +60,8 @@ type Service struct {
 	// Alert is the on/off switch. A service that is off is not looked at.
 	Alert bool
 	// Wait overrides Config.Wait for this service; zero means use it.
-	Wait time.Duration
+	Wait   time.Duration
+	SendTo SendTo
 	// FirstStep is what the message tells the reader to do first. Empty
 	// means a standard text.
 	FirstStep string
@@ -94,6 +108,7 @@ type serviceEntry struct {
 	LookFor   []string `yaml:"look_for"`
 	Alert     *bool    `yaml:"alert"`
 	Wait      string   `yaml:"wait"`
+	SendTo    string   `yaml:"send_to"`
 	FirstStep string   `yaml:"first_step"`
 }
 
@@ -216,6 +231,13 @@ func (e serviceEntry) service(index int) (Service, error) {
 	if err := parseDuration("service "+s.Name+" wait", e.Wait, &s.Wait); err != nil {
 		return Service{}, err
 	}
+	switch s.SendTo = SendTo(strings.TrimSpace(e.SendTo)); s.SendTo {
+	case "":
+		s.SendTo = SendToPhone
+	case SendToPhone, SendToAgent, SendToBoth:
+	default:
+		return Service{}, fmt.Errorf("%w: service %q: send_to must be phone, agent or both, got %q", ErrInvalid, s.Name, e.SendTo)
+	}
 	for _, item := range e.LookFor {
 		kind, name, _ := strings.Cut(strings.TrimSpace(item), " ")
 		name = strings.TrimSpace(name)
@@ -297,4 +319,15 @@ func (c Config) UnitsByMachine() map[string][]string {
 		sort.Strings(names)
 	}
 	return units
+}
+
+// ToAgent names the services that are on and ask for an agent.
+func (c Config) ToAgent() []string {
+	var names []string
+	for _, s := range c.On() {
+		if s.SendTo.Agent() {
+			names = append(names, s.Name)
+		}
+	}
+	return names
 }

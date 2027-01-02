@@ -153,10 +153,16 @@ curl -fsS -H 'Authorization: Bearer change-me' http://127.0.0.1:8090/api/v1/find
 LocalIRS runs on the machine that holds your Ansible keys, as the account that
 owns them.
 
-1. Put your machines in `playbooks/inventory.yml`. Each one needs Python and a
-   login that can use `sudo` without a password.
-2. Put your services in `playbooks/alerts.yml`, and your regular restarts in
-   `playbooks/maintenance.yml`.
+1. Put your machines in `playbooks/inventory.yml`, in place of the ones listed
+   there, and set `ansible_user` to your login. Each machine needs Python and a
+   login that can use `sudo` without a password. Where the name alone does not
+   reach a machine, copy `playbooks/inventory.local.example.yml` to
+   `playbooks/inventory.local.yml` and put its address there. Git ignores that
+   file. Check both with `ansible -i playbooks/inventory.yml -i
+   playbooks/inventory.local.yml all -m ping`.
+2. Put your services in `playbooks/alerts.yml`, in place of the ones listed
+   there (a machine that is not in the inventory stops LocalIRS from starting),
+   and your regular restarts in `playbooks/maintenance.yml`.
 3. Copy `.env.example`, set `LOCALIRS_AUTH_TOKEN` to a long random value, and
    set `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` for the messages. The
    `LOCALIRS_MAIL_` settings are for messages to an agent.

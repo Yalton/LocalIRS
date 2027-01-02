@@ -17,7 +17,7 @@ This plan implements the spec's collection path only: the sweep contract, the ho
 - Go 1.26. Module path is `localirs`; internal imports are `localirs/internal/...`.
 - **All configuration is `LOCALIRS_`-prefixed**, parsed in `internal/app/config.go`, defaulting to the safe value when unset, and rejected at startup with a message naming the variable when invalid. `internal/app/config.go` in the Paimon repo is the shape to copy.
 - **Credentials are never persisted.** LocalIRS holds tokens in memory from its own environment and writes none of them to its database, an API response, or a log line. This mirrors Paimon's rule and is the reason the Paimon webhook secret is configured as a value plus a variable *name* (see Task 9).
-- Doc comments explain WHY a decision was made and what alternative was rejected, not merely what the code does. This codebase is a sibling of Paimon and follows its voice: `internal/source/service.go` and `internal/storage/collection.go` in `/data/fast/Projects/Tech/ProgramsBots/Paimon` are the reference.
+- Doc comments explain WHY a decision was made and what alternative was rejected, not merely what the code does. This codebase is a sibling of Paimon and follows its voice: `internal/source/service.go` and `internal/storage/collection.go` in `~/src/Paimon` are the reference.
 - **Nothing fails into silence.** Every failure path produces a durable, inspectable artifact — a recorded row, a health field, or a logged error with a stable `error_class`. A monitoring system that fails quietly is worse than none.
 - `go vet ./...` passes and `gofmt -l .` prints nothing.
 - Unit tests run with no database. Tests needing PostgreSQL carry `//go:build integration`.
@@ -98,7 +98,7 @@ Record these; they are places the spec is ambiguous or wrong, and the plan resol
 - [ ] **Step 1: Initialize the module and the database service**
 
 ```sh
-cd /data/fast/Projects/Tech/Homelab/LocalIRS
+cd ~/src/LocalIRS
 go mod init localirs
 go get github.com/google/uuid github.com/jackc/pgx/v5 gopkg.in/yaml.v3
 ```

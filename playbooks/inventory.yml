@@ -12,6 +12,10 @@
 # exists solely in the local overlay shows up as sweep drift ("hosts not in the
 # registry") until it arrives here through a pull request.
 #
+# This repository is public, so no address or network name belongs here. A host
+# that the controller cannot reach by its name below gets its ansible_host in
+# inventory.local.yml; inventory.local.example.yml shows the form.
+#
 # debian-template (300) is deliberately absent: it is a template, not a running
 # guest, so nothing sweeps it and its absence must never look like a failure.
 # pi-one, pi-two, kasm, and proxbox are offline, and botbox (209) was switched
@@ -79,15 +83,11 @@ all:
     standalone:
       hosts:
         # Physical inference box (homelab-y28), so no localirs_vmid.
-        # ansibleBox's known_hosts has the agentbox.lan key, not the short
-        # name.
         agentbox:
-          ansible_host: agentbox.lan
         # The Raspberry Pi that runs the VPN and the rack watcher. LocalIRS
         # watches the Pi, and the Pi watches LocalIRS (/healthz/watch), so
-        # either one's death is noticed. ansibleBox's known_hosts has the
-        # .local name. Ansible stages its files in memory to spare the SD
-        # card, one folder per account, because the first to log in owns it.
+        # either one's death is noticed. Ansible stages its files in memory to
+        # spare the SD card, one folder per account, because the first to log
+        # in owns it.
         node00:
-          ansible_host: node00.local
           ansible_remote_tmp: "/dev/shm/.ansible-{{ ansible_user }}"

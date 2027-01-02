@@ -36,7 +36,7 @@
             - name: iocage
               content: |
                 #!/bin/sh
-                printf '1\tplex\tup\t13.2-RELEASE\t192.168.50.140\n-\tanalyzer\tdown\t13.2-RELEASE\t192.168.50.133\n'
+                printf '1\tplex\tup\t13.2-RELEASE\t192.0.2.140\n-\tanalyzer\tdown\t13.2-RELEASE\t192.0.2.133\n'
             - name: sysctl
               content: |
                 #!/bin/sh

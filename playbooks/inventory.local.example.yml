@@ -1,0 +1,19 @@
+# Example of the connection details that belong to one controller and not in
+# git. Copy it to inventory.local.yml beside inventory.yml on the machine that
+# runs the sweeps, and replace the names and addresses with your own:
+#
+#   cp playbooks/inventory.local.example.yml playbooks/inventory.local.yml
+#
+# run-sweep.sh passes inventory.local.yml to Ansible after inventory.yml, so a
+# value here wins. Git ignores the copy and a deploy never touches it. Nothing
+# reads this example.
+#
+# List only hosts that are also in inventory.yml, spelled the same way. Leave a
+# host out when the controller already reaches it by its inventory name. The
+# address must be the one in the controller's SSH known_hosts.
+all:
+  hosts:
+    web-server:
+      ansible_host: web-server.example.com
+    nas:
+      ansible_host: 192.0.2.10

@@ -25,7 +25,8 @@ A host where `sudo` fails stays reachable; the checks that need it are
 `playbooks/inventory.yml` says which hosts are looked at. Ansible and LocalIRS
 both read it, and every merge to `master` deploys it. Connection details that
 belong to one controller, such as addresses, go in
-`playbooks/inventory.local.yml` on that controller. That file is never
+`playbooks/inventory.local.yml` on that controller; copy
+`playbooks/inventory.local.example.yml` to start one. That file is never
 committed, `run-sweep.sh` merges it over the deployed inventory, and LocalIRS
 itself does not read it, so a host that is only there shows up as drift.
 

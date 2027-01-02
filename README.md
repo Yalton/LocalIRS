@@ -1,136 +1,35 @@
 # LocalIRS
 
-LocalIRS watches the machines of a homelab. Every five minutes it looks at each
-machine over Ansible, and once a day it looks more closely. What is wrong
-becomes a *finding*, which agents and tools read over an API. When something
-important dies, LocalIRS sends a message to the phone through
-[ntfy](https://ntfy.sh) or to an agent's mailbox, and another one when it is
-over.
+LocalIRS is an Ansible-driven fleet audit service that checks your servers on two schedules, tracks findings in PostgreSQL, and sends alerts over [ntfy](https://ntfy.sh) or an agent mailbox when important services or hosts fail.
 
-It is one Go program with a PostgreSQL database and a set of Ansible playbooks.
-
-## Messages
-
-**To change which services send a message, edit
-[`playbooks/alerts.yml`](playbooks/alerts.yml).** It is a commented list: the
-service's name, its machine, what to look for, on or off, who is told, and what
-to do first.
-Merge the change; the deploy carries it to the server and restarts LocalIRS. No
-code changes. A typing mistake, or a machine that is not in the inventory,
-fails the checks on the pull request.
-
-What sends a message:
-
-- **An important service is down.** One of its containers or systemd units is
-  missing, stopped, failing its own health check, or restarting over and over.
-- **A machine does not answer.** This holds for every machine in the inventory.
-  The message names the important services on it, and those send nothing of
-  their own meanwhile.
-- **LocalIRS cannot look.** Docker or systemd on a machine has not answered for
-  an hour (`blind_after`), so its services may be fine or down.
-- **Another critical finding:** a disk or storage pool that is 92 % full, a pool
-  that is not healthy, or a machine that ran out of memory.
-
-Each message says what is wrong, since when, on which machine and what to do
-first. A second message says when it is over. While it is not, one reminder a
-day follows. A program that was stopped because the memory ran out is an event
-and not a state, so it has neither. More than five messages at once go out as
-one summary.
-
-### Phone or agent
-
-`send_to` on a service says who is told: `phone` (the default), `agent` or
-`both`. Only services have this choice. Everything else goes to the phone: a
-machine that does not answer, or one LocalIRS cannot look at, may have taken the
-agent or its mail with it. When a message cannot be mailed, the phone gets it
-instead, and the agent gets it once its mail works again. Whoever was told that
-something is wrong is also told when it is over. The settings are in
-[docs/configuration.md](docs/configuration.md).
-
-What never sends a message:
-
-- **A short restart or a deploy.** A service or machine must be found down twice
-  in a row and for five minutes (`wait`).
-- **A planned restart**; see below.
-- Findings that are only a warning, and findings that someone acknowledged or
-  silenced.
-- Container images with known vulnerabilities, waiting updates, and everything
-  else the daily sweep finds, except storage pools. Those are for the reports.
-
-### Planned restarts
-
-A restart that comes back regularly goes in
-[`playbooks/maintenance.yml`](playbooks/maintenance.yml). For a single one,
-silence the machine until a time:
-
-```sh
-curl -fsS -X POST http://127.0.0.1:8090/api/v1/suppressions \
-  -H "Authorization: Bearer $LOCALIRS_AUTH_TOKEN" \
-  -d '{"host":"web1","check":"*","subject":"*","until":"2027-01-01T05:00:00Z","note":"planned restart"}'
+```text
+  Ansible sweeps (5m fast / 24h slow)
+                 |
+                 v
+     +-----------------------+       +---------------+
+     |  LocalIRS (Go daemon) | <---> |  PostgreSQL   |
+     +-----------------------+       +---------------+
+        |        |        |
+        v        v        v
+    HTTP API    ntfy /   /healthz/watch
+    & POST /mcp mailbox  (external watcher)
 ```
 
-Name every check (`*`), as here. A rule for `host_unreachable` alone does not
-silence the services on that machine. What is still down when the time ends is
-then sent.
+## Who it is for
 
-### What LocalIRS cannot tell you
+LocalIRS is for operators running a small fleet of Linux (and optional FreeBSD) machines who already use Ansible and want push-button health checks, container vulnerability reporting, and low-noise outage alerts without installing a monitoring agent on every host. Every five minutes it inspects reachability, disk and inode usage, Docker containers, failed systemd units, OOM kills, and named services; once a day it checks OS end-of-life dates, pending security updates, reboot flags, ZFS pools, and container image CVEs and updates.
 
-LocalIRS cannot report the loss of something it needs itself.
+**When not to use it:** if you need sub-minute metrics, time-series graphs, or log aggregation, use Prometheus, Grafana, or Loki. If you only need to check whether a few HTTP endpoints respond, a simple uptime checker is lighter and easier to run.
 
-| What is down | What you get |
-|---|---|
-| The machine LocalIRS runs on (ansibleBox), or the Proxmox server under it | Nothing from LocalIRS |
-| The home network, the internet connection, or the whole rack | Nothing from LocalIRS |
-| The ntfy server | Nothing on the phone until it is back; then what is still wrong is sent |
-| The agent's mail service | The phone gets those messages |
-| LocalIRS itself, or its database | Nothing from LocalIRS |
+## Quick start
 
-So something on another machine has to watch LocalIRS, and send its message
-another way. `GET /healthz/watch` is made for that. It answers `200` with
-`"ok": true` while LocalIRS does its job, and `503` with the reasons when the
-sweeps are late, the database cannot be read or the ntfy server does not
-answer. It needs no token and shows nothing about the fleet. `watch_address` in
-`alerts.yml` makes it reachable from other machines. In this homelab the
-watcher is meant to be `rack-watch`, on the VPN Pi.
+Prerequisites: Go 1.26+, Docker with Compose (for PostgreSQL), and `curl`.
 
-The VPN is seen from inside only: LocalIRS checks that WireGuard and its network
-interface are up on `node00`, not that a phone outside can connect.
+This runs LocalIRS locally against the bundled fixture sweeps so you can explore the API without setting up SSH or Ansible first:
 
-### Machines that are not covered
-
-LocalIRS covers what is in
-[`playbooks/inventory.yml`](playbooks/inventory.yml), and nothing else. Left out
-on purpose:
-
-- the Proxmox servers `proxlink`, `godmachine` and `nexus`, which it does not
-  log in to;
-- `pi-one`, `pi-two`, `kasm` and `proxbox`, which are switched off.
-
-Proxmox backups and Proxmox storage are not covered either. A separate checker
-does that (`vzdump-freshness`).
-
-## Findings
-
-```sh
-curl -fsS -H "Authorization: Bearer $LOCALIRS_AUTH_TOKEN" \
-  'http://127.0.0.1:8090/api/v1/findings?status=new,ongoing'
-```
-
-Agents read the same over MCP (`POST /mcp`, tool `list_findings`). Vulnerable
-and outdated container images have a report of their own,
-`GET /api/v1/reports/images` (tool `image_report`), and are not in this list
-unless `check` names them. [docs/api.md](docs/api.md) has every route and tool,
-and [docs/sweeps.md](docs/sweeps.md) says what each check looks for.
-
-To keep a container that is stopped on purpose out of the list, name it under
-`stopped_on_purpose` in `alerts.yml`.
-
-## Try it
-
-You need Go 1.26, Docker and `curl`. This uses recorded sweeps, so no machine is
-contacted:
-
-```sh
+```bash
+git clone https://github.com/Yalton/LocalIRS.git
+cd LocalIRS
 docker compose up -d --wait postgres
 cp .env.example .env
 set -a; . ./.env; set +a
@@ -139,44 +38,144 @@ export LOCALIRS_SWEEP_SLOW_COMMAND='cat testdata/sweep-slow-fixture.json'
 go run ./cmd/localirs
 ```
 
-Then, in a second terminal:
+Run `docker compose down` when finished to stop PostgreSQL while keeping its data (`docker compose down -v` removes the volume).
 
-```sh
+> [!TIP]
+> **Running on your own machines:** Replace `playbooks/inventory.yml` and `playbooks/alerts.yml` with your own hosts and services (putting host-local addresses in the git-ignored `playbooks/inventory.local.yml`), set `LOCALIRS_AUTH_TOKEN`, `LOCALIRS_NTFY_URL`, and `LOCALIRS_NTFY_TOPIC` in `.env`, and follow [docs/operations.md](docs/operations.md) for controller prerequisites (`ansible-playbook`, `skopeo`, `trivy`) and systemd setup.
+
+### Connect a client
+
+- **HTTP API:** Send `Authorization: Bearer <token>` on `/api/v1/*`. Use `LOCALIRS_AUTH_TOKEN` for operator routes (including ack and suppression) or the optional `LOCALIRS_READ_TOKEN` for read-only list routes. `GET /healthz` and `GET /healthz/watch` require no token.
+- **MCP clients:** Point read-only agent tooling at `POST /mcp` (stateless streamable HTTP, JSON-RPC 2.0) with either bearer token. Available tools: `list_findings`, `image_report`, `list_containers`, `list_suppressions`, and `health`.
+
+> [!IMPORTANT]
+> LocalIRS listens on `127.0.0.1:8090` by default and is built for loopback or private-LAN access only. Do not expose it directly to the public internet.
+
+## An example
+
+With LocalIRS running from the quick start, open a second terminal to check sweep health and inspect open findings:
+
+```bash
 curl -fsS http://127.0.0.1:8090/healthz
-curl -fsS -H 'Authorization: Bearer change-me' http://127.0.0.1:8090/api/v1/findings
 ```
 
-`docker compose down` stops the database and keeps its data.
+```json
+{
+  "status": "ok",
+  "sweeps": [
+    {
+      "sweep": "fast",
+      "last_received_at": "2026-08-30T12:00:00Z",
+      "last_run": {
+        "started_at": "2026-08-30T11:59:58Z",
+        "finished_at": "2026-08-30T12:00:00Z",
+        "status": "ok"
+      },
+      "stale": false
+    },
+    {
+      "sweep": "slow",
+      "last_received_at": "2026-08-30T12:00:01Z",
+      "last_run": {
+        "started_at": "2026-08-30T11:59:58Z",
+        "finished_at": "2026-08-30T12:00:01Z",
+        "status": "ok"
+      },
+      "stale": false
+    }
+  ]
+}
+```
 
-## Run it on your own machines
+Query open findings with cursor pagination (sample host shown):
 
-LocalIRS runs on the machine that holds your Ansible keys, as the account that
-owns them.
+```bash
+curl -fsS -H 'Authorization: Bearer change-me' \
+  'http://127.0.0.1:8090/api/v1/findings?status=new,ongoing&limit=1'
+```
 
-1. Put your machines in `playbooks/inventory.yml`, in place of the ones listed
-   there, and set `ansible_user` to your login. Each machine needs Python and a
-   login that can use `sudo` without a password. Where the name alone does not
-   reach a machine, copy `playbooks/inventory.local.example.yml` to
-   `playbooks/inventory.local.yml` and put its address there. Git ignores that
-   file. Check both with `ansible -i playbooks/inventory.yml -i
-   playbooks/inventory.local.yml all -m ping`.
-2. Put your services in `playbooks/alerts.yml`, in place of the ones listed
-   there (a machine that is not in the inventory stops LocalIRS from starting),
-   and your regular restarts in `playbooks/maintenance.yml`.
-3. Copy `.env.example`, set `LOCALIRS_AUTH_TOKEN` to a long random value, and
-   set `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` for the messages. The
-   `LOCALIRS_MAIL_` settings are for messages to an agent.
-4. Set up the service and the settings of the daily sweep as
-   [docs/operations.md](docs/operations.md) describes.
-5. Let something on another machine watch `/healthz/watch`.
+```json
+{
+  "items": [
+    {
+      "finding_id": "a1b2c3d4e5f6...",
+      "host_id": "00000000-0000-0000-0000-000000000001",
+      "host": "web1",
+      "check": "disk_pressure",
+      "subject": "/var",
+      "severity": "warning",
+      "status": "new",
+      "first_seen": "2026-08-30T12:00:00Z",
+      "episode_started_at": "2026-08-30T12:00:00Z",
+      "alert_state_event_id": 1,
+      "last_seen": "2026-08-30T12:00:00Z",
+      "resolved_at": null,
+      "evidence": {"mount": "/var", "pct": 91, "inode_pct": 4},
+      "dataset_id": "00000000-0000-0000-0000-000000000002"
+    }
+  ],
+  "total": 4,
+  "next_cursor": "opaque-cursor-token",
+  "as_of": "2026-08-30T12:00:02Z"
+}
+```
 
-In this homelab a merge to `master` deploys itself.
+## Configuration
 
-## More
+LocalIRS is configured with `LOCALIRS_*` environment variables (`.env.example` lists every option with defaults) plus four YAML/env files:
 
-- [docs/configuration.md](docs/configuration.md) -- every setting
-- [docs/sweeps.md](docs/sweeps.md) -- how sweeps run, and every check
-- [docs/api.md](docs/api.md) -- routes, findings, the image report, MCP
-- [docs/operations.md](docs/operations.md) -- the server, deploys, playbooks
-- [docs/development.md](docs/development.md) -- tests and the architecture map
-- [docs/history.md](docs/history.md) -- what changed, and rolling back
+| File or variable | Purpose |
+| --- | --- |
+| `playbooks/inventory.yml` | Audited hosts shared by Ansible and LocalIRS (`playbooks/inventory.local.yml` adds untracked local overrides) |
+| `playbooks/alerts.yml` | Named services (`container` / `unit`), `wait`, `blind_after`, `remind_every`, `send_to`, `watch_address`, `stopped_on_purpose` |
+| `playbooks/maintenance.yml` | Recurring planned-restart windows that suppress outage alerts |
+| `/etc/localirs/slow.env` | Owner-only (`0600`) controller settings for EOL cache paths and optional private registry credentials |
+| `LOCALIRS_DATABASE_URL`, `LOCALIRS_AUTH_TOKEN`, `LOCALIRS_READ_TOKEN` | PostgreSQL connection string (`search_path=localirs`) and bearer tokens |
+| `LOCALIRS_NTFY_URL`, `LOCALIRS_NTFY_TOPIC`, `LOCALIRS_MAIL_*` | Optional phone alerts (ntfy) and agent mailbox delivery |
+| `LOCALIRS_SWEEP_RETENTION` | Retention window for sweep history rows (default `30d`; `0` or `off` disables pruning) |
+
+**Data, backups, and upgrades:** LocalIRS applies SQL migrations automatically on startup into the schema named by `search_path`. Old `sweeps`, `sweep_hosts`, and `sweep_runs` rows are pruned daily according to `LOCALIRS_SWEEP_RETENTION`; `findings` and `finding_events` are never pruned. Back up the database with `pg_dump` before major upgrades; schema rollback notes live in [docs/history.md](docs/history.md).
+
+Full reference documentation:
+
+- [docs/configuration.md](docs/configuration.md) — every environment variable and maintenance window syntax
+- [docs/alerts.md](docs/alerts.md) — alerting rules, phone/agent delivery, planned restarts, and `/healthz/watch`
+- [docs/sweeps.md](docs/sweeps.md) — sweep scheduler, JSON schema, retention, and every check
+- [docs/api.md](docs/api.md) — HTTP routes, pagination, container image report, and MCP tools
+- [docs/operations.md](docs/operations.md) — controller prerequisites, systemd unit, and playbook checks
+
+## Status and known limits
+
+LocalIRS is stable for small Linux fleets (with partial FreeBSD support) and its HTTP API (`/api/v1/*`) and sweep document schema (`localirs.sweep.v1`) are versioned.
+
+> [!WARNING]
+> **LocalIRS cannot monitor itself.** If the controller host, local network, PostgreSQL, or LocalIRS fails, no alert is sent. Point an external watcher on another machine at `GET /healthz/watch` (exposed on its own port via `watch_address` in `playbooks/alerts.yml`), which returns `200` with `"ok": true` when sweeps and phone alerts work and `503` otherwise, without exposing fleet details.
+
+- **Platform scope:** Full checks target Linux hosts with Python and passwordless `sudo`. FreeBSD hosts (`localirs_platform: freebsd`) are supported with unprivileged collectors and a narrow `sudo` rule for service status, without Docker or package-update checks ([docs/sweeps.md](docs/sweeps.md#freebsd)).
+- **Inside-out visibility only:** Checks inspect hosts over Ansible; LocalIRS does not test external network reachability (such as remote VPN connectivity) or hypervisor backup jobs.
+- **Startup-loaded YAML:** `playbooks/alerts.yml` and `playbooks/maintenance.yml` are read once on startup. Invalid YAML or a service referencing a host absent from `playbooks/inventory.yml` aborts startup.
+- **Separate image report:** `image_cve` and `image_stale` findings are excluded from `GET /api/v1/findings` unless filtered explicitly with `check=`; use `GET /api/v1/reports/images` instead.
+
+## Development
+
+Run the full check suite (Go tests, PostgreSQL integration tests, playbook shell/static checks, and architecture map verification):
+
+```bash
+gofmt -l .
+go vet ./...
+go test ./...
+docker compose up -d --wait postgres
+LOCALIRS_TEST_DATABASE_URL='postgres://localirs:localirs@127.0.0.1:55433/localirs?sslmode=disable' \
+  go test -tags=integration ./...
+sh playbooks/tests/run-slow-shell-tests.sh
+sh playbooks/tests/run-deploy-shell-tests.sh
+sh playbooks/tests/run-image-controller-fake-tool-tests.sh
+python3 playbooks/tests/check-slow-collectors-static.py
+python3 tests/test_architecture.py
+```
+
+See [docs/development.md](docs/development.md) for architecture map rules and ingest benchmarks, and [docs/history.md](docs/history.md) for migration history and rollback notes.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

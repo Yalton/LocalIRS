@@ -44,12 +44,12 @@ same list with working defaults):
   once at startup. Defaults to `playbooks/maintenance.yml`, which ships with
   the deploy; a host without the file runs with the feature off and logs that
   verdict at startup. A file that exists but does not parse stops startup. See
-  "Planned restarts" in the README.
+  [alerts.md](alerts.md#planned-restarts).
 - `LOCALIRS_ALERTS_PATH` -- the alerts file, read once at startup. Defaults to
   `playbooks/alerts.yml`, which ships with the deploy. Without the file no
   service is watched by name, and the start log says so. A file that does not
   parse, or that names a machine the inventory does not have, stops startup.
-  See "Messages" in the README.
+  See [alerts.md](alerts.md).
 - `LOCALIRS_SWEEP_STALE_FACTOR` -- how many of a sweep's own interval may
   pass before its absence is reported by `/healthz`. Defaults to `2`: one
   missed fast sweep (5 minutes) is tolerated as a transient network blip,

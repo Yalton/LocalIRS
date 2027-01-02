@@ -26,8 +26,9 @@ A host where `sudo` fails stays reachable; the checks that need it are
 both read it, and every merge to `master` deploys it. Connection details that
 belong to one controller, such as addresses, go in
 `playbooks/inventory.local.yml` on that controller; copy
-`playbooks/inventory.local.example.yml` to start one. That file is never
-committed, `run-sweep.sh` merges it over the deployed inventory, and LocalIRS
+`playbooks/inventory.local.example.yml` to start one, or let the deploy
+[fetch it from a private place](#the-private-inventory-from-a-private-place).
+That file is never committed, `run-sweep.sh` merges it over the deployed inventory, and LocalIRS
 itself does not read it, so a host that is only there shows up as drift.
 
 ## The slow sweep's settings
@@ -119,16 +120,16 @@ Merges to `master` deploy themselves. Jenkins `stack-deploy` (target
 2. It runs `sudo -n /usr/local/sbin/localirs-install`, a root-owned copy of
    `deploy/localirs-install.sh`. That copies the binary and all of
    `playbooks/` -- `inventory.yml` included -- into `/opt/localirs`, so a
-   merge is what changes the audited fleet. A host-side `inventory.yml` that
-   differs from the checkout's is printed as a diff and then replaced; keep
-   a rollback copy (`inventory.yml.prev`) either way. The installer refuses a
-   checkout that carries `playbooks/inventory.local.yml`, and never touches
-   the host's own copy of that file: host-only overrides live there, and
+   merge is what changes the audited fleet. It prints the names of the hosts
+   that change, without their addresses, and keeps the previous file as
+   `inventory.yml.prev`. The installer refuses a checkout that carries
+   `playbooks/inventory.local.yml`: host-only overrides live there, and
    `run-sweep.sh` merges it over the deployed inventory as a second Ansible
    `-i` when it exists. See the header of `playbooks/inventory.yml`.
 3. The installer restarts `localirs` and waits up to 60 s for `/healthz`. If
    that fails, it restores the previous binary and the previous
-   `inventory.yml`, `alerts.yml` and `maintenance.yml`.
+   `inventory.yml`, `alerts.yml` and `maintenance.yml`, and the previous
+   `inventory.local.yml` when that came from a private source.
 
 The installer replaces itself first when the checkout carries a newer copy.
 Only the first installer has to be put in place by hand, as root:
@@ -138,6 +139,22 @@ install -m 755 -o root -g root deploy/localirs-install.sh /usr/local/sbin/locali
 ```
 
 Sudo allows the `deploy` user that exact path and nothing else.
+
+### The private inventory from a private place
+
+Without further settings a deploy leaves `playbooks/inventory.local.yml` on the
+host as it is. To keep it in a private repository instead, write a command that
+prints the file into `/etc/localirs/deploy.env` (owned by root, mode `0644`):
+
+```sh
+LOCALIRS_LOCAL_INVENTORY_COMMAND='git --git-dir=/srv/private-config.git show main:localirs/inventory.local.yml'
+```
+
+Every deploy then runs it as the service account, with the unit's `PATH`, and
+installs the result readable by root and the service account's group only. When
+the command fails or prints nothing, or Ansible is missing or cannot read the
+two inventories together, nothing is deployed. Keeping the private repository up to date on the
+host is not part of LocalIRS, and a change there arrives with the next deploy.
 
 ## Checking the playbooks
 

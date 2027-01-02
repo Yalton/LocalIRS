@@ -113,24 +113,6 @@ services:
     send_to: agent
     first_step: Read the end of its log on ancillabox with "docker logs --tail 100 vikunja-board-board-1". It is deployed from the repository ancilla/vikunja-board, whose docs/deploy/README.md says how to start it or go back a version.
 
-  # Trial of the way to "both"; removed again after the test.
-  - name: Test service (both)
-    machine: ancillabox
-    look_for:
-      - container localirs-trial-both
-    alert: on
-    send_to: both
-    first_step: Nothing. This is a test message.
-
-  # Trial of the way to "agent"; removed again after the test.
-  - name: Test service (agent)
-    machine: ancillabox
-    look_for:
-      - container localirs-trial-agent
-    alert: on
-    send_to: agent
-    first_step: Nothing. This is a test message.
-
   - name: Jellyfin (films and series)
     machine: mediabox
     look_for:

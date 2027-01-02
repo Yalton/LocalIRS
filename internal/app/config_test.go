@@ -274,7 +274,7 @@ func TestNtfyDisabledByDefault(t *testing.T) {
 		t.Fatalf("defaults wrong: %+v", cfg.Ntfy)
 	}
 	pairs := minimalEnv()
-	pairs["LOCALIRS_NTFY_URL"] = "http://ntfy.lan"
+	pairs["LOCALIRS_NTFY_URL"] = "http://ntfy.example.com"
 	cfg, err = LoadConfigFrom(env(pairs))
 	if err != nil {
 		t.Fatal(err)
@@ -286,7 +286,7 @@ func TestNtfyDisabledByDefault(t *testing.T) {
 
 func TestNtfyConfigParsing(t *testing.T) {
 	pairs := minimalEnv()
-	pairs["LOCALIRS_NTFY_URL"] = "https://ntfy.lan/"
+	pairs["LOCALIRS_NTFY_URL"] = "https://ntfy.example.com/"
 	pairs["LOCALIRS_NTFY_TOPIC"] = "homelab"
 	pairs["LOCALIRS_NTFY_TOKEN"] = "tk_abc"
 	pairs["LOCALIRS_NTFY_CHECKS"] = " oom_kill, , host_unreachable "
@@ -297,11 +297,11 @@ func TestNtfyConfigParsing(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := cfg.Ntfy
-	if !n.Enabled() || n.URL != "https://ntfy.lan" || n.Topic != "homelab" || n.Token != "tk_abc" ||
+	if !n.Enabled() || n.URL != "https://ntfy.example.com" || n.Topic != "homelab" || n.Token != "tk_abc" ||
 		strings.Join(n.Checks, ",") != "oom_kill,host_unreachable" || n.Interval != 30*time.Second || n.Cooldown != 2*time.Hour {
 		t.Fatalf("parsed wrong: %+v", n)
 	}
-	for name, bad := range map[string]string{"LOCALIRS_NTFY_INTERVAL": "soon", "LOCALIRS_NTFY_URL": "ntfy.lan", "LOCALIRS_NTFY_COOLDOWN": "-1h"} {
+	for name, bad := range map[string]string{"LOCALIRS_NTFY_INTERVAL": "soon", "LOCALIRS_NTFY_URL": "ntfy.example.com", "LOCALIRS_NTFY_COOLDOWN": "-1h"} {
 		p := map[string]string{}
 		for k, v := range pairs {
 			p[k] = v
@@ -322,7 +322,7 @@ func TestMailConfig(t *testing.T) {
 	if m, err := load(); err != nil || m.Enabled() || m.Partial() {
 		t.Fatalf("mail should be off: %v", err)
 	}
-	pairs["LOCALIRS_MAIL_URL"] = "http://mail.lan:8800/mail-mcp"
+	pairs["LOCALIRS_MAIL_URL"] = "http://mail.example.com:8800/mail-mcp"
 	pairs["LOCALIRS_MAIL_MAILBOX"] = "desk"
 	if m, err := load(); err != nil || m.Enabled() || !m.Partial() {
 		t.Fatalf("mail without a token must be off and flagged partial: %v", err)
@@ -331,7 +331,7 @@ func TestMailConfig(t *testing.T) {
 	if m, err := load(); err != nil || !m.Enabled() || m.Partial() {
 		t.Fatalf("mail should be on: %v", err)
 	}
-	pairs["LOCALIRS_MAIL_URL"] = "mail.lan"
+	pairs["LOCALIRS_MAIL_URL"] = "mail.example.com"
 	if _, err := load(); err == nil {
 		t.Fatal("a URL without http was accepted")
 	}

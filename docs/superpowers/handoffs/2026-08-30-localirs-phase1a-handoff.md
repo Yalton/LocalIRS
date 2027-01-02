@@ -43,11 +43,11 @@ The pipeline as shipped:
 
 | What | Where |
 |---|---|
-| Repo | `/data/fast/Projects/Tech/Homelab/LocalIRS`, own git repo |
-| Remote | `git@repo.billbert.co:yalt/LocalIRS.git` (private), `master` tracks `origin/master` |
+| Repo | `~/src/LocalIRS`, own git repo |
+| Remote | `git@git.example.com:owner/LocalIRS.git` (private), `master` tracks `origin/master` |
 | Spec | `docs/superpowers/specs/2026-08-29-localirs-fleet-audit-design.md` |
 | Plan 1a | `docs/superpowers/plans/2026-08-30-phase1-sweep-collection.md` |
-| Paimon | `/data/fast/Projects/Tech/ProgramsBots/Paimon`, separate repo and service |
+| Paimon | `~/src/Paimon`, separate repo and service |
 
 ## The four-plan decomposition
 

@@ -68,7 +68,7 @@ same list with working defaults):
 Settings, all off unless both `LOCALIRS_NTFY_URL` and `LOCALIRS_NTFY_TOPIC` are
 set (one alone logs a warning at start):
 
-- `LOCALIRS_NTFY_URL` -- the ntfy server, such as `https://ntfy.example.lan`.
+- `LOCALIRS_NTFY_URL` -- the ntfy server, such as `https://ntfy.example.com`.
 - `LOCALIRS_NTFY_TOPIC` -- the topic to publish to.
 - `LOCALIRS_NTFY_TOKEN` -- optional access token, sent as
   `Authorization: Bearer`. Never logged.
@@ -92,7 +92,7 @@ three are set (some of them, or none while a service asks for an agent, logs a
 warning at start):
 
 - `LOCALIRS_MAIL_URL` -- the mail service's MCP address, such as
-  `http://vapula.example.lan:8800/mail-mcp`.
+  `http://mail.example.com:8800/mail-mcp`.
 - `LOCALIRS_MAIL_MAILBOX` -- the mailbox that receives the messages.
 - `LOCALIRS_MAIL_TOKEN` -- the token of a Vapula client of its own, which needs
   one standing mailbox and no other rights. Never logged. To make one, run

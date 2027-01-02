@@ -11,13 +11,13 @@ stable, verified state. Read this file first when returning to the project.
 
 | Item | Value |
 |---|---|
-| Local repo | `/data/fast/Projects/Tech/Homelab/LocalIRS` |
-| Remote | `git@repo.billbert.co:yalt/LocalIRS.git` |
+| Local repo | `~/src/LocalIRS` |
+| Remote | `git@git.example.com:owner/LocalIRS.git` |
 | Main branch | `master` = `origin/master` at `1d5b0b9` |
 | Feature branch | `origin/localirs/phase1c` still exists at `8c30eb0` |
-| Ansible controller | `ansible_admin@192.168.50.126` (`ansibleBox`) |
+| Ansible controller | `ansible_admin@controller.example.com` (`ansibleBox`) |
 | Deployed tree | `/opt/localirs` on `ansibleBox` |
-| Paimon repo | `/data/fast/Projects/Tech/ProgramsBots/Paimon` |
+| Paimon repo | `~/src/Paimon` |
 
 The feature branch was developed in a separate worktree to keep `master` isolated
 during implementation and review. It has now been merged; continue from `master`.
@@ -56,9 +56,9 @@ The dedicated OpenBSD/TrueNAS collector is the next code slice.
 
 ## Open issues
 
-1. [Issue #1 — Add dedicated TrueNAS/OpenBSD collectors](https://repo.billbert.co/yalt/LocalIRS/issues/1)
-2. [Issue #2 — Configure production slow-sweep prerequisites on ansibleBox](https://repo.billbert.co/yalt/LocalIRS/issues/2)
-3. [Issue #3 — Run and validate the first production slow sweep](https://repo.billbert.co/yalt/LocalIRS/issues/3)
+1. [Issue #1 — Add dedicated TrueNAS/OpenBSD collectors](https://git.example.com/owner/LocalIRS/issues/1)
+2. [Issue #2 — Configure production slow-sweep prerequisites on ansibleBox](https://git.example.com/owner/LocalIRS/issues/2)
+3. [Issue #3 — Run and validate the first production slow sweep](https://git.example.com/owner/LocalIRS/issues/3)
 
 Issue #3 depends on issue #2. No issue was opened for merging/pushing because that
 work is already complete.

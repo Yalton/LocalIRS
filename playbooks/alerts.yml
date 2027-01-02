@@ -134,6 +134,28 @@ services:
     send_to: both
     first_step: Open Portainer and look at seedBox. If the vpn container is down, start it first, because the downloads go through it.
 
+  # Names still resolve without it: Pi-hole falls back to Cloudflare, about two
+  # seconds slower for each new name. So this can wait for an agent.
+  - name: Unbound (the house's own name resolver)
+    machine: flowController
+    look_for:
+      - container unbound
+    alert: on
+    send_to: agent
+    first_step: On flowcontroller, read the end of its log with "docker logs --tail 100 unbound", then run "docker restart unbound". It is deployed from homelab-stacks.
+
+  # Its health check looks at the worker that sends the posts, because the page
+  # also answers when no worker runs.
+  - name: Postiz (scheduled posts)
+    machine: LLCBox
+    look_for:
+      - container postiz
+      - container postiz-temporal
+    alert: on
+    send_to: agent
+    wait: 15m
+    first_step: On LLCBox, run "docker restart postiz" and wait five minutes. Posts that were due while it was down may need to be sent again. It is deployed from homelab-stacks.
+
 # Containers that are meant to be stopped. While they are stopped they are no
 # finding; a running one is checked like any other. Take a name off this list
 # when the container should run again.

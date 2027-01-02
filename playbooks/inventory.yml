@@ -5,10 +5,10 @@
 # Every merge to master deploys it: localirs-install.sh overwrites the copy in
 # /opt/localirs/playbooks with this file, so hand edits on ansibleBox do not
 # survive a deploy and must not be relied on. A host-local tweak that has to
-# outlive deploys goes in inventory.local.yml beside it -- never committed and
-# never deployed; run-sweep.sh passes it to Ansible as a second inventory when
-# it exists, so it can retune variables or connections for this host without a
-# pull request. The LocalIRS registry reads only this file, so a host that
+# outlive deploys goes in inventory.local.yml beside it -- never committed here
+# (a deploy can fetch it from a private place); run-sweep.sh passes it to
+# Ansible as a second inventory when it exists, so it can retune variables or
+# connections for this host without a pull request. The LocalIRS registry reads only this file, so a host that
 # exists solely in the local overlay shows up as sweep drift ("hosts not in the
 # registry") until it arrives here through a pull request.
 #

@@ -6,7 +6,10 @@
 #    differs is reported loudly before it is replaced, and rolled back with the
 #    binary when the new deploy is not healthy.
 #  - The host's inventory.local.yml survives every deploy and is never taken
-#    from the checkout: a checkout carrying one is refused outright.
+#    from the checkout: a checkout carrying one is refused outright. With a
+#    private source configured it comes from there, checked first and rolled
+#    back with the rest (homelab-7mfix).
+#  - The output names the hosts that change and shows no address.
 #  - run-sweep.sh merges an inventory.local.yml overlay over the deployed
 #    inventory as a second -i when one exists, and fails on an explicitly
 #    configured overlay that is missing or unreadable.
@@ -117,7 +120,37 @@ EOF
 exit 0
 EOF
 
-    chmod +x "$bin_dir/install" "$bin_dir/systemctl" "$bin_dir/curl" "$bin_dir/sleep"
+    # runuser -u USER -- COMMAND...: no other user here, so just the command.
+    cat <<'EOF' > "$bin_dir/runuser"
+#!/bin/sh
+set -eu
+[ "$1" = -u ] && [ "$3" = -- ] || exit 64
+shift 3
+exec "$@"
+EOF
+
+    # ansible-inventory -i FILE... --list for the fixtures here: a host is a
+    # line "fooHost:", its variables are the "key: value" lines below it.
+    cat <<'EOF' > "$bin_dir/ansible-inventory"
+#!/usr/bin/env python3
+import json, re, sys
+args, hostvars = sys.argv[1:], {}
+for flag, path in zip(args, args[1:]):
+    if flag != "-i":
+        continue
+    host = None
+    for line in open(path):
+        if "BROKEN" in line:
+            sys.exit("cannot parse: " + line)
+        if m := re.match(r"\s+(\w+Host):", line):
+            host = hostvars.setdefault(m[1], {})
+        elif host is not None and (m := re.match(r"\s+(\w+): (\S+)", line)):
+            host[m[1]] = m[2]
+print(json.dumps({"_meta": {"hostvars": hostvars}, "guests": {"hosts": sorted(hostvars)}}))
+EOF
+
+    chmod +x "$bin_dir/install" "$bin_dir/systemctl" "$bin_dir/curl" "$bin_dir/sleep" \
+        "$bin_dir/runuser" "$bin_dir/ansible-inventory"
 }
 
 # sandboxed_installer DIR FILE: FILE with the installer's fixed paths pointed
@@ -126,6 +159,7 @@ EOF
 sandboxed_installer() {
     sed -e "s|^SRC=/opt/deploy/LocalIRS$|SRC=$1/src|" \
         -e "s|^DEST=/opt/localirs$|DEST=$1/opt|" \
+        -e "s|^CONFIG=/etc/localirs/deploy.env$|CONFIG=$1/deploy.env|" \
         -e "s|^SELF=/usr/local/sbin/localirs-install$|SELF=$1/install-test.sh|" "$2"
 }
 
@@ -159,6 +193,7 @@ sandbox() {
     sandboxed_installer "$dir" "$installer" > "$dir/install-test.sh"
     grep -q "^SRC=$dir/src$" "$dir/install-test.sh" || fail "$name: SRC substitution did not apply"
     grep -q "^DEST=$dir/opt$" "$dir/install-test.sh" || fail "$name: DEST substitution did not apply"
+    grep -q "^CONFIG=$dir/deploy.env$" "$dir/install-test.sh" || fail "$name: CONFIG substitution did not apply"
     grep -q "^SELF=$dir/install-test.sh$" "$dir/install-test.sh" || fail "$name: SELF substitution did not apply"
 
     printf '%s' "$dir"
@@ -515,6 +550,65 @@ run_installer_rolls_back_startup_files() {
     done
 }
 
+# private_source DIR ADDRESS: a configured private source whose file gives
+# masterHost this address, and a host copy with another one.
+private_source() {
+    printf 'all:\n  hosts:\n    masterHost:\n      ansible_host: 192.0.2.1\n' > "$1/opt/playbooks/inventory.local.yml"
+    printf 'all:\n  hosts:\n    masterHost:\n      ansible_host: %s\n' "$2" > "$1/private.yml"
+    printf 'LOCALIRS_LOCAL_INVENTORY_COMMAND="cat %s/private.yml"\n' "$1" > "$1/deploy.env"
+}
+
+assert_no_address() {
+    if grep -qE '192\.0\.2\.' "$1/stdout.txt" "$1/stderr.txt"; then
+        fail "the deploy output shows an address"
+    fi
+}
+
+run_installer_private_inventory() {
+    dir="$(sandbox private)"
+    private_source "$dir" 192.0.2.2
+    run_installer "$dir" LOCALIRS_TEST_HEALTHY=1 || { cat "$dir/stderr.txt" >&2; fail "a deploy with a private source failed"; }
+    cmp -s "$dir/private.yml" "$dir/opt/playbooks/inventory.local.yml" ||
+        fail "the private inventory was not installed"
+    assert_contains "$dir/stderr.txt" "hosts changed: masterHost$" "the changed host was not named"
+    assert_contains "$dir/stderr.txt" "hosts removed: liveOnlyHost$" "the removed host was not named"
+    assert_no_address "$dir"
+
+    # Not healthy: the host's own copy comes back with the rest.
+    dir="$(sandbox private-rollback)"
+    private_source "$dir" 192.0.2.2
+    ! run_installer "$dir" LOCALIRS_TEST_HEALTHY=0 || fail "an unhealthy deploy reported success"
+    assert_contains "$dir/opt/playbooks/inventory.local.yml" "192.0.2.1" "a failed deploy left the new private inventory in place"
+
+    # Not healthy, and there was no copy before: none is left behind.
+    dir="$(sandbox private-first)"
+    private_source "$dir" 192.0.2.2
+    rm "$dir/opt/playbooks/inventory.local.yml"
+    ! run_installer "$dir" LOCALIRS_TEST_HEALTHY=0 || fail "an unhealthy first deploy reported success"
+    [ ! -e "$dir/opt/playbooks/inventory.local.yml" ] || fail "a failed deploy left a private inventory where none was"
+}
+
+# A source that fails, prints nothing or prints something Ansible cannot read
+# stops the deploy before the host is touched.
+run_installer_refuses_bad_private_inventory() {
+    for case_name in failing empty broken; do
+        dir="$(sandbox "private-$case_name")"
+        private_source "$dir" 192.0.2.2
+        : > "$dir/commands.log"
+        case "$case_name" in
+            failing) rm "$dir/private.yml" ;;
+            empty) : > "$dir/private.yml" ;;
+            broken) printf 'BROKEN 192.0.2.3\n' > "$dir/private.yml" ;;
+        esac
+        ! run_installer "$dir" LOCALIRS_TEST_HEALTHY=1 || fail "a $case_name private inventory was deployed"
+        assert_contains "$dir/stderr.txt" "nothing deployed" "a $case_name private inventory was refused without saying why"
+        assert_no_address "$dir"
+        [ ! -s "$dir/commands.log" ] || fail "a $case_name private inventory still ran commands"
+        assert_contains "$dir/opt/localirs" old-binary "a $case_name private inventory still replaced the binary"
+        assert_contains "$dir/opt/playbooks/inventory.local.yml" "192.0.2.1" "a $case_name private inventory replaced the host's copy"
+    done
+}
+
 run_watched_units_tests() {
     dir="$(run_overlay_case units-set "$run_sweep" LOCALIRS_WATCHED_UNITS='{"pi":["wg-quick@wg0.service"]}')"
     [ "$(cat "$dir/wrapper-status")" -eq 0 ] || fail "watched-units case failed: $(cat "$dir/stderr.txt")"
@@ -533,6 +627,8 @@ run_installer_updates_itself
 run_installer_refuses_broken_update
 run_overlay_tests
 run_installer_rolls_back_startup_files
+run_installer_private_inventory
+run_installer_refuses_bad_private_inventory
 run_watched_units_tests
 
 sh -n "$installer"

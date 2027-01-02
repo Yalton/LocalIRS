@@ -5,7 +5,8 @@
 #   cp playbooks/inventory.local.example.yml playbooks/inventory.local.yml
 #
 # run-sweep.sh passes inventory.local.yml to Ansible after inventory.yml, so a
-# value here wins. Git ignores the copy and a deploy never touches it. Nothing
+# value here wins. Git ignores the copy, and a deploy touches it only when
+# /etc/localirs/deploy.env names a private source (docs/operations.md). Nothing
 # reads this example.
 #
 # List only hosts that are also in inventory.yml, spelled the same way. Leave a

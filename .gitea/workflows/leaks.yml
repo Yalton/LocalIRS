@@ -1,0 +1,51 @@
+# Stops a pull request that adds private details to this public repository:
+# home-network addresses, workstation paths, personal names, e-mail addresses,
+# phone numbers and secrets. Only lines the pull request adds are checked.
+# The rules are in arc (https://github.com/Yalton/arc); this file is the same
+# in every public repository that has no other arc check.
+name: leaks
+on:
+  pull_request:
+
+jobs:
+  leaks:
+    runs-on: gate # the runner for light checks
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the check compares with the target branch
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Install arc
+        run: go install github.com/Yalton/arc/cmd/arc@v0.5.0
+      - name: Check the added lines for private details
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          # The names to look for are never committed. Without them the other
+          # classes are still checked.
+          NO_LEAKS_NAMES: ${{ secrets.NO_LEAKS_NAMES || vars.NO_LEAKS_NAMES }}
+          ARC_LEAKS_PATH_PREFIXES: ${{ secrets.ARC_LEAKS_PATH_PREFIXES || vars.ARC_LEAKS_PATH_PREFIXES }}
+        run: |
+          # Variables are not masked in job logs; mask each name first.
+          printf '%s\n' "$NO_LEAKS_NAMES" | tr -d '\r' | while read -r name; do
+            case "$name" in ''|'#'*) continue ;; esac
+            echo "::add-mask::$name"
+          done
+          # Say how many names arrived, never which. A pull request from a fork
+          # gets no secrets, so the list can be empty there.
+          count=$(printf '%s\n' "$NO_LEAKS_NAMES" | tr -d '\r' | grep -cvE '^[[:space:]]*(#|$)' || true)
+          if [ "$count" -eq 0 ]; then
+            echo "::warning::INCOMPLETE: the list of personal names is empty, so names were NOT checked."
+          else
+            echo "Personal names to look for: $count"
+          fi
+          # arc reads a registry; without one, write the smallest for this run.
+          if [ ! -f .arch/registry.yaml ]; then
+            mkdir -p .arch
+            printf '%s\n' 'version: 1' 'system: {name: leaks-only, summary: leaks check only}' \
+              'leaks: {visibility: public}' 'concepts: []' > .arch/registry.yaml
+          fi
+          "$(go env GOPATH)/bin/arc" gate --base "origin/$BASE_REF" --only leaks

@@ -20,7 +20,7 @@ jobs:
           go-version: stable
           cache: false
       - name: Install arc
-        run: go install github.com/Yalton/arc/cmd/arc@v0.5.0
+        run: go install github.com/Yalton/arc/cmd/arc@v0.6.0
       - name: Check the added lines for private details
         env:
           BASE_REF: ${{ github.base_ref }}

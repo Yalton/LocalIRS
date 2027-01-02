@@ -18,6 +18,8 @@
 #                  phone  the phone (this is what happens without the line)
 #                  agent  an agent's mailbox, and the phone stays quiet
 #                  both
+#                What the owner uses directly is on both, and what only
+#                agents use is on agent.
 #                A message that cannot be mailed goes to the phone. Leave a
 #                service on the phone when the agent or its mail needs it.
 #   first_step:  what the message tells the reader to do first.
@@ -57,6 +59,7 @@ services:
       # The network interface itself, which can disappear on its own.
       - unit sys-subsystem-net-devices-wg0.device
     alert: on
+    send_to: both
     first_step: On node00, run "sudo systemctl restart wg-quick@wg0". This needs the home network, because the VPN itself is down.
 
   - name: Forgejo (your repos)
@@ -65,10 +68,12 @@ services:
       - container forgejo
       - container forgejo-db
     alert: on
+    send_to: both
     first_step: Open Portainer, find the container on webBox and read the end of its log. Then start it.
 
   # Off here because the rack watcher on node00 already sends "Vapula has
-  # stopped". Switch it on to hear it from both.
+  # stopped". If it is switched on, leave it on the phone: the agents' mail
+  # goes through Vapula.
   - name: Vapula
     machine: devBox
     look_for:
@@ -81,6 +86,7 @@ services:
     look_for:
       - container paperclip
     alert: on
+    send_to: both
     first_step: Open Portainer, find the container on ancillabox and read the end of its log. Then start it.
 
   - name: Stolas
@@ -88,6 +94,7 @@ services:
     look_for:
       - container stolas-stolas-1
     alert: on
+    send_to: agent
     first_step: Open Portainer, find the container on ancillabox and read the end of its log. Then start it.
 
   - name: Waygate
@@ -95,6 +102,7 @@ services:
     look_for:
       - container waygate-waygate-1
     alert: on
+    send_to: agent
     first_step: Open Portainer, find the container on ancillabox and read the end of its log. Then start it.
 
   - name: Vikunja board service
@@ -110,6 +118,7 @@ services:
     look_for:
       - container jellyfin
     alert: on
+    send_to: both
     first_step: Open Portainer, find the container on mediabox and read the end of its log. Then start it.
 
   - name: Media requests and downloads
@@ -122,6 +131,7 @@ services:
       - container radarr
       - container ombi
     alert: on
+    send_to: both
     first_step: Open Portainer and look at seedBox. If the vpn container is down, start it first, because the downloads go through it.
 
 # Containers that are meant to be stopped. While they are stopped they are no

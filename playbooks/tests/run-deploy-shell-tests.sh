@@ -102,9 +102,17 @@ EOF
     cat <<'EOF' > "$bin_dir/systemctl"
 #!/bin/sh
 set -eu
+if [ "$1" = show ]; then
+    printf 'LOCALIRS_X=1 PATH=%s\n' "${LOCALIRS_TEST_UNIT_PATH:-$PATH}"
+    exit 0
+fi
 printf 'systemctl %s\n' "$*" >>"$LOCALIRS_TEST_LOG"
 exit 0
 EOF
+
+    # There is no service account here, so no group to hand files to.
+    printf '#!/bin/sh\necho servicegroup\n' > "$bin_dir/id"
+    printf '#!/bin/sh\n[ "$1" = servicegroup ]\n' > "$bin_dir/chgrp"
 
     cat <<'EOF' > "$bin_dir/curl"
 #!/bin/sh
@@ -150,7 +158,7 @@ print(json.dumps({"_meta": {"hostvars": hostvars}, "guests": {"hosts": sorted(ho
 EOF
 
     chmod +x "$bin_dir/install" "$bin_dir/systemctl" "$bin_dir/curl" "$bin_dir/sleep" \
-        "$bin_dir/runuser" "$bin_dir/ansible-inventory"
+        "$bin_dir/runuser" "$bin_dir/ansible-inventory" "$bin_dir/id" "$bin_dir/chgrp"
 }
 
 # sandboxed_installer DIR FILE: FILE with the installer's fixed paths pointed
@@ -570,6 +578,10 @@ run_installer_private_inventory() {
     run_installer "$dir" LOCALIRS_TEST_HEALTHY=1 || { cat "$dir/stderr.txt" >&2; fail "a deploy with a private source failed"; }
     cmp -s "$dir/private.yml" "$dir/opt/playbooks/inventory.local.yml" ||
         fail "the private inventory was not installed"
+    assert_contains "$dir/commands.log" "^install -m 640 -o root -g servicegroup .*inventory.local.yml" \
+        "the private inventory was installed readable by everybody"
+    [ "$(stat -c %a "$dir/opt/playbooks/inventory.local.yml.prev")" = 640 ] ||
+        fail "the previous private inventory is readable by everybody"
     assert_contains "$dir/stderr.txt" "hosts changed: masterHost$" "the changed host was not named"
     assert_contains "$dir/stderr.txt" "hosts removed: liveOnlyHost$" "the removed host was not named"
     assert_no_address "$dir"
@@ -586,6 +598,39 @@ run_installer_private_inventory() {
     rm "$dir/opt/playbooks/inventory.local.yml"
     ! run_installer "$dir" LOCALIRS_TEST_HEALTHY=0 || fail "an unhealthy first deploy reported success"
     [ ! -e "$dir/opt/playbooks/inventory.local.yml" ] || fail "a failed deploy left a private inventory where none was"
+}
+
+# Ansible installed for the service account only: found through the unit's PATH.
+# Not found at all: a deploy without a private source goes on, one with it stops.
+run_installer_finds_ansible_like_the_service() {
+    for case_name in unit-path missing missing-private; do
+        dir="$(sandbox "ansible-$case_name")"
+        mkdir "$dir/own"
+        mv "$dir/bin/ansible-inventory" "$dir/own/ansible-inventory"
+        # The same search as for root, where a system-wide Ansible must not help.
+        printf '#!/bin/sh\nexit 127\n' > "$dir/bin/ansible-inventory"
+        chmod +x "$dir/bin/ansible-inventory"
+        unit_path="$dir/bin:$PATH"
+        [ "$case_name" != unit-path ] || unit_path="$dir/own:$unit_path"
+        [ "$case_name" != missing-private ] || private_source "$dir" 192.0.2.2
+        status=0
+        run_installer "$dir" LOCALIRS_TEST_HEALTHY=1 LOCALIRS_TEST_UNIT_PATH="$unit_path" || status=$?
+        case "$case_name" in
+            unit-path)
+                [ "$status" = 0 ] || fail "a deploy with Ansible on the unit's PATH failed"
+                assert_contains "$dir/stderr.txt" "hosts removed: liveOnlyHost$" "Ansible on the unit's PATH was not used"
+                ;;
+            missing)
+                [ "$status" = 0 ] || fail "a deploy without a private source needs Ansible"
+                assert_contains "$dir/opt/localirs" new-binary "a deploy without Ansible did not install the binary"
+                assert_contains "$dir/stderr.txt" "changed hosts are not listed" "the missing host list was not explained"
+                ;;
+            missing-private)
+                [ "$status" != 0 ] || fail "an unchecked private inventory was deployed"
+                assert_contains "$dir/stderr.txt" "nothing deployed" "the refusal was not explained"
+                ;;
+        esac
+    done
 }
 
 # A source that fails, prints nothing or prints something Ansible cannot read
@@ -628,6 +673,7 @@ run_installer_refuses_broken_update
 run_overlay_tests
 run_installer_rolls_back_startup_files
 run_installer_private_inventory
+run_installer_finds_ansible_like_the_service
 run_installer_refuses_bad_private_inventory
 run_watched_units_tests
 

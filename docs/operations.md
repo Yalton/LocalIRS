@@ -150,9 +150,10 @@ prints the file into `/etc/localirs/deploy.env` (owned by root, mode `0644`):
 LOCALIRS_LOCAL_INVENTORY_COMMAND='git --git-dir=/srv/private-config.git show main:localirs/inventory.local.yml'
 ```
 
-Every deploy then runs it as the service account and installs the result. When
-the command fails or prints nothing, or Ansible cannot read the two inventories
-together, nothing is deployed. Keeping the private repository up to date on the
+Every deploy then runs it as the service account, with the unit's `PATH`, and
+installs the result readable by root and the service account's group only. When
+the command fails or prints nothing, or Ansible is missing or cannot read the
+two inventories together, nothing is deployed. Keeping the private repository up to date on the
 host is not part of LocalIRS, and a change there arrives with the next deploy.
 
 ## Checking the playbooks

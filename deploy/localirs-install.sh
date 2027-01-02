@@ -65,8 +65,18 @@ healthy() {
   return 1
 }
 
+# PATH as the service has it: Ansible may be installed for that user only, and
+# runuser would keep the PATH that sudo gave root.
+SERVICE_PATH="$(systemctl show localirs -p Environment --value 2>/dev/null | tr ' ' '\n' | sed -n 's/^PATH=//p' | tail -n 1)"
+
 as_service_user() {
-  runuser -u "$SERVICE_USER" -- "$@"
+  runuser -u "$SERVICE_USER" -- env PATH="${SERVICE_PATH:-$PATH}" "$@"
+}
+
+# only_for_service MODE PATH: root and the service account may read it.
+only_for_service() {
+  chgrp "$SERVICE_GROUP" "$2"
+  chmod "$1" "$2"
 }
 
 # hosts_as_json OUT FILE...: what Ansible makes of these inventory files. Its
@@ -85,7 +95,7 @@ hosts_as_json() {
 # print_changed_hosts OLD NEW: the names of the hosts that differ, no values.
 print_changed_hosts() {
   python3 - "$1" "$2" <<'EOF'
-import json, sys
+import ipaddress, json, sys
 
 def hosts(path):
     data = json.load(open(path))
@@ -95,19 +105,27 @@ def hosts(path):
             found.setdefault(name, [{}, []])[1].append(group)
     return found
 
+def shown(name):
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return name
+    return "(a host named by its address)"
+
 old, new = hosts(sys.argv[1]), hosts(sys.argv[2])
 for word, names in (("added", new.keys() - old.keys()), ("removed", old.keys() - new.keys()),
                     ("changed", {n for n in old.keys() & new.keys() if old[n] != new[n]})):
     if names:
-        print("localirs-install: hosts %s: %s" % (word, ", ".join(sorted(names))))
+        print("localirs-install: hosts %s: %s" % (word, ", ".join(sorted(map(shown, names)))))
 EOF
 }
 
 # Everything that can be refused is looked at here, before the host is touched.
-# The service user reads the copies in $stage.
+# The service user reads the copies in $stage, and nobody else may.
+SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-chmod 755 "$stage"
+only_for_service 750 "$stage"
 NEW_LOCAL=""
 LOCALIRS_LOCAL_INVENTORY_COMMAND=""
 # shellcheck disable=SC1090
@@ -118,17 +136,21 @@ if [ -n "$LOCALIRS_LOCAL_INVENTORY_COMMAND" ]; then
     echo "localirs-install: LOCALIRS_LOCAL_INVENTORY_COMMAND in $CONFIG failed or printed nothing; nothing deployed" >&2
     exit 1
   fi
-  chmod 644 "$NEW_LOCAL"
+  only_for_service 640 "$NEW_LOCAL"
 fi
 if [ -f "$SRC/playbooks/inventory.yml" ]; then
   cp "$SRC/playbooks/inventory.yml" "$stage/inventory.yml"
   chmod 644 "$stage/inventory.yml"
 fi
-hosts_as_json "$stage/new.json" "$stage/inventory.yml" "${NEW_LOCAL:-$DEST/playbooks/inventory.local.yml}" || {
-  echo "localirs-install: ansible-inventory cannot read the new inventory; nothing deployed. To see why, run it on this host as $SERVICE_USER" >&2
-  exit 1
-}
-if hosts_as_json "$stage/old.json" "$DEST/playbooks/inventory.yml" "$DEST/playbooks/inventory.local.yml"; then
+if ! hosts_as_json "$stage/new.json" "$stage/inventory.yml" "${NEW_LOCAL:-$DEST/playbooks/inventory.local.yml}"; then
+  # Only a file fetched just now is refused for it. Without a private source a
+  # deploy does not depend on Ansible being found here.
+  if [ -n "$NEW_LOCAL" ]; then
+    echo "localirs-install: ansible-inventory is missing or cannot read the new inventory; nothing deployed. To see why, run it on this host as $SERVICE_USER" >&2
+    exit 1
+  fi
+  echo "localirs-install: ansible-inventory is missing or cannot read the new inventory, so the changed hosts are not listed" >&2
+elif hosts_as_json "$stage/old.json" "$DEST/playbooks/inventory.yml" "$DEST/playbooks/inventory.local.yml"; then
   print_changed_hosts "$stage/old.json" "$stage/new.json" >&2
 else
   echo "localirs-install: ansible-inventory cannot read the host's present inventory, so the changed hosts are not listed" >&2
@@ -158,11 +180,14 @@ for name in $ROLLBACK_FILES; do
   rm -f "$DEST/playbooks/$name.prev"
   if [ -f "$DEST/playbooks/$name" ]; then
     cp -p "$DEST/playbooks/$name" "$DEST/playbooks/$name.prev"
+    [ "$name" != inventory.local.yml ] || only_for_service 640 "$DEST/playbooks/$name.prev"
   fi
 done
 tar -C "$SRC/playbooks" --exclude=./inventory.local.yml -cf - . | tar -C "$DEST/playbooks" --no-same-owner -xf -
-if [ -n "$NEW_LOCAL" ] && ! cmp -s "$NEW_LOCAL" "$DEST/playbooks/inventory.local.yml"; then
-  install -m 644 -o root -g root "$NEW_LOCAL" "$DEST/playbooks/inventory.local.yml.new"
+if [ -n "$NEW_LOCAL" ] && cmp -s "$NEW_LOCAL" "$DEST/playbooks/inventory.local.yml"; then
+  only_for_service 640 "$DEST/playbooks/inventory.local.yml"
+elif [ -n "$NEW_LOCAL" ]; then
+  install -m 640 -o root -g "$SERVICE_GROUP" "$NEW_LOCAL" "$DEST/playbooks/inventory.local.yml.new"
   mv -f "$DEST/playbooks/inventory.local.yml.new" "$DEST/playbooks/inventory.local.yml"
   echo "localirs-install: playbooks/inventory.local.yml replaced from its private source" >&2
 fi
